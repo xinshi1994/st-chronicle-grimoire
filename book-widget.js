@@ -1,13 +1,216 @@
-// book-widget.js — 悬浮魔法记录册小组件 v2.1
-// 严格正交 3D 几何对齐（参考图1深蓝宝石+象牙白+鎏金护角，已去除封皮光纹与书脊星星）
-// 采用真实 3D 投影贝塞尔路径变形（SVG SMIL）实现 3.5s 丝滑翻页特效 + 漂浮光效
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.6
+// 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
+// 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
-export function createBookSVG(customCoverUrl = '', flipInterval = 3.5) {
-  const dur = `${Number(flipInterval) || 3.5}s`;
-  const customCoverClip = customCoverUrl
-    ? `<image href="${customCoverUrl}" x="63.4" y="35.2" width="67.3" height="87.7" preserveAspectRatio="xMidYMid slice" clip-path="url(#cg-cover-clip)" opacity="0.93"/>`
+function createVintageCoverSVG(customCoverUrl = '', p = 'cg-vb') {
+  const customImg = customCoverUrl
+    ? `<image href="${customCoverUrl}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);"/>`
     : '';
 
+  const topTeeth = Array.from({ length: 24 }, (_, i) => {
+    const x = 14 + i * 2.85;
+    return `M${x.toFixed(2)},8.8 L${(x + 1.42).toFixed(2)},5.9 L${(x + 2.85).toFixed(2)},8.8`;
+  }).join(' ');
+  const botTeeth = Array.from({ length: 24 }, (_, i) => {
+    const x = 14 + i * 2.85;
+    return `M${x.toFixed(2)},115.2 L${(x + 1.42).toFixed(2)},118.1 L${(x + 2.85).toFixed(2)},115.2`;
+  }).join(' ');
+  const leftTeeth = Array.from({ length: 32 }, (_, i) => {
+    const y = 14 + i * 3.0;
+    return `M10.4,${y.toFixed(2)} L7.5,${(y + 1.5).toFixed(2)} L10.4,${(y + 3.0).toFixed(2)}`;
+  }).join(' ');
+  const rightTeeth = Array.from({ length: 32 }, (_, i) => {
+    const y = 14 + i * 3.0;
+    return `M85.6,${y.toFixed(2)} L88.5,${(y + 1.5).toFixed(2)} L85.6,${(y + 3.0).toFixed(2)}`;
+  }).join(' ');
+
+  return `<svg class="cg-fc-svg" viewBox="0 0 96 124" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
+    <defs>
+      <!-- 低饱和哑光做旧暗褐红旧革（平实无亮面高光） -->
+      <linearGradient id="${p}-leather" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#4c2319"/>
+        <stop offset="38%" stop-color="#411d14"/>
+        <stop offset="72%" stop-color="#35160f"/>
+        <stop offset="100%" stop-color="#29100a"/>
+      </linearGradient>
+      <!-- 仅四周边缘做旧暗渍（中心完全透明，绝不产生亮面光斑） -->
+      <radialGradient id="${p}-vignette" cx="50%" cy="48%" r="64%">
+        <stop offset="0%" stop-color="#1b0905" stop-opacity="0"/>
+        <stop offset="60%" stop-color="#1b0905" stop-opacity="0.14"/>
+        <stop offset="100%" stop-color="#120502" stop-opacity="0.58"/>
+      </radialGradient>
+      <!-- 干革磨白边角微尘（哑光灰棕） -->
+      <radialGradient id="${p}-rub-b" cx="76%" cy="84%" r="36%">
+        <stop offset="0%" stop-color="#6b4331" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#6b4331" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="${p}-rub-t" cx="26%" cy="22%" r="32%">
+        <stop offset="0%" stop-color="#623c2b" stop-opacity="0.16"/>
+        <stop offset="100%" stop-color="#623c2b" stop-opacity="0"/>
+      </radialGradient>
+      <!-- 左侧书脊哑光折痕阴影（无高光反光条） -->
+      <linearGradient id="${p}-spine-shade" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#160603" stop-opacity="0.80"/>
+        <stop offset="34%" stop-color="#5a3122" stop-opacity="0.20"/>
+        <stop offset="70%" stop-color="#280d07" stop-opacity="0.34"/>
+        <stop offset="100%" stop-color="#120402" stop-opacity="0.78"/>
+      </linearGradient>
+      <!-- 氧化哑光古铜 / 做旧黄铜金属（去除刺眼亮金反光） -->
+      <linearGradient id="${p}-brass" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#967f52"/>
+        <stop offset="38%" stop-color="#76613a"/>
+        <stop offset="74%" stop-color="#564527"/>
+        <stop offset="100%" stop-color="#382c17"/>
+      </linearGradient>
+      <linearGradient id="${p}-brass-r" x1="100%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#927b4f"/>
+        <stop offset="40%" stop-color="#725d37"/>
+        <stop offset="76%" stop-color="#524224"/>
+        <stop offset="100%" stop-color="#352915"/>
+      </linearGradient>
+      <radialGradient id="${p}-rivet" cx="40%" cy="36%" r="68%">
+        <stop offset="0%" stop-color="#a89060"/>
+        <stop offset="52%" stop-color="#6c5833"/>
+        <stop offset="100%" stop-color="#2f2310"/>
+      </radialGradient>
+      <!-- 细密干革颗粒纹理 -->
+      <filter id="${p}-grain" x="0%" y="0%" width="100%" height="100%">
+        <feTurbulence type="fractalNoise" baseFrequency="1.25" numOctaves="4" seed="17" result="noise"/>
+        <feColorMatrix type="matrix" values="0.26 0 0 0 0.04  0.15 0 0 0 0.02  0.09 0 0 0 0.01  0 0 0 0.44 0" in="noise" result="colored"/>
+        <feComposite in="colored" in2="SourceGraphic" operator="in"/>
+      </filter>
+      <!-- 大尺度斑驳陈旧包浆 / 水渍暗斑 -->
+      <filter id="${p}-patina" x="0%" y="0%" width="100%" height="100%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.068" numOctaves="3" seed="5" result="blotch"/>
+        <feColorMatrix type="matrix" values="0.16 0 0 0 0.02  0.08 0 0 0 0.01  0.05 0 0 0 0.005  0 0 0 0.34 0" in="blotch" result="stain"/>
+        <feComposite in="stain" in2="SourceGraphic" operator="in"/>
+      </filter>
+      <clipPath id="${p}-cover-clip">
+        <rect x="0.6" y="0.6" width="94.8" height="122.8" rx="2.0"/>
+      </clipPath>
+      <clipPath id="${p}-inner-clip">
+        <rect x="13.6" y="12.4" width="68.8" height="99.2" rx="1"/>
+      </clipPath>
+    </defs>
+
+    <g clip-path="url(#${p}-cover-clip)">
+      <!-- 哑光旧革基底 -->
+      <rect x="0" y="0" width="96" height="124" fill="url(#${p}-leather)"/>
+      <!-- 斑驳岁月包浆暗渍 -->
+      <rect x="0" y="0" width="96" height="124" fill="#1e0b06" filter="url(#${p}-patina)" opacity="0.82"/>
+      <!-- 细密干革磨砂颗粒 -->
+      <rect x="0" y="0" width="96" height="124" fill="#3a2016" filter="url(#${p}-grain)" opacity="0.88"/>
+      <!-- 轻微干革磨白区域（低饱和哑光） -->
+      <rect x="0" y="0" width="96" height="124" fill="url(#${p}-rub-b)"/>
+      <rect x="0" y="0" width="96" height="124" fill="url(#${p}-rub-t)"/>
+      <!-- 四周手汗/灰尘暗角 -->
+      <rect x="0" y="0" width="96" height="124" fill="url(#${p}-vignette)"/>
+
+      <!-- 岁月暗斑（角落与搭扣周边自然磨损污痕） -->
+      <ellipse cx="18" cy="108" rx="14" ry="9" fill="#180703" opacity="0.28"/>
+      <ellipse cx="79" cy="44" rx="8" ry="11" fill="#160602" opacity="0.24"/>
+      <ellipse cx="79" cy="81" rx="8" ry="11" fill="#160602" opacity="0.24"/>
+      <ellipse cx="42" cy="68" rx="18" ry="11" fill="#210b06" opacity="0.16"/>
+      <ellipse cx="64" cy="24" rx="12" ry="7" fill="#1a0804" opacity="0.20"/>
+
+      <!-- 自然不规则干革折痕与细微磨损（哑光灰褐，绝不刺眼） -->
+      <path d="M16,104 Q28,96 36,92 T58,83 L71,76" fill="none" stroke="#6f4632" stroke-width="0.65" opacity="0.26" stroke-linecap="round"/>
+      <path d="M16,104.7 Q28,96.7 36,92.7 T58,83.7 L71,76.7" fill="none" stroke="#180603" stroke-width="0.55" opacity="0.30"/>
+      <path d="M24,62 Q35,66 44,72 T64,86" fill="none" stroke="#663e2b" stroke-width="0.5" opacity="0.22" stroke-linecap="round"/>
+      <path d="M29,111 Q39,101 47,94" fill="none" stroke="#744b36" stroke-width="0.55" opacity="0.22" stroke-linecap="round"/>
+      <path d="M62,31 Q67,44 65,57 T69,71" fill="none" stroke="#180603" stroke-width="0.7" opacity="0.28"/>
+      <path d="M19,49 Q27,47 34,51" fill="none" stroke="#6d4532" stroke-width="0.48" opacity="0.22"/>
+      <path d="M51,105 Q61,103 73,108" fill="none" stroke="#734935" stroke-width="0.5" opacity="0.20"/>
+      <!-- 书脊反复翻折产生的纵向细裂纹 -->
+      <path d="M8.6,22 L8.3,34 M8.9,46 L8.5,63 M8.4,78 L8.8,95 M9.3,68 L9.1,76" fill="none" stroke="#6e4632" stroke-width="0.45" opacity="0.30"/>
+      <!-- 细碎干裂点蚀 -->
+      <circle cx="28" cy="84" r="0.65" fill="#170603" opacity="0.38"/>
+      <circle cx="53" cy="54" r="0.55" fill="#170603" opacity="0.34"/>
+      <circle cx="71" cy="96" r="0.75" fill="#170603" opacity="0.36"/>
+      <circle cx="38" cy="48" r="0.5" fill="#6f4733" opacity="0.26"/>
+      <circle cx="64" cy="64" r="0.55" fill="#6f4733" opacity="0.22"/>
+      <circle cx="22" cy="76" r="0.6" fill="#6d4430" opacity="0.24"/>
+
+      <!-- 左侧书脊隆起与压槽（哑光磨旧） -->
+      <rect x="0" y="0" width="6.2" height="124" fill="url(#${p}-spine-shade)"/>
+      <line x1="6.3" y1="0" x2="6.3" y2="124" stroke="#140502" stroke-width="1.35"/>
+      <line x1="7.3" y1="0" x2="7.3" y2="124" stroke="#683d29" stroke-width="0.48" opacity="0.36"/>
+
+      <!-- 外围盲压双线框 -->
+      <rect x="6.5" y="4.6" width="83" height="114.8" fill="none" stroke="#160502" stroke-width="1.25"/>
+      <rect x="7.5" y="5.6" width="81" height="112.8" fill="none" stroke="#673c28" stroke-width="0.42" opacity="0.34"/>
+
+      <!-- 四边压花三角齿纹带 -->
+      <path d="${topTeeth} ${botTeeth} ${leftTeeth} ${rightTeeth}" fill="none" stroke="#170502" stroke-width="0.75" opacity="0.82"/>
+      <path d="${topTeeth} ${botTeeth}" fill="none" stroke="#6c402b" stroke-width="0.3" opacity="0.28" transform="translate(0,0.45)"/>
+
+      <!-- 内层盲压三重框 -->
+      <rect x="11.2" y="9.8" width="73.6" height="104.4" fill="none" stroke="#140502" stroke-width="1.3"/>
+      <rect x="12.2" y="10.8" width="71.6" height="102.4" fill="none" stroke="#693e2a" stroke-width="0.44" opacity="0.30"/>
+      <rect x="13.8" y="12.4" width="68.4" height="99.2" fill="none" stroke="#1e0804" stroke-width="0.72" opacity="0.72"/>
+
+      <!-- 用户自定义封皮底图（选填，轻柔复古色调融合） -->
+      ${customImg}
+
+      <!-- 上中凹陷圆角矩形铭牌框（严格留空，无任何封面文字） -->
+      <rect x="21.0" y="21.0" width="54.0" height="20.2" rx="3.2" fill="#230b06" fill-opacity="0.38" stroke="#140402" stroke-width="1.3"/>
+      <rect x="22.1" y="22.1" width="51.8" height="18.0" rx="2.4" fill="none" stroke="#683d29" stroke-width="0.46" opacity="0.34"/>
+      <rect x="23.0" y="23.0" width="50.0" height="16.2" rx="1.8" fill="none" stroke="#1c0703" stroke-width="0.42" opacity="0.52"/>
+    </g>
+
+    <!-- 外缘硬壳哑光磨损描边 -->
+    <rect x="0.6" y="0.6" width="94.8" height="122.8" rx="2.0" fill="none" stroke="#190703" stroke-width="1.25"/>
+    <line x1="1.6" y1="1.25" x2="94.4" y2="1.25" stroke="#6b422e" stroke-width="0.48" opacity="0.32"/>
+    <line x1="1.6" y1="122.7" x2="94.4" y2="122.7" stroke="#623c2a" stroke-width="0.45" opacity="0.28"/>
+
+    <!-- 四角氧化哑光古铜雕花包角（带旧化锈迹暗影，无亮面反光） -->
+    <!-- 左上 -->
+    <g>
+      <path d="M0.6,0.6 L14.8,0.6 L14.0,3.8 Q10.0,4.8 8.8,9.0 L5.6,10.6 L3.6,15.2 L0.6,16.0 Z"
+        fill="url(#${p}-brass)" stroke="#211507" stroke-width="0.82" stroke-linejoin="round"/>
+      <path d="M1.6,1.6 L12.4,1.6 M1.6,1.6 L1.6,13.2" stroke="#ab9464" stroke-width="0.52" opacity="0.32"/>
+      <circle cx="4.9" cy="4.9" r="1.6" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.52"/>
+      <circle cx="8.0" cy="3.6" r="0.6" fill="#2c210e" opacity="0.36"/>
+    </g>
+    <!-- 右上 -->
+    <g>
+      <path d="M95.4,0.6 L76.2,0.6 L77.0,4.0 Q82.5,4.8 84.3,9.0 L88.2,10.6 L90.4,15.8 L95.4,17.0 Z"
+        fill="url(#${p}-brass-r)" stroke="#211507" stroke-width="0.82" stroke-linejoin="round"/>
+      <path d="M94.3,1.6 L78.4,1.6 M94.3,1.6 L94.3,14.8" stroke="#a68f60" stroke-width="0.52" opacity="0.28"/>
+      <circle cx="90.5" cy="5.0" r="1.7" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.52"/>
+      <circle cx="87.8" cy="8.2" r="0.8" fill="#2a1f0d" opacity="0.44"/>
+      <circle cx="83.4" cy="3.4" r="0.55" fill="#2c2311" opacity="0.34"/>
+    </g>
+    <!-- 左下 -->
+    <g>
+      <path d="M0.6,123.4 L15.0,123.4 L14.2,120.0 Q10.0,119.0 8.8,114.8 L5.6,113.4 L3.6,108.6 L0.6,107.8 Z"
+        fill="url(#${p}-brass)" stroke="#211507" stroke-width="0.82" stroke-linejoin="round"/>
+      <path d="M1.6,122.4 L1.6,110.2" stroke="#9e8759" stroke-width="0.48" opacity="0.26"/>
+      <circle cx="4.9" cy="119.1" r="1.6" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.52"/>
+      <circle cx="7.4" cy="120.4" r="0.65" fill="#281d0b" opacity="0.38"/>
+    </g>
+    <!-- 右下 -->
+    <g>
+      <path d="M95.4,123.4 L76.2,123.4 L77.0,120.0 Q82.5,119.2 84.3,115.0 L88.2,113.4 L90.4,108.2 L95.4,107.0 Z"
+        fill="url(#${p}-brass-r)" stroke="#211507" stroke-width="0.82" stroke-linejoin="round"/>
+      <path d="M94.3,122.4 L94.3,109.2" stroke="#998255" stroke-width="0.48" opacity="0.26"/>
+      <circle cx="90.5" cy="119.0" r="1.7" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.52"/>
+      <circle cx="87.8" cy="115.8" r="0.8" fill="#2a1f0d" opacity="0.44"/>
+    </g>
+
+    <!-- 封面右侧两枚氧化古铜搭扣底座 -->
+    <g class="cg-vb-clasp-base">
+      <path d="M95.4,37.0 L90.5,37.0 Q88.8,40.2 86.6,42.1 Q85.5,43.5 86.6,44.9 Q88.8,46.8 90.5,50.0 L95.4,50.0 Z"
+        fill="url(#${p}-brass-r)" stroke="#211507" stroke-width="0.72"/>
+      <circle cx="91.6" cy="43.5" r="1.35" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.46"/>
+      <path d="M95.4,74.0 L90.5,74.0 Q88.8,77.2 86.6,79.1 Q85.5,80.5 86.6,81.9 Q88.8,83.8 90.5,87.0 L95.4,87.0 Z"
+        fill="url(#${p}-brass-r)" stroke="#211507" stroke-width="0.72"/>
+      <circle cx="91.6" cy="80.5" r="1.35" fill="url(#${p}-rivet)" stroke="#211607" stroke-width="0.46"/>
+    </g>
+  </svg>`;
+}
+
+function createClosedBookMarkup(customCoverUrl = '') {
   return `
   <div class="cg-book-scene" aria-hidden="true">
     <div class="cg-book-aura"></div>
@@ -15,285 +218,45 @@ export function createBookSVG(customCoverUrl = '', flipInterval = 3.5) {
       <span class="cg-spark cg-spark-1"></span>
       <span class="cg-spark cg-spark-2"></span>
       <span class="cg-spark cg-spark-3"></span>
-      <span class="cg-spark cg-spark-4"></span>
     </div>
 
     <div class="cg-book-float">
-      <svg class="cg-book-svg" viewBox="8 2 146 150" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <!-- 蓝宝石封皮基础渐变 -->
-          <linearGradient id="cg-cover-base" x1="15%" y1="5%" x2="85%" y2="95%">
-            <stop offset="0%" stop-color="#2252a6"/>
-            <stop offset="48%" stop-color="#143375"/>
-            <stop offset="100%" stop-color="#091942"/>
-          </linearGradient>
+      <div class="cg-vintage-stage">
+        <div class="cg-vintage-book">
+          <!-- 底部三色做旧布质丝带书签 -->
+          <div class="cg-vb-ribbons">
+            <span class="cg-vb-rib is-gold"></span>
+            <span class="cg-vb-rib is-wine"></span>
+            <span class="cg-vb-rib is-olive"></span>
+          </div>
 
-          <!-- 封皮柔和宝石光泽 -->
-          <radialGradient id="cg-cover-glow" cx="38%" cy="28%" r="68%">
-            <stop offset="0%" stop-color="#7ec0ff" stop-opacity="0.24"/>
-            <stop offset="52%" stop-color="#275da5" stop-opacity="0.04"/>
-            <stop offset="100%" stop-color="#050d26" stop-opacity="0.38"/>
-          </radialGradient>
+          <!-- 后硬壳封底（右侧微探做旧古铜包角） -->
+          <div class="cg-vb-back">
+            <span class="cg-vb-back-corner is-top"></span>
+            <span class="cg-vb-back-corner is-bot"></span>
+          </div>
 
-          <!-- 圆柱书脊蓝宝石横向明暗 -->
-          <linearGradient id="cg-spine-cyl" x1="0%" y1="15%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#102961"/>
-            <stop offset="28%" stop-color="#2a62b8"/>
-            <stop offset="56%" stop-color="#173a7f"/>
-            <stop offset="86%" stop-color="#0c1f4f"/>
-            <stop offset="100%" stop-color="#071230"/>
-          </linearGradient>
+          <!-- 右侧茶染泛黄厚书页切口 + 阶梯索引凹槽 -->
+          <div class="cg-vb-fore-edge">
+            <span class="cg-vb-notch" style="top:15%"></span>
+            <span class="cg-vb-notch" style="top:35%"></span>
+            <span class="cg-vb-notch" style="top:57%"></span>
+            <span class="cg-vb-notch" style="top:78%"></span>
+          </div>
 
-          <!-- 圆柱书脊银灰金属包边 -->
-          <linearGradient id="cg-spine-cap" x1="0%" y1="12%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#8395a8"/>
-            <stop offset="28%" stop-color="#e5edf4"/>
-            <stop offset="48%" stop-color="#f2f6fa"/>
-            <stop offset="76%" stop-color="#8a9db0"/>
-            <stop offset="100%" stop-color="#58697a"/>
-          </linearGradient>
+          <!-- 左侧皮质书脊 -->
+          <div class="cg-vb-spine"></div>
 
-          <!-- 象牙白硬壳封框 -->
-          <linearGradient id="cg-ivory-rim" x1="12%" y1="6%" x2="88%" y2="94%">
-            <stop offset="0%" stop-color="#f7f2e8"/>
-            <stop offset="48%" stop-color="#e5dccb"/>
-            <stop offset="100%" stop-color="#c9bba4"/>
-          </linearGradient>
+          <!-- 前硬壳哑光做旧皮面封面 -->
+          <div class="cg-vb-front-outer">
+            ${createVintageCoverSVG(customCoverUrl, 'cg-vb')}
+          </div>
 
-          <!-- 鎏金金属护角渐变 -->
-          <linearGradient id="cg-gold-metal" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#faeac2"/>
-            <stop offset="42%" stop-color="#dbb977"/>
-            <stop offset="78%" stop-color="#b9934f"/>
-            <stop offset="100%" stop-color="#967437"/>
-          </linearGradient>
-
-          <!-- 书页纸张渐变 -->
-          <linearGradient id="cg-page-left-grad" x1="0%" y1="0%" x2="100%" y2="25%">
-            <stop offset="0%" stop-color="#dcd6c7"/>
-            <stop offset="55%" stop-color="#ece7db"/>
-            <stop offset="100%" stop-color="#f7f4ec"/>
-          </linearGradient>
-
-          <linearGradient id="cg-page-right-grad" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#cfc8b8"/>
-            <stop offset="32%" stop-color="#ebe6da"/>
-            <stop offset="100%" stop-color="#fbf9f2"/>
-          </linearGradient>
-
-          <!-- 扫光流光 -->
-          <linearGradient id="cg-edge-shimmer" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#d8f0ff" stop-opacity="0"/>
-            <stop offset="50%" stop-color="#fff4d6" stop-opacity="0.34"/>
-            <stop offset="100%" stop-color="#d8f0ff" stop-opacity="0"/>
-          </linearGradient>
-
-          <clipPath id="cg-cover-clip">
-            <polygon points="67.01,55.09 103.21,35.24 111.06,38.18 130.78,93.94 127.22,103.14 91.02,122.99 83.17,120.05 63.45,64.29"/>
-          </clipPath>
-
-          <clipPath id="cg-spine-clip">
-            <path d="M 27.00,53.80 Q 41.83,64.33 50.00,56.00 L 79.00,138.00 Q 70.83,146.33 56.00,135.80 Z"/>
-          </clipPath>
-
-          <filter id="cg-book-drop" x="-22%" y="-18%" width="144%" height="146%">
-            <feDropShadow dx="0" dy="5.5" stdDeviation="4.2" flood-color="#040c21" flood-opacity="0.62"/>
-          </filter>
-        </defs>
-
-        <g filter="url(#cg-book-drop)">
-          <!-- 1. 左侧直立后封皮 + 鎏金顶角 -->
-          <polygon points="25.65,53.66 30.85,15.10 34.00,15.50 28.20,53.80"
-            fill="url(#cg-ivory-rim)" stroke="#1b2438" stroke-width="1.05" stroke-linejoin="round"/>
-          <polygon points="30.85,15.10 34.00,15.50 32.26,27.05 29.11,26.65"
-            fill="url(#cg-gold-metal)" stroke="#523e1b" stroke-width="0.55" stroke-linejoin="round"/>
-          <polygon points="30.85,15.10 32.58,15.32 30.84,26.87 29.11,26.65"
-            fill="#fff2cc" opacity="0.52"/>
-
-          <!-- 2. 左侧饱满实心书页堆叠（无镂空锯齿） -->
-          <path d="M 28.80,54.40 Q 31.40,36.45 35.00,18.50 Q 40.00,17.95 49.20,20.70 Q 45.67,39.48 38.13,53.86 Z" fill="url(#cg-page-left-grad)" stroke="#44423d" stroke-width="0.88" stroke-linejoin="round"/>
-          <path d="M 35.93,54.06 Q 41.77,38.73 43.80,19.60 L 49.20,20.70 Q 45.67,39.48 38.93,56.13 Z" fill="#f8f5ec" stroke="#a39b8c" stroke-width="0.48" stroke-linejoin="round"/>
-          <path d="M 38.93,56.13 Q 48.57,42.91 49.20,20.70 Q 45.67,39.48 40.13,53.86 Z" fill="#bfb6a6" opacity="0.48"/>
-                    <path d="M 30.11,54.32 Q 33.15,36.91 36.58,18.70" fill="none" stroke="#999182" stroke-width="0.52" opacity="0.72"/>
-          <path d="M 31.42,54.25 Q 34.59,36.97 38.17,18.90" fill="none" stroke="#999182" stroke-width="0.52" opacity="0.72"/>
-          <path d="M 32.73,54.17 Q 36.04,37.03 39.75,19.09" fill="none" stroke="#999182" stroke-width="0.52" opacity="0.72"/>
-          <path d="M 34.04,54.10 Q 37.49,37.10 41.34,19.29" fill="none" stroke="#999182" stroke-width="0.52" opacity="0.72"/>
-
-          <!-- 3. 右侧饱满实心书页堆叠（与前封顶边严格平行对齐） -->
-          <path d="M 37.52,52.75 Q 57.71,40.65 99.46,16.79 L 108.11,22.99 L 51.24,55.32 L 38.93,56.13 Z" fill="url(#cg-page-right-grad)" stroke="#44423d" stroke-width="0.88" stroke-linejoin="round"/>
-          <path d="M 37.52,52.75 Q 57.71,40.65 99.46,16.79 L 101.62,18.22 Q 58.73,42.50 37.65,52.99 Z" fill="#fffdf8" opacity="0.92"/>
-                    <path d="M 37.65,52.99 Q 58.73,42.50 101.62,18.22" fill="none" stroke="#a49c8c" stroke-width="0.52" opacity="0.82"/>
-          <path d="M 37.78,53.22 Q 59.70,44.28 103.67,19.61" fill="none" stroke="#968e7f" stroke-width="0.52" opacity="0.82"/>
-          <path d="M 37.91,53.45 Q 60.67,46.05 105.60,21.06" fill="none" stroke="#8a8273" stroke-width="0.52" opacity="0.82"/>
-          <path d="M 38.02,53.66 Q 61.56,47.67 107.30,22.41" fill="none" stroke="#7b7467" stroke-width="0.52" opacity="0.82"/>
-          <polygon points="38.93,56.13 51.86,54.98 108.59,23.87 106.96,22.37 54.19,51.88" fill="#b3aa9a" opacity="0.45"/>
-
-          <!-- 4. 自动翻页动态书页（真实 3D 投影贝塞尔变形，默认每 3.5s 优雅翻过一页） -->
-          <g class="cg-smil-flip-group">
-            <!-- 伴随微光跟翻页 -->
-            <path d="M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z" fill="#fffdf7" stroke="#b8af9d" stroke-width="0.5" stroke-linejoin="round" opacity="0">
-              <animate class="cg-smil-anim" attributeName="d" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.73;0.76;0.82;0.88;0.94;0.985;1" values="M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z;M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z;M 42.11,55.02 Q 67.02,31.85 97.60,15.52 Q 88.47,18.56 78.34,22.90 Q 57.82,37.33 38.69,53.36 Z;M 41.29,55.26 Q 61.77,29.14 91.30,13.55 Q 81.52,14.17 70.74,18.79 Q 52.26,33.61 38.09,53.36 Z;M 40.22,55.57 Q 55.03,28.95 79.61,13.56 Q 70.88,12.35 61.15,16.30 Q 46.46,31.66 37.31,53.36 Z;M 39.15,55.89 Q 48.80,33.04 63.95,16.48 Q 58.42,15.23 51.90,17.04 Q 42.57,33.32 36.53,53.36 Z;M 38.42,56.10 Q 44.31,37.82 50.78,20.20 Q 48.73,19.66 45.68,19.44 Q 40.66,36.20 35.99,53.36 Z;M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z"/>
-              <animate class="cg-smil-anim" attributeName="opacity" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.73;0.76;0.82;0.88;0.94;0.985;1" values="0.00;0.00;0.55;0.58;0.50;0.34;0.00;0.00"/>
-            </path>
-
-            <!-- 主翻动书页（从右页块剥离 → 迎光拱起 → 跨过中轴明暗过渡 → 齐平落到左页块） -->
-            <path d="M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z" fill="#fffef8" stroke="#756d5f" stroke-width="0.72" stroke-linejoin="round" opacity="0">
-              <animate class="cg-smil-anim" attributeName="d" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z;M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z;M 42.27,54.97 Q 68.00,32.58 98.58,16.12 Q 89.73,19.71 79.88,23.95 Q 59.00,38.26 38.81,53.36 Z;M 41.78,55.12 Q 64.96,30.55 95.36,14.52 Q 85.82,16.52 75.27,21.02 Q 55.52,35.65 38.45,53.36 Z;M 41.04,55.33 Q 60.17,28.72 88.96,13.30 Q 79.23,13.33 68.50,17.93 Q 50.75,32.84 37.91,53.36 Z;M 40.30,55.55 Q 55.52,28.81 80.65,13.46 Q 71.76,12.32 61.88,16.37 Q 46.83,31.67 37.37,53.36 Z;M 39.56,55.77 Q 51.17,31.00 70.44,15.01 Q 63.43,13.59 55.42,16.37 Q 43.86,32.28 36.83,53.36 Z;M 38.91,55.96 Q 47.36,34.50 59.77,17.57 Q 55.29,16.51 49.81,17.66 Q 41.89,34.15 36.35,53.36 Z;M 38.46,56.09 Q 44.57,37.52 51.56,19.96 Q 49.29,19.37 46.02,19.26 Q 40.76,36.01 36.02,53.36 Z;M 38.33,56.13 Q 43.77,38.41 49.20,20.70 Q 47.60,20.25 45.00,19.80 Q 40.47,36.58 35.93,53.36 Z;M 42.43,54.93 Q 68.95,33.36 99.46,16.79 Q 90.95,20.93 81.43,25.08 Q 60.18,39.22 38.93,53.36 Z"/>
-              <animate class="cg-smil-anim" attributeName="opacity" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="0.00;0.00;1.00;1.00;1.00;1.00;1.00;1.00;0.92;0.00;0.00"/>
-              <animate class="cg-smil-anim" attributeName="fill" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="#fffef8;#fffef8;#fffef8;#fffdf6;#fdfbf2;#f5f0e3;#ece5d5;#e4dccb;#ded6c4;#ded6c4;#fffef8"/>
-            </path>
-
-            <!-- 翻页纸面细腻横纹（随纸面同步弯曲） -->
-            <path d="M 59.41,40.12 L 64.40,37.87" fill="none" stroke="#c2b8a3" stroke-width="0.5" stroke-linecap="round" opacity="0">
-              <animate class="cg-smil-anim" attributeName="d" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="M 59.41,40.12 L 64.40,37.87;M 59.41,40.12 L 64.40,37.87;M 58.54,39.46 L 63.66,37.33;M 55.91,37.73 L 61.28,35.93;M 52.08,35.93 L 57.45,34.63;M 48.55,35.26 L 53.49,34.53;M 45.37,35.78 L 49.49,35.70;M 42.77,37.18 L 45.81,37.72;M 41.04,38.56 L 43.12,39.53;M 40.56,38.98 L 42.35,40.07;M 59.41,40.12 L 64.40,37.87"/>
-              <animate class="cg-smil-anim" attributeName="opacity" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="0.00;0.00;0.09;0.35;0.63;0.72;0.58;0.31;0.06;0.00;0.00"/>
-            </path>
-            <path d="M 68.51,34.08 L 75.16,30.78" fill="none" stroke="#c2b8a3" stroke-width="0.5" stroke-linecap="round" opacity="0">
-              <animate class="cg-smil-anim" attributeName="d" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="M 68.51,34.08 L 75.16,30.78;M 68.51,34.08 L 75.16,30.78;M 67.39,33.23 L 74.25,30.09;M 64.00,31.00 L 71.29,28.32;M 58.98,28.68 L 66.33,26.70;M 54.18,27.77 L 60.94,26.52;M 49.66,28.33 L 55.19,27.86;M 45.80,29.98 L 49.68,30.23;M 43.17,31.67 L 45.60,32.41;M 42.45,32.20 L 44.44,33.08;M 68.51,34.08 L 75.16,30.78"/>
-              <animate class="cg-smil-anim" attributeName="opacity" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="0.00;0.00;0.09;0.35;0.63;0.72;0.58;0.31;0.06;0.00;0.00"/>
-            </path>
-            <path d="M 76.75,28.72 L 84.46,24.94" fill="none" stroke="#c2b8a3" stroke-width="0.48" stroke-linecap="round" opacity="0">
-              <animate class="cg-smil-anim" attributeName="d" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="M 76.75,28.72 L 84.46,24.94;M 76.75,28.72 L 84.46,24.94;M 75.45,27.75 L 83.43,24.17;M 71.53,25.23 L 80.06,22.20;M 65.60,22.62 L 74.25,20.41;M 59.70,21.54 L 67.65,20.12;M 53.87,22.02 L 60.29,21.39;M 48.71,23.71 L 53.08,23.77;M 45.13,25.51 L 47.69,26.03;M 44.14,26.09 L 46.16,26.73;M 76.75,28.72 L 84.46,24.94"/>
-              <animate class="cg-smil-anim" attributeName="opacity" dur="${dur}" repeatCount="indefinite"
-                keyTimes="0;0.69;0.71;0.75;0.8;0.85;0.9;0.94;0.975;0.992;1" values="0.00;0.00;0.09;0.35;0.63;0.72;0.58;0.31;0.06;0.00;0.00"/>
-            </path>
-          </g>
-
-          <!-- 5. 书脊顶部中空装订口 & 锁线堵头布（还原精装立体结构） -->
-          <path d="M 27.00,53.80 Q 41.83,64.33 50.00,56.00 Q 37.00,50.66 27.00,53.80 Z" fill="#3d4352" stroke="#1b2438" stroke-width="0.88" stroke-linejoin="round"/>
-          <path d="M 29.11,54.74 Q 40.06,59.32 48.43,56.59 Q 37.63,52.44 29.11,54.74 Z" fill="#e6e1d5" stroke="#7d7970" stroke-width="0.42"/>
-          <line x1="33.28" y1="53.96" x2="34.09" y2="56.24" stroke="#9b968c" stroke-width="0.42" opacity="0.72"/>
-          <line x1="38.25" y1="54.19" x2="39.37" y2="57.35" stroke="#9b968c" stroke-width="0.42" opacity="0.72"/>
-          <line x1="43.40" y1="54.93" x2="44.21" y2="57.21" stroke="#9b968c" stroke-width="0.42" opacity="0.72"/>
-
-          <!-- 6. 圆柱形精装书脊（纯净蓝宝石切面 + 上下银灰金属包边，无星星图案） -->
-          <g clip-path="url(#cg-spine-clip)">
-            <path d="M 27.00,53.80 Q 41.83,64.33 50.00,56.00 L 79.00,138.00 Q 70.83,146.33 56.00,135.80 Z" fill="url(#cg-spine-cyl)"/>
-            <polygon points="31.35,66.10 47.46,81.50 38.16,85.37" fill="#2b65bd" opacity="0.46"/>
-            <polygon points="54.35,68.30 47.46,81.50 61.16,87.57" fill="#08163b" opacity="0.54"/>
-            <polygon points="31.35,66.10 54.35,68.30 47.46,81.50" fill="#1f4d9c" opacity="0.34"/>
-            <polygon points="38.16,85.37 54.28,100.77 44.98,104.64" fill="#2b65bd" opacity="0.46"/>
-            <polygon points="61.16,87.57 54.28,100.77 67.98,106.84" fill="#08163b" opacity="0.54"/>
-            <polygon points="38.16,85.37 61.16,87.57 54.28,100.77" fill="#1f4d9c" opacity="0.34"/>
-            <polygon points="44.98,104.64 61.16,120.24 51.94,124.32" fill="#2b65bd" opacity="0.46"/>
-            <polygon points="67.98,106.84 61.16,120.24 74.94,126.52" fill="#08163b" opacity="0.54"/>
-            <polygon points="44.98,104.64 67.98,106.84 61.16,120.24" fill="#1f4d9c" opacity="0.34"/>
-            <!-- 顶部 & 底部银灰金属包边 -->
-            <path d="M 27.00,53.80 Q 41.83,64.33 50.00,56.00 L 54.20,67.89 Q 46.04,76.22 31.20,65.69 Z" fill="url(#cg-spine-cap)"/>
-            <path d="M 52.09,124.73 Q 66.92,135.26 75.09,126.93 L 79.00,138.00 Q 70.83,146.33 56.00,135.80 Z" fill="url(#cg-spine-cap)"/>
-            <!-- 精致金银双饰带 -->
-            <path d="M 31.20,65.69 Q 46.04,76.22 54.20,67.89" fill="none" stroke="#e9cf96" stroke-width="1.25"/>
-            <path d="M 32.37,68.97 Q 47.20,79.50 55.37,71.17" fill="none" stroke="#9fc8ee" stroke-width="0.65" opacity="0.78"/>
-            <path d="M 50.92,121.45 Q 65.76,131.98 73.92,123.65" fill="none" stroke="#9fc8ee" stroke-width="0.65" opacity="0.78"/>
-            <path d="M 52.09,124.73 Q 66.92,135.26 75.09,126.93" fill="none" stroke="#e9cf96" stroke-width="1.25"/>
-          </g>
-          <path d="M 27.00,53.80 Q 41.83,64.33 50.00,56.00 L 79.00,138.00 Q 70.83,146.33 56.00,135.80 Z" fill="none" stroke="#1b2438" stroke-width="1.15" stroke-linejoin="round"/>
-
-          <!-- 7. 前封皮 3D 厚度侧沿（底边与右边） -->
-          <polygon points="79.00,138.00 141.00,104.00 142.50,106.80 80.50,140.80"
-            fill="#8a7757" stroke="#1b2438" stroke-width="0.72" stroke-linejoin="round"/>
-          <polygon points="112.00,22.00 141.00,104.00 142.50,106.80 113.50,24.80"
-            fill="#ac966f" stroke="#1b2438" stroke-width="0.72" stroke-linejoin="round"/>
-
-          <!-- 8. 前封皮象牙白硬壳外框（四边严格平行对齐） -->
-          <polygon points="50.00,56.00 112.00,22.00 141.00,104.00 79.00,138.00" fill="url(#cg-ivory-rim)"/>
-          <!-- 细腻斜向光泽面 -->
-          <polygon points="53.22,54.23 78.52,40.36 63.66,83.75" fill="#ffffff" opacity="0.46"/>
-          <polygon points="84.72,36.96 100.84,28.12 72.36,108.35 66.56,91.95" fill="#fffcf5" opacity="0.26"/>
-          <polygon points="126.50,63.00 141.00,104.00 106.28,123.04" fill="#b8a88e" opacity="0.34"/>
-
-          <!-- 书脊与前封连接凸起书槽 -->
-          <polygon points="50.00,56.00 53.22,54.23 82.22,136.23 79.00,138.00" fill="#f2ede2"/>
-          <line x1="50.74" y1="55.99" x2="79.50" y2="137.33" stroke="#ffffff" stroke-width="0.8" opacity="0.72"/>
-          <line x1="53.34" y1="54.56" x2="82.11" y2="135.90" stroke="#877a66" stroke-width="0.95"/>
-          <line x1="53.96" y1="54.22" x2="82.73" y2="135.56" stroke="#fffdf8" stroke-width="0.55" opacity="0.75"/>
-
-          <!-- 9. 居中对称八边形切角鎏金嵌框 -->
-          <polygon points="65.95,54.20 103.39,33.67 111.91,36.83 132.15,94.07 128.27,104.03 90.83,124.56 82.31,121.40 62.07,64.16" fill="url(#cg-gold-metal)" stroke="#624b22" stroke-width="0.58" stroke-linejoin="round"/>
-          <polyline points="82.31,121.40 62.07,64.16 65.95,54.20 103.39,33.67 111.91,36.83" fill="none" stroke="#fff3cf" stroke-width="0.72" opacity="0.82"/>
-
-          <!-- 10. 纯净深蓝宝石对称菱格切面（已彻底移除封皮光纹图案） -->
-          <g clip-path="url(#cg-cover-clip)">
-            <polygon points="67.01,55.09 103.21,35.24 111.06,38.18 130.78,93.94 127.22,103.14 91.02,122.99 83.17,120.05 63.45,64.29" fill="url(#cg-cover-base)"/>
-            <polygon points="67.01,55.09 85.11,45.17 79.21,68.67" fill="#306fc9" opacity="0.68"/>
-            <polygon points="85.11,45.17 103.21,35.24 103.01,55.62" fill="#3c80e0" opacity="0.56"/>
-            <polygon points="85.11,45.17 103.01,55.62 97.11,79.12 79.21,68.67" fill="#2050a3" opacity="0.72"/>
-            <polygon points="63.45,64.29 67.01,55.09 79.21,68.67 73.31,92.17" fill="#1a428c" opacity="0.70"/>
-            <polygon points="103.21,35.24 111.06,38.18 120.92,66.06 103.01,55.62" fill="#275eb8" opacity="0.60"/>
-            <polygon points="73.31,92.17 79.21,68.67 97.11,79.12 91.21,102.62" fill="#123070" opacity="0.76"/>
-            <polygon points="97.11,79.12 103.01,55.62 120.92,66.06 115.02,89.56" fill="#2253a8" opacity="0.64"/>
-            <polygon points="73.31,92.17 91.21,102.62 91.02,122.99 83.17,120.05" fill="#0c2152" opacity="0.82"/>
-            <polygon points="120.92,66.06 130.78,93.94 127.22,103.14 115.02,89.56" fill="#102a66" opacity="0.76"/>
-            <polygon points="97.11,79.12 115.02,89.56 109.12,113.06 91.21,102.62" fill="#173d85" opacity="0.72"/>
-            <polygon points="91.02,122.99 91.21,102.62 109.12,113.06" fill="#1e4b99" opacity="0.60"/>
-            <polygon points="109.12,113.06 115.02,89.56 127.22,103.14" fill="#08173d" opacity="0.84"/>
-            <!-- 左上柔和镜面反光 -->
-            <polygon points="67.01,55.09 87.96,43.60 72.83,90.81 63.45,64.29" fill="#b0d9ff" opacity="0.12"/>
-            <!-- 宝石径向柔光罩层 -->
-            <polygon points="67.01,55.09 103.21,35.24 111.06,38.18 130.78,93.94 127.22,103.14 91.02,122.99 83.17,120.05 63.45,64.29" fill="url(#cg-cover-glow)"/>
-            <!-- 极细对称内压线 + 四角小菱钉（纯装帧边框，无中心图案） -->
-            <polygon points="69.13,57.65 103.28,38.92 108.62,40.92 127.51,94.33 125.09,100.59 90.94,119.31 85.60,117.31 66.72,63.90" fill="none" stroke="#d9ecff" stroke-width="0.56" opacity="0.42" stroke-linejoin="round"/>
-            <polygon points="68.85,60.27 68.27,61.76 67.00,61.28 67.57,59.78" fill="#f3dfb0" opacity="0.72"/>
-            <polygon points="106.87,39.42 106.30,40.91 105.03,40.43 105.60,38.93" fill="#f3dfb0" opacity="0.72"/>
-            <polygon points="127.22,96.95 126.65,98.45 125.38,97.96 125.95,96.47" fill="#f3dfb0" opacity="0.72"/>
-            <polygon points="89.19,117.81 88.62,119.30 87.35,118.82 87.92,117.32" fill="#f3dfb0" opacity="0.72"/>
-            <!-- 用户自定义封皮底图（若已上传） -->
-            ${customCoverClip}
-            <!-- 随翻页节奏轻扫的典雅流光 -->
-            <rect class="cg-cover-sweep" x="28" y="10" width="26" height="140"
-              fill="url(#cg-edge-shimmer)" transform="rotate(24 90 80)"/>
-          </g>
-          <polygon points="67.01,55.09 103.21,35.24 111.06,38.18 130.78,93.94 127.22,103.14 91.02,122.99 83.17,120.05 63.45,64.29" fill="none" stroke="#f0d9a2" stroke-width="0.82" stroke-linejoin="round"/>
-
-          <!-- 11. 四角对称立体鎏金护角（100% 沿封皮坐标轴对齐） -->
-
-          <g class="cg-corner-guard" data-corner="tr">
-            <polygon points="112.00,22.00 96.19,30.67 98.10,36.08 104.49,32.58 110.45,34.79 112.86,41.60 117.94,38.81" fill="url(#cg-gold-metal)" stroke="#4f3b19" stroke-width="0.65" stroke-linejoin="round"/>
-            <polygon points="112.00,22.00 96.19,30.67 98.10,36.08 109.72,27.90" fill="#fff1ca" opacity="0.58"/>
-            <polygon points="112.00,22.00 109.72,27.90 112.86,41.60 117.94,38.81" fill="#8a6a31" opacity="0.34"/>
-            <path d="M 98.10,36.08 L 104.49,32.58 L 110.45,34.79 L 112.86,41.60" fill="none" stroke="#fff6db" stroke-width="0.45" opacity="0.72"/>
-            <circle cx="110.22" cy="26.59" r="1.15" fill="#fff7df" stroke="#664d21" stroke-width="0.38"/>
-          </g>
-
-          <g class="cg-corner-guard" data-corner="br">
-            <polygon points="141.00,104.00 125.19,112.67 123.28,107.26 129.66,103.76 132.38,96.78 129.97,89.98 135.06,87.19" fill="url(#cg-gold-metal)" stroke="#4f3b19" stroke-width="0.65" stroke-linejoin="round"/>
-            <polygon points="141.00,104.00 125.19,112.67 123.28,107.26 135.96,102.11" fill="#fff1ca" opacity="0.58"/>
-            <polygon points="141.00,104.00 135.96,102.11 129.97,89.98 135.06,87.19" fill="#8a6a31" opacity="0.34"/>
-            <path d="M 123.28,107.26 L 129.66,103.76 L 132.38,96.78 L 129.97,89.98" fill="none" stroke="#fff6db" stroke-width="0.45" opacity="0.72"/>
-            <circle cx="137.08" cy="102.53" r="1.15" fill="#fff7df" stroke="#664d21" stroke-width="0.38"/>
-          </g>
-
-          <g class="cg-corner-guard" data-corner="tl">
-            <polygon points="53.22,54.23 65.31,47.60 66.88,52.03 62.11,54.65 60.03,60.09 61.83,65.18 57.86,67.35" fill="url(#cg-gold-metal)" stroke="#4f3b19" stroke-width="0.65" stroke-linejoin="round"/>
-            <polygon points="53.22,54.23 65.31,47.60 66.88,52.03 57.21,55.85" fill="#fff1ca" opacity="0.58"/>
-            <polygon points="53.22,54.23 57.21,55.85 61.83,65.18 57.86,67.35" fill="#8a6a31" opacity="0.34"/>
-            <path d="M 66.88,52.03 L 62.11,54.65 L 60.03,60.09 L 61.83,65.18" fill="none" stroke="#fff6db" stroke-width="0.45" opacity="0.72"/>
-            <circle cx="56.32" cy="55.49" r="1.15" fill="#fff7df" stroke="#664d21" stroke-width="0.38"/>
-          </g>
-
-          <g class="cg-corner-guard" data-corner="bl">
-            <polygon points="82.22,136.23 94.31,129.60 92.75,125.17 87.97,127.79 83.35,126.02 81.55,120.94 77.58,123.11" fill="url(#cg-gold-metal)" stroke="#4f3b19" stroke-width="0.65" stroke-linejoin="round"/>
-            <polygon points="82.22,136.23 94.31,129.60 92.75,125.17 83.95,131.48" fill="#fff1ca" opacity="0.58"/>
-            <polygon points="82.22,136.23 83.95,131.48 81.55,120.94 77.58,123.11" fill="#8a6a31" opacity="0.34"/>
-            <path d="M 92.75,125.17 L 87.97,127.79 L 83.35,126.02 L 81.55,120.94" fill="none" stroke="#fff6db" stroke-width="0.45" opacity="0.72"/>
-            <circle cx="83.57" cy="132.53" r="1.15" fill="#fff7df" stroke="#664d21" stroke-width="0.38"/>
-          </g>
-
-          <!-- 12. 前封皮外轮廓主线条（保证小尺寸图标依然锐利清晰） -->
-          <polygon points="50.00,56.00 112.00,22.00 141.00,104.00 79.00,138.00"
-            fill="none" stroke="#1b2438" stroke-width="1.15" stroke-linejoin="round"/>
-        </g>
-      </svg>
+          <!-- 右侧双做旧棕红皮带与氧化古铜扣钩 -->
+          <div class="cg-vb-strap is-top"><span class="cg-vb-hook"></span></div>
+          <div class="cg-vb-strap is-bot"><span class="cg-vb-hook"></span></div>
+        </div>
+      </div>
     </div>
 
     <div class="cg-book-shadow"></div>
@@ -302,34 +265,715 @@ export function createBookSVG(customCoverUrl = '', flipInterval = 3.5) {
   `;
 }
 
+// 低视角平摊书本 SVG（viewBox 200x116，硬壳底板 x=8..192 占 92%，1:1 匹配 2×单页封面宽，配色同步哑光做旧）
+function createLowAngleOpenBookSVG() {
+  return `<svg class="cg-flip-svg" viewBox="0 0 200 116" xmlns="http://www.w3.org/2000/svg" overflow="visible">
+    <defs>
+      <linearGradient id="cg-lo-cover" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#36160e"/>
+        <stop offset="22%" stop-color="#492016"/>
+        <stop offset="50%" stop-color="#2d110a"/>
+        <stop offset="78%" stop-color="#492016"/>
+        <stop offset="100%" stop-color="#32140c"/>
+      </linearGradient>
+      <linearGradient id="cg-lo-edge-l" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#8b7d63"/>
+        <stop offset="55%" stop-color="#ab9d82"/>
+        <stop offset="100%" stop-color="#82745a"/>
+      </linearGradient>
+      <linearGradient id="cg-lo-edge-r" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#7f7158"/>
+        <stop offset="45%" stop-color="#a89a7f"/>
+        <stop offset="100%" stop-color="#887a60"/>
+      </linearGradient>
+      <linearGradient id="cg-lo-top-l" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#dfd3ba"/>
+        <stop offset="68%" stop-color="#ece2cb"/>
+        <stop offset="100%" stop-color="#c3b497"/>
+      </linearGradient>
+      <linearGradient id="cg-lo-top-r" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#c0b193"/>
+        <stop offset="32%" stop-color="#ebe1c9"/>
+        <stop offset="100%" stop-color="#ddd0b6"/>
+      </linearGradient>
+      <linearGradient id="cg-lo-brass" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#947d50"/>
+        <stop offset="60%" stop-color="#6d5934"/>
+        <stop offset="100%" stop-color="#3e3018"/>
+      </linearGradient>
+      <radialGradient id="cg-lo-shadow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#080301" stop-opacity="0.54"/>
+        <stop offset="72%" stop-color="#080301" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#080301" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+
+    <!-- 底部柔影 -->
+    <ellipse cx="100" cy="105" rx="88" ry="6.8" fill="url(#cg-lo-shadow)"/>
+
+    <!-- 左侧茶染旧书页顶面 -->
+    <path d="M18,93.5 L34,68.5 Q67,60 100,66 L100,91 Q62,79 18,93.5 Z"
+      fill="url(#cg-lo-top-l)" stroke="#9e8f72" stroke-width="0.65" stroke-linejoin="round"/>
+    <!-- 右侧茶染旧书页顶面 -->
+    <path d="M182,93.5 L166,68.5 Q133,60 100,66 L100,91 Q138,79 182,93.5 Z"
+      fill="url(#cg-lo-top-r)" stroke="#9e8f72" stroke-width="0.65" stroke-linejoin="round"/>
+
+    <!-- 左侧正面厚书页分层切口 -->
+    <path d="M13,98.2 L18,93.2 Q60,79.5 100,91.2 L100,98.2 Q64,92.4 13,98.2 Z"
+      fill="url(#cg-lo-edge-l)" stroke="#62553f" stroke-width="0.62" stroke-linejoin="round"/>
+    <path d="M16.5,95.4 Q61,83.5 96.5,93.5" fill="none" stroke="#6c5e47" stroke-width="0.52" opacity="0.72"/>
+    <path d="M20,97.0 Q62,87.5 95,95.6" fill="none" stroke="#584b36" stroke-width="0.48" opacity="0.6"/>
+
+    <!-- 右侧正面厚书页分层切口 -->
+    <path d="M187,98.2 L182,93.2 Q140,79.5 100,91.2 L100,98.2 Q136,92.4 187,98.2 Z"
+      fill="url(#cg-lo-edge-r)" stroke="#62553f" stroke-width="0.62" stroke-linejoin="round"/>
+    <path d="M183.5,95.4 Q139,83.5 103.5,93.5" fill="none" stroke="#6c5e47" stroke-width="0.52" opacity="0.72"/>
+    <path d="M180,97.0 Q138,87.5 105,95.6" fill="none" stroke="#584b36" stroke-width="0.48" opacity="0.6"/>
+
+    <!-- 翻页掠过时的动态投影 -->
+    <path class="cg-lo-cast-shadow" d="" fill="#24170a" opacity="0"/>
+
+    <!-- 哑光暗褐红硬壳底板 + 居中拱形书脊（x=8..192，严格占 92%） -->
+    <path d="M8,98.6 L89,96.8 Q100,104.8 111,96.8 L192,98.6 L192,102.0 L112,100.1 Q100,108.0 88,100.1 L8,102.0 Z"
+      fill="url(#cg-lo-cover)" stroke="#1b0703" stroke-width="0.8" stroke-linejoin="round"/>
+    <!-- 左右氧化古铜包角边饰 -->
+    <rect x="7.8" y="98.3" width="10" height="3.8" rx="0.6" fill="url(#cg-lo-brass)" stroke="#211507" stroke-width="0.55"/>
+    <rect x="182.2" y="98.3" width="10" height="3.8" rx="0.6" fill="url(#cg-lo-brass)" stroke="#211507" stroke-width="0.55"/>
+
+    <!-- 中央拱形书脊暗腔 -->
+    <path d="M89.8,97.6 Q100,89.4 110.2,97.6 Q100,102.8 89.8,97.6 Z"
+      fill="#181213" stroke="#b3a07c" stroke-width="1.0" stroke-linejoin="round"/>
+    <path d="M92.0,97.5 Q100,91.8 108.0,97.5" fill="none" stroke="#5c4c36" stroke-width="0.55" opacity="0.72"/>
+
+    <!-- 前方右侧垂落的做旧布质丝带书签 -->
+    <g class="cg-lo-ribbon">
+      <path d="M115,93.4 Q119.5,94.4 123,99.8 L128.4,106.0 L123.2,103.8 L120.4,108.4 L117.8,99.5 Q116.4,95.4 113.2,94.0 Z"
+        fill="#6e232a" stroke="#2c0b0f" stroke-width="0.48" stroke-linejoin="round"/>
+      <path d="M120.5,93.8 Q124.2,94.8 127.0,99.2 L131.0,104.2 L127.4,102.7 L125.4,105.8 L123.4,99.0 Z"
+        fill="#9a7d44" stroke="#3c2e14" stroke-width="0.42" stroke-linejoin="round" opacity="0.92"/>
+    </g>
+
+    <!-- 动态快速弧形翻页层 -->
+    <g class="cg-lo-pages-layer"></g>
+
+    <!-- 轻柔暖金微尘 -->
+    <g class="cg-lo-sparks" pointer-events="none">
+      <circle cx="100" cy="36" r="1.4" fill="#ecd8a8" opacity="0"/>
+      <circle cx="82"  cy="44" r="1.1" fill="#d8b978" opacity="0"/>
+      <circle cx="120" cy="40" r="1.2" fill="#e8cfa0" opacity="0"/>
+    </g>
+  </svg>`;
+}
+
+// 精确 4 点三次贝塞尔插值：保证曲线严格穿过 p0, p1(1/3), p2(2/3), p3(1)，杜绝尖角收窄或交叉
+function interpCubicPts(p0, p1, p2, p3) {
+  const c1x = (-5 * p0[0] + 18 * p1[0] - 9 * p2[0] + 2 * p3[0]) / 6;
+  const c1y = (-5 * p0[1] + 18 * p1[1] - 9 * p2[1] + 2 * p3[1]) / 6;
+  const c2x = (2 * p0[0] - 9 * p1[0] + 18 * p2[0] - 5 * p3[0]) / 6;
+  const c2y = (2 * p0[1] - 9 * p1[1] + 18 * p2[1] - 5 * p3[1]) / 6;
+  return [c1x, c1y, c2x, c2y];
+}
+
+function buildCurvedFlipPagePath(t) {
+  const cx = 100;
+  const sfy = 91.0;
+  const sby = 66.0;
+
+  const e = t < 0.5
+    ? 2 * t * t
+    : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+  const env = Math.sin(e * Math.PI);
+  const baseTh = e * Math.PI; // 0(右页) → π/2(竖起) → π(左页)
+
+  // 前后两缘使用严格一致的单调滞后角，保证书页饱满舒展、绝不捏尖/交叉
+  const sampleEdge = (u, rx, ry, sy, restingArch) => {
+    const lag = env * 0.34 * Math.pow(u, 1.35);
+    const th = Math.max(0.0, Math.min(Math.PI, baseTh - lag));
+    const dome = restingArch * Math.sin(u * Math.PI) * (1 - 0.55 * env);
+    const x = cx + Math.cos(th) * (rx * u);
+    const y = sy - Math.sin(th) * (ry * u) - dome + 2.4 * u * Math.abs(Math.cos(th));
+    return [x, y];
+  };
+
+  const f0 = [cx, sfy];
+  const f1 = sampleEdge(0.34, 82, 46, sfy, 7.2);
+  const f2 = sampleEdge(0.68, 82, 46, sfy, 7.2);
+  const f3 = sampleEdge(1.00, 82, 46, sfy, 7.2);
+
+  const b0 = [cx, sby];
+  const b1 = sampleEdge(0.34, 66, 40, sby, 6.0);
+  const b2 = sampleEdge(0.68, 66, 40, sby, 6.0);
+  const b3 = sampleEdge(1.00, 66, 40, sby, 6.0);
+
+  const [fc1x, fc1y, fc2x, fc2y] = interpCubicPts(f0, f1, f2, f3);
+  const [bc1x, bc1y, bc2x, bc2y] = interpCubicPts(b3, b2, b1, b0);
+
+  const f = (n) => n.toFixed(1);
+  const d = [
+    `M${f(f0[0])},${f(f0[1])}`,
+    `C${f(fc1x)},${f(fc1y)} ${f(fc2x)},${f(fc2y)} ${f(f3[0])},${f(f3[1])}`,
+    `L${f(b3[0])},${f(b3[1])}`,
+    `C${f(bc1x)},${f(bc1y)} ${f(bc2x)},${f(bc2y)} ${f(b0[0])},${f(b0[1])}`,
+    'Z',
+  ].join(' ');
+
+  // 哑光茶染旧羊皮纸动态明暗（随角度柔和过渡）
+  let fill;
+  let stroke = '#8e7f63';
+  if (e < 0.38) {
+    const k = e / 0.38;
+    const r = Math.round(237 - k * 14);
+    const g = Math.round(227 - k * 16);
+    const b = Math.round(204 - k * 20);
+    fill = `rgb(${r},${g},${b})`;
+  } else if (e < 0.64) {
+    const k = (e - 0.38) / 0.26;
+    const dip = Math.sin(k * Math.PI);
+    const r = Math.round(223 - dip * 26);
+    const g = Math.round(211 - dip * 26);
+    const b = Math.round(184 - dip * 26);
+    fill = `rgb(${r},${g},${b})`;
+    stroke = '#76684f';
+  } else {
+    const k = (e - 0.64) / 0.36;
+    const r = Math.round(218 + k * 18);
+    const g = Math.round(207 + k * 18);
+    const b = Math.round(181 + k * 20);
+    fill = `rgb(${r},${g},${b})`;
+  }
+
+  return { d, fill, stroke, e };
+}
+
+// 统一等比三段式动画：1. 原地直立打开 → 2. 沿底部书脊向后倒下 → 3. 同宽低视角快速翻页
+function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
+  doc.getElementById('cg-book-flip-stage')?.remove();
+
+  const bookEl = anchorBtn.querySelector('.cg-vintage-book') || anchorBtn;
+  const bRect = bookEl.getBoundingClientRect();
+  const cw = Math.max(40, bRect.width || 60);
+  const ch = Math.max(52, bRect.height || 77);
+
+  // 严格等比：双页展开总宽 = 2 × 单页封面宽（微留 2% 书脊裕量），绝不异常拉长！
+  const spreadW = cw * 2.02;
+  const spineHalf = cw * 0.01;
+
+  // 自然状态：前封面绕左侧书脊向左展开，因此理想左缘为 bRect.left - cw
+  const idealLeft = bRect.left - cw - spineHalf;
+  const clampedLeft = Math.min(
+    Math.max(10, idealLeft),
+    Math.max(10, win.innerWidth - spreadW - 10)
+  );
+  const shiftX = clampedLeft - idealLeft; // 若靠左边缘，展开时平滑右移防裁切
+
+  const baseTop = Math.max(24, bRect.top);
+  const baseBottom = baseTop + ch;
+
+  // 低视角 SVG 容器：硬壳底板 x=8..192 (占 92%)，令 svgW * 0.92 === spreadW → 1:1 像素等宽！
+  const svgW = spreadW / 0.92;
+  const svgH = svgW * (116 / 200);
+  // 硬壳底板 y=100/116 ≈ 0.862，使其底部精确落于直立书本底边 baseBottom
+  const svgLeft = clampedLeft - svgW * 0.04;
+  const svgTop = baseBottom - svgH * (100 / 116);
+
+  const stage = doc.createElement('div');
+  stage.id = 'cg-book-flip-stage';
+  stage.className = 'cg-book-flip-stage';
+
+  // 第 1+2 段：直立打开 → 向后倒下的 3D 克隆书
+  const uprightWrap = doc.createElement('div');
+  uprightWrap.className = 'cg-ot-upright-wrap';
+  uprightWrap.style.left = `${(idealLeft).toFixed(1)}px`;
+  uprightWrap.style.top = `${baseTop.toFixed(1)}px`;
+  uprightWrap.style.width = `${spreadW.toFixed(1)}px`;
+  uprightWrap.style.height = `${ch.toFixed(1)}px`;
+  uprightWrap.style.setProperty('--cg-shift-x', `${shiftX.toFixed(1)}px`);
+  uprightWrap.innerHTML = `
+    <div class="cg-ot-tilt-pivot">
+      <div class="cg-ot-spread">
+        <!-- 底部三色做旧丝带 -->
+        <div class="cg-ot-ribbons" style="left:${(cw * 1.48).toFixed(1)}px;">
+          <span class="cg-vb-rib is-gold"></span>
+          <span class="cg-vb-rib is-wine"></span>
+          <span class="cg-vb-rib is-olive"></span>
+        </div>
+        <!-- 右半硬壳封底 + 右侧底页（初始位于原合上书本正上方） -->
+        <div class="cg-ot-right-board" style="left:${(cw + spineHalf * 2).toFixed(1)}px;width:${cw.toFixed(1)}px;">
+          <div class="cg-ot-page is-right">
+            <span class="cg-vb-line is-title"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line is-short"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line is-short"></span>
+          </div>
+        </div>
+        <!-- 居中书脊条 -->
+        <div class="cg-ot-spine-bar" style="left:${(cw - 1.5).toFixed(1)}px;"></div>
+        <!-- 跟随封面掀开的两张轻薄过渡内页 -->
+        <div class="cg-ot-fan-leaf is-leaf-b" style="left:${(cw + spineHalf).toFixed(1)}px;width:${(cw * 0.94).toFixed(1)}px;"></div>
+        <div class="cg-ot-fan-leaf is-leaf-a" style="left:${(cw + spineHalf).toFixed(1)}px;width:${(cw * 0.94).toFixed(1)}px;"></div>
+        <!-- 前硬壳封面（绕中缝书脊向左直立翻开 176°） -->
+        <div class="cg-ot-front-pivot" style="left:${(cw + spineHalf * 2).toFixed(1)}px;width:${cw.toFixed(1)}px;">
+          <div class="cg-ot-front-outer">
+            ${createVintageCoverSVG(customCoverUrl, 'cg-vb-cl')}
+          </div>
+          <div class="cg-ot-front-inner">
+            <div class="cg-ot-page is-left">
+              <span class="cg-vb-line is-title"></span>
+              <span class="cg-vb-line"></span>
+              <span class="cg-vb-line"></span>
+              <span class="cg-vb-line is-short"></span>
+              <span class="cg-vb-line"></span>
+            </div>
+          </div>
+        </div>
+        <!-- 双旧皮带搭扣（先弹开） -->
+        <div class="cg-ot-strap is-top" style="right:-${(cw * 0.10).toFixed(1)}px;width:${(cw * 0.145).toFixed(1)}px;"><span class="cg-vb-hook"></span></div>
+        <div class="cg-ot-strap is-bot" style="right:-${(cw * 0.10).toFixed(1)}px;width:${(cw * 0.145).toFixed(1)}px;"><span class="cg-vb-hook"></span></div>
+      </div>
+    </div>
+  `;
+
+  // 第 3 段：同宽低视角平摊书本（承接向后倒下的瞬间）
+  const lowWrap = doc.createElement('div');
+  lowWrap.className = 'cg-ot-low-wrap';
+  lowWrap.style.left = `${svgLeft.toFixed(1)}px`;
+  lowWrap.style.top = `${svgTop.toFixed(1)}px`;
+  lowWrap.style.width = `${svgW.toFixed(1)}px`;
+  lowWrap.style.height = `${svgH.toFixed(1)}px`;
+  lowWrap.innerHTML = `<div class="cg-flip-glow"></div>${createLowAngleOpenBookSVG()}`;
+
+  stage.appendChild(lowWrap);
+  stage.appendChild(uprightWrap);
+  doc.body.appendChild(stage);
+
+  // 立刻隐藏原静态悬浮书，避免重影
+  anchorBtn.classList.add('is-anim-hidden');
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const pagesLayer = lowWrap.querySelector('.cg-lo-pages-layer');
+  const castShadow = lowWrap.querySelector('.cg-lo-cast-shadow');
+  const sparks = Array.from(lowWrap.querySelectorAll('.cg-lo-sparks circle'));
+  const ribbon = lowWrap.querySelector('.cg-lo-ribbon');
+
+  // 时间轴（ms）：
+  // 0 ~ 250   : Phase 1 — 解扣并原地直立打开双页（宽度 cw → 2*cw）
+  // 240 ~ 450 : Phase 2 — 翻开的书本沿底边向后倒下（rotateX 0 → 70deg）
+  // 375 ~ 455 : 与同宽低视角 SVG 平滑交叉淡入承接
+  // 420 ~ 930 : Phase 3 — 低视角快速连续翻动 7 张饱满弧形书页
+  const PAGE_COUNT = 7;
+  const STAGGER = 56;
+  const PAGE_DUR = 225;
+  const FLIP_START = 415;
+  const TOTAL_DUR = FLIP_START + (PAGE_COUNT - 1) * STAGGER + PAGE_DUR + 45; // ~1020ms
+
+  const pageEls = [];
+  for (let i = 0; i < PAGE_COUNT; i++) {
+    const p = doc.createElementNS(svgNS, 'path');
+    p.setAttribute('stroke-width', '0.68');
+    p.setAttribute('stroke-linejoin', 'round');
+    p.setAttribute('opacity', '0');
+    pagesLayer.appendChild(p);
+    pageEls.push(p);
+  }
+
+  let rafId = null;
+  let cancelled = false;
+  let tilted = false;
+  let swapped = false;
+  const t0 = performance.now();
+
+  win.requestAnimationFrame(() => {
+    if (!cancelled) uprightWrap.classList.add('is-opened');
+  });
+
+  const tick = (now) => {
+    if (cancelled) return;
+    const elapsed = now - t0;
+
+    if (!tilted && elapsed >= 235) {
+      tilted = true;
+      uprightWrap.classList.add('is-tilting-back');
+    }
+
+    if (!swapped && elapsed >= 370) {
+      swapped = true;
+      lowWrap.classList.add('is-visible');
+      uprightWrap.classList.add('is-handed-off');
+    }
+
+    if (swapped) {
+      if (ribbon) {
+        const sway = Math.sin((elapsed - 370) * 0.022) * 2.8;
+        ribbon.setAttribute('transform', `rotate(${sway.toFixed(1)} 117 94)`);
+      }
+
+      const activeDraw = [];
+      for (let i = 0; i < PAGE_COUNT; i++) {
+        const localT = (elapsed - (FLIP_START + i * STAGGER)) / PAGE_DUR;
+        const el = pageEls[i];
+        if (localT <= 0 || localT >= 1) {
+          el.setAttribute('opacity', '0');
+          continue;
+        }
+        const geom = buildCurvedFlipPagePath(localT);
+        const fadeIn = Math.min(1, localT * 10);
+        const fadeOut = Math.min(1, (1 - localT) * 10);
+        const opacity = Math.min(fadeIn, fadeOut) * 0.99;
+        const sortKey = geom.e < 0.5 ? (100 - i) : (200 + i);
+        activeDraw.push({ el, geom, opacity, sortKey });
+      }
+
+      activeDraw.sort((a, b) => a.sortKey - b.sortKey);
+      for (const item of activeDraw) {
+        item.el.setAttribute('d', item.geom.d);
+        item.el.setAttribute('fill', item.geom.fill);
+        item.el.setAttribute('stroke', item.geom.stroke);
+        item.el.setAttribute('opacity', item.opacity.toFixed(3));
+        pagesLayer.appendChild(item.el);
+      }
+
+      if (castShadow && activeDraw.length) {
+        const avgE = activeDraw.reduce((s, x) => s + x.geom.e, 0) / activeDraw.length;
+        const sx = 100 + Math.cos(avgE * Math.PI) * 46;
+        const w = 18 + Math.sin(avgE * Math.PI) * 18;
+        castShadow.setAttribute(
+          'd',
+          `M100,91 L${(sx - w * 0.5).toFixed(1)},85 L${(sx + w * 0.5).toFixed(1)},85 L100,66 Z`
+        );
+        castShadow.setAttribute('opacity', (0.13 * Math.sin(avgE * Math.PI)).toFixed(3));
+      } else if (castShadow) {
+        castShadow.setAttribute('opacity', '0');
+      }
+
+      sparks.forEach((sp, idx) => {
+        const st = (elapsed - (FLIP_START + 40 + idx * 90)) / 440;
+        if (st <= 0 || st >= 1) {
+          sp.setAttribute('opacity', '0');
+        } else {
+          const op = Math.sin(st * Math.PI) * 0.72;
+          const dy = -st * 16;
+          const dx = Math.sin(st * 4 + idx) * 4.5;
+          sp.setAttribute('opacity', op.toFixed(2));
+          sp.setAttribute('transform', `translate(${dx.toFixed(1)}, ${dy.toFixed(1)})`);
+        }
+      });
+    }
+
+    if (elapsed >= TOTAL_DUR - 120) {
+      lowWrap.classList.add('is-bloom');
+    }
+
+    if (elapsed < TOTAL_DUR) {
+      rafId = win.requestAnimationFrame(tick);
+    } else {
+      onComplete?.();
+      lowWrap.classList.add('is-fade-out');
+      setTimeout(() => stage.remove(), 200);
+    }
+  };
+
+  rafId = win.requestAnimationFrame(tick);
+
+  return () => {
+    cancelled = true;
+    if (rafId) win.cancelAnimationFrame(rafId);
+    stage.remove();
+  };
+}
+
+// 计算悬浮书未缩放时的精确锚点（避免 is-hidden-for-modal 的 scale(0.9) 导致像素偏差）
+function getUnscaledBookRect(anchorBtn, settings) {
+  const size = Number(settings?.bookSize) || 84;
+  const cw = Math.max(40, size * 0.72);
+  const ch = Math.max(52, size * 0.92);
+  const btnRect = anchorBtn.getBoundingClientRect();
+  const cx = btnRect.left + btnRect.width * 0.5;
+  const cy = btnRect.top + btnRect.height * 0.5;
+  // .cg-vintage-stage 有 translateX(-3px)
+  return {
+    left: cx - cw * 0.5 - 3,
+    top: cy - ch * 0.5,
+    width: cw,
+    height: ch,
+  };
+}
+
+// 逆向等比合书动画：低视角回翻 3 页 → 书本竖直立起 → 封面合拢 → 双搭扣扣紧 → 回归悬浮书
+function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
+  doc.getElementById('cg-book-flip-stage')?.remove();
+
+  const customCoverUrl = settings?.customCoverUrl || '';
+  const bRect = getUnscaledBookRect(anchorBtn, settings);
+  const cw = bRect.width;
+  const ch = bRect.height;
+
+  const spreadW = cw * 2.02;
+  const spineHalf = cw * 0.01;
+  const idealLeft = bRect.left - cw - spineHalf;
+  const clampedLeft = Math.min(
+    Math.max(10, idealLeft),
+    Math.max(10, win.innerWidth - spreadW - 10)
+  );
+  const shiftX = clampedLeft - idealLeft;
+  const baseTop = Math.max(24, bRect.top);
+  const baseBottom = baseTop + ch;
+
+  const svgW = spreadW / 0.92;
+  const svgH = svgW * (116 / 200);
+  const svgLeft = clampedLeft - svgW * 0.04;
+  const svgTop = baseBottom - svgH * (100 / 116);
+
+  const stage = doc.createElement('div');
+  stage.id = 'cg-book-flip-stage';
+  stage.className = 'cg-book-flip-stage';
+
+  // 直立 3D 克隆书（初始处于：已打开 + 已向后倒下 + 已偏移）
+  const uprightWrap = doc.createElement('div');
+  uprightWrap.className = 'cg-ot-upright-wrap is-closing-mode is-opened is-tilting-back is-handed-off';
+  uprightWrap.style.left = `${idealLeft.toFixed(1)}px`;
+  uprightWrap.style.top = `${baseTop.toFixed(1)}px`;
+  uprightWrap.style.width = `${spreadW.toFixed(1)}px`;
+  uprightWrap.style.height = `${ch.toFixed(1)}px`;
+  uprightWrap.style.setProperty('--cg-shift-x', `${shiftX.toFixed(1)}px`);
+  uprightWrap.innerHTML = `
+    <div class="cg-ot-tilt-pivot">
+      <div class="cg-ot-spread">
+        <div class="cg-ot-ribbons" style="left:${(cw * 1.48).toFixed(1)}px;">
+          <span class="cg-vb-rib is-gold"></span>
+          <span class="cg-vb-rib is-wine"></span>
+          <span class="cg-vb-rib is-olive"></span>
+        </div>
+        <div class="cg-ot-right-board" style="left:${(cw + spineHalf * 2).toFixed(1)}px;width:${cw.toFixed(1)}px;">
+          <div class="cg-ot-page is-right">
+            <span class="cg-vb-line is-title"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line is-short"></span>
+            <span class="cg-vb-line"></span>
+            <span class="cg-vb-line is-short"></span>
+          </div>
+        </div>
+        <div class="cg-ot-spine-bar" style="left:${(cw - 1.5).toFixed(1)}px;"></div>
+        <div class="cg-ot-fan-leaf is-leaf-b" style="left:${(cw + spineHalf).toFixed(1)}px;width:${(cw * 0.94).toFixed(1)}px;"></div>
+        <div class="cg-ot-fan-leaf is-leaf-a" style="left:${(cw + spineHalf).toFixed(1)}px;width:${(cw * 0.94).toFixed(1)}px;"></div>
+        <div class="cg-ot-front-pivot" style="left:${(cw + spineHalf * 2).toFixed(1)}px;width:${cw.toFixed(1)}px;">
+          <div class="cg-ot-front-outer">
+            ${createVintageCoverSVG(customCoverUrl, 'cg-vb-cl')}
+          </div>
+          <div class="cg-ot-front-inner">
+            <div class="cg-ot-page is-left">
+              <span class="cg-vb-line is-title"></span>
+              <span class="cg-vb-line"></span>
+              <span class="cg-vb-line"></span>
+              <span class="cg-vb-line is-short"></span>
+              <span class="cg-vb-line"></span>
+            </div>
+          </div>
+        </div>
+        <div class="cg-ot-strap is-top" style="right:-${(cw * 0.10).toFixed(1)}px;width:${(cw * 0.145).toFixed(1)}px;"><span class="cg-vb-hook"></span></div>
+        <div class="cg-ot-strap is-bot" style="right:-${(cw * 0.10).toFixed(1)}px;width:${(cw * 0.145).toFixed(1)}px;"><span class="cg-vb-hook"></span></div>
+        <div class="cg-ot-seal-ring" style="left:${(cw * 1.5).toFixed(1)}px;top:${(ch * 0.5).toFixed(1)}px;"></div>
+      </div>
+    </div>
+  `;
+
+  // 低视角平摊书本（初始淡入承接视窗收拢，回翻 3 页后交棒给直立书本立起合盖）
+  const lowWrap = doc.createElement('div');
+  lowWrap.className = 'cg-ot-low-wrap is-close-enter';
+  lowWrap.style.left = `${svgLeft.toFixed(1)}px`;
+  lowWrap.style.top = `${svgTop.toFixed(1)}px`;
+  lowWrap.style.width = `${svgW.toFixed(1)}px`;
+  lowWrap.style.height = `${svgH.toFixed(1)}px`;
+  lowWrap.innerHTML = `<div class="cg-flip-glow"></div>${createLowAngleOpenBookSVG()}`;
+
+  stage.appendChild(lowWrap);
+  stage.appendChild(uprightWrap);
+  doc.body.appendChild(stage);
+
+  anchorBtn.classList.add('is-anim-hidden');
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const pagesLayer = lowWrap.querySelector('.cg-lo-pages-layer');
+  const castShadow = lowWrap.querySelector('.cg-lo-cast-shadow');
+  const ribbon = lowWrap.querySelector('.cg-lo-ribbon');
+
+  // 3 张快速逆向回翻书页（左 → 右），随后直立起书并合盖扣紧
+  const PAGE_COUNT = 3;
+  const STAGGER = 46;
+  const PAGE_DUR = 165;
+  const STAND_AT = 240;
+  const SHUT_AT = 395;
+  const SEAL_AT = 595;
+  const TOTAL_DUR = 700;
+
+  const pageEls = [];
+  for (let i = 0; i < PAGE_COUNT; i++) {
+    const p = doc.createElementNS(svgNS, 'path');
+    p.setAttribute('stroke-width', '0.68');
+    p.setAttribute('stroke-linejoin', 'round');
+    p.setAttribute('opacity', '0');
+    pagesLayer.appendChild(p);
+    pageEls.push(p);
+  }
+
+  let rafId = null;
+  let cancelled = false;
+  let stood = false;
+  let shut = false;
+  let sealed = false;
+  const t0 = performance.now();
+
+  win.requestAnimationFrame(() => {
+    if (!cancelled) lowWrap.classList.add('is-visible');
+  });
+
+  const tick = (now) => {
+    if (cancelled) return;
+    const elapsed = now - t0;
+
+    if (!stood) {
+      if (ribbon) {
+        const sway = Math.sin(elapsed * 0.024) * 2.4;
+        ribbon.setAttribute('transform', `rotate(${sway.toFixed(1)} 117 94)`);
+      }
+      const activeDraw = [];
+      for (let i = 0; i < PAGE_COUNT; i++) {
+        const localT = (elapsed - (25 + i * STAGGER)) / PAGE_DUR;
+        const el = pageEls[i];
+        if (localT <= 0 || localT >= 1) {
+          el.setAttribute('opacity', '0');
+          continue;
+        }
+        // 逆向 1 → 0：书页从左侧迅速收拢回翻到右侧
+        const revT = 1 - localT;
+        const geom = buildCurvedFlipPagePath(revT);
+        const fadeIn = Math.min(1, localT * 9);
+        const fadeOut = Math.min(1, (1 - localT) * 9);
+        const opacity = Math.min(fadeIn, fadeOut) * 0.98;
+        const sortKey = geom.e > 0.5 ? (100 - i) : (200 + i);
+        activeDraw.push({ el, geom, opacity, sortKey });
+      }
+      activeDraw.sort((a, b) => a.sortKey - b.sortKey);
+      for (const item of activeDraw) {
+        item.el.setAttribute('d', item.geom.d);
+        item.el.setAttribute('fill', item.geom.fill);
+        item.el.setAttribute('stroke', item.geom.stroke);
+        item.el.setAttribute('opacity', item.opacity.toFixed(3));
+        pagesLayer.appendChild(item.el);
+      }
+      if (castShadow && activeDraw.length) {
+        const avgE = activeDraw.reduce((s, x) => s + x.geom.e, 0) / activeDraw.length;
+        const sx = 100 + Math.cos(avgE * Math.PI) * 44;
+        const w = 16 + Math.sin(avgE * Math.PI) * 16;
+        castShadow.setAttribute(
+          'd',
+          `M100,91 L${(sx - w * 0.5).toFixed(1)},85 L${(sx + w * 0.5).toFixed(1)},85 L100,66 Z`
+        );
+        castShadow.setAttribute('opacity', (0.12 * Math.sin(avgE * Math.PI)).toFixed(3));
+      } else if (castShadow) {
+        castShadow.setAttribute('opacity', '0');
+      }
+    }
+
+    if (!stood && elapsed >= STAND_AT) {
+      stood = true;
+      uprightWrap.classList.remove('is-handed-off');
+      lowWrap.classList.remove('is-visible');
+      void uprightWrap.offsetWidth;
+      uprightWrap.classList.remove('is-tilting-back');
+    }
+
+    if (!shut && elapsed >= SHUT_AT) {
+      shut = true;
+      uprightWrap.classList.remove('is-opened');
+    }
+
+    if (!sealed && elapsed >= SEAL_AT) {
+      sealed = true;
+      uprightWrap.classList.add('is-sealed');
+    }
+
+    if (elapsed < TOTAL_DUR) {
+      rafId = win.requestAnimationFrame(tick);
+    } else {
+      anchorBtn.classList.remove('is-anim-hidden', 'is-hidden-for-modal');
+      stage.remove();
+      onComplete?.();
+    }
+  };
+
+  rafId = win.requestAnimationFrame(tick);
+
+  return () => {
+    cancelled = true;
+    if (rafId) win.cancelAnimationFrame(rafId);
+    anchorBtn.classList.remove('is-anim-hidden');
+    stage.remove();
+  };
+}
+
 export function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
-  const btn = document.createElement('div');
+  const doc = container?.ownerDocument || document;
+  const win = doc.defaultView || window;
+  const btn = doc.createElement('div');
   btn.id = 'cg-floating-book';
   btn.className = 'cg-floating-book';
   btn.setAttribute('role', 'button');
   btn.setAttribute('tabindex', '0');
   btn.setAttribute('aria-label', '打开星辉典籍记录册');
-  btn.title = '点击打开记录册（可拖拽移动）';
+  btn.title = '点击打开书本、向后倒下并快速翻页进入记录册（可拖拽移动）';
   btn.dataset.coverUrl = settings.customCoverUrl || '';
-  btn.innerHTML = createBookSVG(settings.customCoverUrl || '', settings.flipInterval || 3.5);
+  btn.innerHTML = createClosedBookMarkup(settings.customCoverUrl || '');
 
   applyBookStyle(btn, settings);
   container.appendChild(btn);
 
-  // 拖拽逻辑（同时支持桌面鼠标与移动端触控，精准区分点击与拖动）
+  let latestSettings = settings;
   let dragging = false;
   let moved = false;
+  let opening = false;
+  let cancelFlip = null;
   let startX = 0;
   let startY = 0;
   let origLeft = 0;
   let origTop = 0;
 
+  const stopAnim = () => {
+    if (cancelFlip) { cancelFlip(); cancelFlip = null; }
+    btn.classList.remove('is-anim-hidden');
+    opening = false;
+  };
+
+  const triggerOpenWithUnfold = () => {
+    if (opening) return;
+    if (latestSettings.bookOpenAnim === false) {
+      onOpen?.();
+      return;
+    }
+    opening = true;
+    btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
+    cancelFlip = playOpenTiltFlip({
+      doc,
+      win,
+      anchorBtn: btn,
+      customCoverUrl: latestSettings.customCoverUrl || '',
+      onComplete: () => {
+        cancelFlip = null;
+        onOpen?.();
+        setTimeout(() => { opening = false; }, 120);
+      },
+    });
+  };
+
   const clampPos = (left, top) => {
     const rect = btn.getBoundingClientRect();
-    const w = rect.width || settings.bookSize || 88;
-    const h = rect.height || settings.bookSize || 88;
-    const maxL = Math.max(8, window.innerWidth - w - 8);
-    const maxT = Math.max(8, window.innerHeight - h - 8);
+    const w = rect.width || latestSettings.bookSize || 84;
+    const h = rect.height || latestSettings.bookSize || 84;
+    const maxL = Math.max(8, win.innerWidth - w - 8);
+    const maxT = Math.max(8, win.innerHeight - h - 8);
     return {
       left: Math.min(Math.max(8, left), maxL),
       top: Math.min(Math.max(8, top), maxT),
@@ -338,6 +982,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
 
   const onPointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0) return;
+    if (opening) return;
     dragging = true;
     moved = false;
     const rect = btn.getBoundingClientRect();
@@ -353,9 +998,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     if (!dragging) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    if (!moved && Math.hypot(dx, dy) > 6) {
-      moved = true;
-    }
+    if (!moved && Math.hypot(dx, dy) > 6) moved = true;
     if (moved) {
       const pos = clampPos(origLeft + dx, origTop + dy);
       btn.style.left = `${pos.left}px`;
@@ -374,7 +1017,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       const rect = btn.getBoundingClientRect();
       onPositionChange?.({ x: Math.round(rect.left), y: Math.round(rect.top) });
     } else {
-      onOpen?.();
+      triggerOpenWithUnfold();
     }
   };
 
@@ -385,16 +1028,13 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onOpen?.();
+      triggerOpenWithUnfold();
     }
   });
 
-  let latestSettings = settings;
-  const onResize = () => {
-    applyBookStyle(btn, latestSettings);
-  };
-  window.addEventListener('resize', onResize);
-  window.addEventListener('orientationchange', onResize);
+  const onResize = () => applyBookStyle(btn, latestSettings);
+  win.addEventListener('resize', onResize);
+  win.addEventListener('orientationchange', onResize);
 
   return {
     el: btn,
@@ -402,46 +1042,68 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       latestSettings = newSettings;
       const nextCover = newSettings.customCoverUrl || '';
       if (btn.dataset.coverUrl !== nextCover) {
-        btn.innerHTML = createBookSVG(nextCover, newSettings.flipInterval || 3.5);
+        btn.innerHTML = createClosedBookMarkup(nextCover);
         btn.dataset.coverUrl = nextCover;
       }
       applyBookStyle(btn, newSettings);
     },
+    setOpened(isOpen) {
+      stopAnim();
+      btn.classList.toggle('is-hidden-for-modal', !!isOpen);
+    },
+    setHiddenForModal(hidden) {
+      stopAnim();
+      btn.classList.toggle('is-hidden-for-modal', !!hidden);
+    },
     setStatus(state) {
       btn.dataset.status = state || 'idle';
     },
+    triggerUnfoldOpen() {
+      triggerOpenWithUnfold();
+    },
+    triggerCloseShut(onDone) {
+      stopAnim();
+      if (latestSettings.bookOpenAnim === false) {
+        btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
+        onDone?.();
+        return;
+      }
+      opening = true;
+      cancelFlip = playCloseTiltShut({
+        doc,
+        win,
+        anchorBtn: btn,
+        settings: latestSettings,
+        onComplete: () => {
+          cancelFlip = null;
+          opening = false;
+          onDone?.();
+        },
+      });
+    },
     destroy() {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
+      stopAnim();
+      win.removeEventListener('resize', onResize);
+      win.removeEventListener('orientationchange', onResize);
       btn.remove();
     },
   };
 }
 
-export function applyBookStyle(el, settings) {
-  const size = Number(settings.bookSize) || 88;
-  const flipSec = Number(settings.flipInterval) || 3.5;
+function applyBookStyle(el, settings) {
+  const size = Number(settings.bookSize) || 84;
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
-  el.style.setProperty('--cg-flip-interval', `${flipSec}s`);
+  el.style.setProperty('--cg-book-size', `${size}px`);
   el.classList.toggle('no-float', settings.bookFloat === false);
   el.classList.toggle('no-glow', settings.bookGlow === false);
-  el.classList.toggle('no-flip', settings.bookAutoFlip === false);
 
-  // 同步更新 SVG SMIL 自动翻页周期
-  const durStr = `${flipSec}s`;
-  if (el.dataset.flipDur !== durStr) {
-    el.dataset.flipDur = durStr;
-    el.querySelectorAll('.cg-smil-anim').forEach((anim) => {
-      anim.setAttribute('dur', durStr);
-    });
-  }
-
-  const isMobile = window.innerWidth <= 720;
+  const win = el?.ownerDocument?.defaultView || window;
+  const isMobile = win.innerWidth <= 720;
   const activePos = (isMobile ? settings.bookPosMobile : settings.bookPosDesktop) || settings.bookPos;
   if (activePos && typeof activePos.x === 'number' && typeof activePos.y === 'number') {
-    const maxL = Math.max(8, window.innerWidth - size - 8);
-    const maxT = Math.max(8, window.innerHeight - size - 8);
+    const maxL = Math.max(8, win.innerWidth - size - 8);
+    const maxT = Math.max(8, win.innerHeight - size - 8);
     el.style.left = `${Math.min(Math.max(8, activePos.x), maxL)}px`;
     el.style.top = `${Math.min(Math.max(8, activePos.y), maxT)}px`;
     el.style.right = 'auto';
