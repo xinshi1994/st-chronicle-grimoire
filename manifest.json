@@ -1,0 +1,12 @@
+{
+  "display_name": "星辉典籍 · MVU通用记录册",
+  "loading_order": 20,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Chronicle Grimoire",
+  "version": "1.0.3",
+  "homePage": "",
+  "auto_update": false
+}
