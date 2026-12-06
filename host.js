@@ -1,6 +1,7 @@
-// host.js — 星辉典籍 v1.4.0 统一宿主抽象层 & 五维归属锁
+// host.js — 星辉典籍 v1.5.0 统一宿主抽象层、五维归属锁 & 跨 iframe 世界书串行锁
 
-export const CG_VERSION = '1.4.0';
+export const CG_VERSION = '2.0.0';
+const WB_LOCK_KEY = '__tavernHelperWorldbookWriteLocks_v1__';
 
 export function getHostWin() {
   try {
@@ -195,5 +196,59 @@ export function prefersReducedMotion() {
     return !!(w?.matchMedia && w.matchMedia('(prefers-reduced-motion: reduce)').matches);
   } catch (_) {
     return false;
+  }
+}
+
+
+export function getEjsTemplate() {
+  for (const w of getHostWindows()) {
+    try {
+      if (w.EjsTemplate && typeof w.EjsTemplate === 'object') return w.EjsTemplate;
+    } catch (_) {}
+  }
+  return null;
+}
+
+export function getRequestHeadersSafe() {
+  const ctx = getSTContext();
+  try {
+    if (typeof ctx?.getRequestHeaders === 'function') return ctx.getRequestHeaders();
+  } catch (_) {}
+  const hw = getHostWin();
+  try {
+    if (typeof hw?.getRequestHeaders === 'function') return hw.getRequestHeaders();
+  } catch (_) {}
+  return { 'Content-Type': 'application/json' };
+}
+
+/** 跨 iframe 串行世界书写入锁（与烟火 / 彼方共用同一全局锁表，避免并发写互相覆盖） */
+export async function withWorldbookLock(bookName, task) {
+  const key = String(bookName ?? '').trim();
+  if (!key) return task();
+  let root = globalThis;
+  try {
+    const hw = getHostWin();
+    if (hw) {
+      void hw[WB_LOCK_KEY];
+      root = hw;
+    }
+  } catch (_) {
+    root = globalThis;
+  }
+  if (!root[WB_LOCK_KEY] || typeof root[WB_LOCK_KEY] !== 'object') {
+    root[WB_LOCK_KEY] = Object.create(null);
+  }
+  const locks = root[WB_LOCK_KEY];
+  const prev = locks[key] ?? Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  const chain = prev.then(() => current);
+  locks[key] = chain;
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (locks[key] === chain) delete locks[key];
   }
 }

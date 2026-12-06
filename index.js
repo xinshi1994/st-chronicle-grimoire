@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v1.4.0 稳固版（三独立开关 + 五维归属锁 + ID 认领编辑 + 副 API 双通路/重试 + 日志诊断页）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.0.0 完全体（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -103,6 +103,7 @@ import {
   formatSyncRecord,
   getConsoleLines,
   getCurrentChatIdSafe,
+  getHostStorage,
   getLastAiAnchor,
   getLatestDebugLog,
   isDirectDegraded,
@@ -112,6 +113,34 @@ import {
   resetDirectDegraded,
   startNewDebugLog,
   verifyOwnershipToken,
+  buildMediaImgAttrs,
+  cleanupOrphanManagedWorldbooks,
+  duplicateCurrentCharacterCard,
+  getArchivePoolStats,
+  getMediaStoreStats,
+  getWorldbookRuntimeStatus,
+  hydrateMediaElements,
+  inlineMediaRefsForExport,
+  isMediaRef,
+  migrateChatAvatarsToMediaStore,
+  migrateCoverToMediaStore,
+  pruneUnusedMedia,
+  saveMediaFromDataUrl,
+  syncGrimoireToWorldbook,
+  applyOutfitPresetToChar,
+  captureOutfitPresetFromChar,
+  classifyCharacterPresence,
+  computeSyncDiff,
+  evolveBondMilestones,
+  formatDiariesToMarkdown,
+  getRecentChatCorpus,
+  isCharacterArchived,
+  linkIntimateMilestones,
+  matchesCharSearch,
+  normalizeAliasesString,
+  normalizeBondMilestones,
+  normalizeOutfitPresets,
+  readYanhuoWorldClockSync,
 } from './data-engine.js';
 
 const FONT_MAP = {
@@ -324,6 +353,10 @@ class ChronicleGrimoireApp {
     this.selectedApiPreset = '';
     this.logCollapsed = { request: true, response: true, attempts: true, error: false };
     this._consoleRestore = null;
+    this.mediaStats = null;
+    this.archiveFilter = 'active_all'; // 'active_all'（不含归档）| 'active'（在场）| 'away'（暂离）| 'archived'（归档）| 'all'（全部含归档）
+    this.archiveSearch = '';
+    this.lastSyncDiff = null;
     this.isAnimatingDeck = false;
 
     this.starMap = null;
@@ -387,6 +420,7 @@ class ChronicleGrimoireApp {
     this._bindGlobalKeys();
     this._startChatUpdateHider();
     syncMVUPromptInjection(this.settings, this.data);
+    this._runBackgroundMediaMigration();
 
     if (!window.__CG_PREVIEW_MODE__) {
       this._scheduleSTHostWatch();
@@ -468,7 +502,55 @@ class ChronicleGrimoireApp {
     this._bindPromptHooks();
     this._startChatUpdateHider();
     syncMVUPromptInjection(this.settings, this.data);
+    this._runBackgroundMediaMigration();
     if (this.isOpen) this.render();
+  }
+
+  async _runBackgroundMediaMigration() {
+    try {
+      const targetData = this.data;
+      const chatIdBefore = getCurrentChatIdSafe();
+      const coverMoved = await migrateCoverToMediaStore(this.settings);
+      if (coverMoved) {
+        saveSettings(this.settings);
+        this.floatingBook?.update(this.settings);
+      }
+      const avMoved = await migrateChatAvatarsToMediaStore(targetData);
+      if (avMoved > 0 && this.data === targetData && getCurrentChatIdSafe() === chatIdBefore) {
+        saveChatData(this.data, { bumpRevision: false });
+        if (this.isOpen && this.overlay) hydrateMediaElements(this.overlay);
+        recordConsoleLine('info', `[星辉典籍] 已自动将 ${avMoved} 张旧 Base64 头像迁入 IndexedDB 媒体库`);
+      }
+      this.mediaStats = await getMediaStoreStats();
+    } catch (_) {}
+  }
+
+  _collectActiveMediaRefs() {
+    const refs = new Set();
+    if (isMediaRef(this.settings?.customCoverUrl)) refs.add(this.settings.customCoverUrl);
+    for (const c of (this.data?.characters || [])) {
+      if (isMediaRef(c?.avatar)) refs.add(c.avatar);
+    }
+    for (const sn of (this.data?._snapshots || [])) {
+      for (const c of (sn?.characters || [])) {
+        if (isMediaRef(c?.avatar)) refs.add(c.avatar);
+      }
+    }
+    // 兼顾本机 localStorage 中其他聊天存档引用的 cg-media://，防止误删别的聊天头像
+    try {
+      const ls = getHostStorage();
+      if (ls) {
+        const prefix = `${EXT_KEY}_chat_`;
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i);
+          if (!k || !k.startsWith(prefix)) continue;
+          const raw = ls.getItem(k) || '';
+          const matches = raw.match(/cg-media:\/\/[A-Za-z0-9_-]+/g);
+          if (matches) matches.forEach((m) => refs.add(m));
+        }
+      }
+    } catch (_) {}
+    return refs;
   }
 
   _mountFloatingBook() {
@@ -575,7 +657,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v1.4.0</b>
+        <b>星辉典籍 · MVU通用记录册 v2.0.0</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -668,9 +750,12 @@ class ChronicleGrimoireApp {
       this.archiveIndex = 0;
       this.inventoryIndex = 0;
       this.expandedCompactIds.clear();
+      this.lastSyncDiff = null;
+      this.archiveSearch = '';
       this.starSelectedId = this.data.characters[0]?.id || null;
       this.diaryCharId = this.data.characters[1]?.id || this.data.characters[0]?.id || 'user';
       if (this.isOpen) this.render();
+      this._runBackgroundMediaMigration();
     };
 
     const scheduleAutoSync = () => {
@@ -1259,12 +1344,16 @@ class ChronicleGrimoireApp {
           showToast(check.reason, false, 3000);
           return;
         }
+        const prevBeforeMain = this.data;
+        const yhTimeMain = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(startCtx)?.time || '') : '';
         if (stats.added > 0 || stats.updated > 0) {
-          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, startCtx);
+          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, startCtx, { worldTime: yhTimeMain });
           data._snapshots = this.data._snapshots;
+          if (this.data._archivePool) data._archivePool = this.data._archivePool;
         }
         data._revision = this.data._revision || 0;
         data._generation = this.data._generation || 0;
+        this.lastSyncDiff = computeSyncDiff(prevBeforeMain, data);
         this.data = data;
         await syncGrimoireToHostVars(this.data, this.settings);
         const ovRes = await overrideHostBondVariables(this.data, this.settings);
@@ -1323,14 +1412,18 @@ class ChronicleGrimoireApp {
             return;
           }
           mvuHit = true;
+          const prevBeforeMvu = this.data;
           if (res.added > 0 || res.updated > 0 || res.discardedHeroName) {
             const curCtx = getSTContext();
             const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-            pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx);
+            const yhTimeMvu = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(curCtx)?.time || '') : '';
+            pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx, { worldTime: yhTimeMvu });
             res.data._snapshots = this.data._snapshots;
+            if (this.data._archivePool) res.data._archivePool = this.data._archivePool;
           }
           res.data._revision = this.data._revision || 0;
           res.data._generation = this.data._generation || 0;
+          this.lastSyncDiff = computeSyncDiff(prevBeforeMvu, res.data);
           this.data = res.data;
           await syncGrimoireToHostVars(this.data, this.settings);
           const ovRes = await overrideHostBondVariables(this.data, this.settings);
@@ -1375,7 +1468,7 @@ class ChronicleGrimoireApp {
           if (res.skippedDuplicate) mvuSkippedDup = true;
           if (mode === 'mvu') {
             if (reason === 'manual') {
-              const allOff = this.settings?.dataSources?.readHostStat === false && this.settings?.dataSources?.readGrimoireTag === false;
+              const allOff = this.settings?.dataSources?.readHostStat === false && this.settings?.dataSources?.readGrimoireTag === false && this.settings?.dataSources?.readJsonPatch === false;
               showToast(allOff ? '数据源开关均已关闭，请在设置中心开启 stat_data 或 <grimoire_update>' : (mvuSkippedDup ? '当前楼层 MVU 已同步过（已防重复结算）' : '未检测到新的 MVU 角色变量或 <grimoire_update> 标签'));
             }
             return;
@@ -1446,12 +1539,16 @@ class ChronicleGrimoireApp {
           if (reason === 'manual') showToast(check.reason, false, 3000);
           return;
         }
+        const prevBeforeSub = this.data;
+        const yhTimeSub = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(subCtx)?.time || '') : '';
         if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0) {
-          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx);
+          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx, { worldTime: yhTimeSub });
           data._snapshots = this.data._snapshots;
+          if (this.data._archivePool) data._archivePool = this.data._archivePool;
         }
         data._revision = this.data._revision || 0;
         data._generation = this.data._generation || 0;
+        this.lastSyncDiff = computeSyncDiff(prevBeforeSub, data);
         this.data = data;
         await syncGrimoireToHostVars(this.data, this.settings);
         const ovRes = await overrideHostBondVariables(this.data, this.settings);
@@ -1541,6 +1638,7 @@ class ChronicleGrimoireApp {
     }
 
     syncAllRangeFills(content);
+    hydrateMediaElements(content);
     const nextStrip = content.querySelector('.cg-char-strip');
     if (nextStrip) {
       centerActiveInScrollBar(nextStrip, '.cg-char-pill.is-active', {
@@ -1583,60 +1681,155 @@ class ChronicleGrimoireApp {
   // =========================================================================
   // TAB 1: 角色档案（高色差堆叠纸卡 · 未点浮动/点击停止 · 抽出屏幕切页 · 精简/详细）
   // =========================================================================
+  _getPresenceContext() {
+    const ctx = getSTContext();
+    const lookback = Math.max(2, Number(this.settings?.inject?.activeLookback) || 6);
+    const recentCorpus = getRecentChatCorpus(ctx, lookback);
+    const cardName = String(ctx?.name2 || '').trim();
+    return { recentCorpus, cardName };
+  }
+
+  _getArchiveChars() {
+    const all = Array.isArray(this.data?.characters) ? this.data.characters : [];
+    const pCtx = this._getPresenceContext();
+    const mode = this.archiveFilter || 'active_all';
+    const q = this.archiveSearch || '';
+    return all.filter((c) => {
+      if (!matchesCharSearch(c, q)) return false;
+      const st = classifyCharacterPresence(c, pCtx);
+      if (mode === 'active') return st === 'active';
+      if (mode === 'away') return st === 'away';
+      if (mode === 'archived') return st === 'archived';
+      if (mode === 'all') return true;
+      return st !== 'archived'; // 'active_all' 默认隐藏归档退场角色
+    });
+  }
+
+  _getRosterCounts() {
+    const all = Array.isArray(this.data?.characters) ? this.data.characters : [];
+    const pCtx = this._getPresenceContext();
+    let active = 0, away = 0, archived = 0;
+    for (const c of all) {
+      const st = classifyCharacterPresence(c, pCtx);
+      if (st === 'archived') archived++;
+      else if (st === 'active') active++;
+      else away++;
+    }
+    return { total: all.length, nonArchived: active + away, active, away, archived };
+  }
+
   _renderArchiveTab(container) {
-    const chars = this.data.characters;
+    const counts = this._getRosterCounts();
+    const chars = this._getArchiveChars();
     if (this.archiveIndex >= chars.length) this.archiveIndex = 0;
     const isIdle = this.deckIdleFloat.archive;
+    const diffCount = this.lastSyncDiff?.totalChanges || 0;
+    const yhClock = this.settings?.integrations?.yanhuoClock ? readYanhuoWorldClockSync(getSTContext()) : null;
+    const showFilterBar = counts.total >= 2 || counts.archived > 0 || !!this.archiveSearch || diffCount > 0 || !!yhClock;
 
     container.innerHTML = `
+      ${showFilterBar ? `
+        <div class="cg-roster-bar">
+          <div class="cg-roster-filters">
+            <button type="button" class="cg-filter-chip${this.archiveFilter === 'active_all' ? ' is-active' : ''}" data-af="active_all">常规 (${counts.nonArchived})</button>
+            <button type="button" class="cg-filter-chip${this.archiveFilter === 'active' ? ' is-active' : ''}" data-af="active">在场 (${counts.active})</button>
+            <button type="button" class="cg-filter-chip${this.archiveFilter === 'away' ? ' is-active' : ''}" data-af="away">暂离 (${counts.away})</button>
+            ${counts.archived > 0 ? `<button type="button" class="cg-filter-chip${this.archiveFilter === 'archived' ? ' is-active' : ''}" data-af="archived">归档 (${counts.archived})</button>` : ''}
+            ${counts.archived > 0 ? `<button type="button" class="cg-filter-chip${this.archiveFilter === 'all' ? ' is-active' : ''}" data-af="all">全部 (${counts.total})</button>` : ''}
+            ${yhClock?.time ? `<span class="cg-yh-clock-chip" title="只读联动《烟火》${yhClock.location ? ` · 主角所在：${esc(yhClock.location)}` : ''}">🕰 ${esc(yhClock.time)}${yhClock.location ? ` · ${esc(yhClock.location)}` : ''}</span>` : ''}
+          </div>
+          <div class="cg-roster-right">
+            ${diffCount > 0 ? `<button type="button" class="cg-diff-clear-btn" id="cg-clear-diff" title="清除本轮同步的「新/变」变动徽标">✦ 本轮 ${diffCount} 人变动 · 标为已阅</button>` : ''}
+            <input type="search" class="cg-roster-search" id="cg-archive-search" value="${esc(this.archiveSearch)}" placeholder="搜姓名 / 别名 / 身份…"/>
+          </div>
+        </div>
+      ` : ''}
       <div class="cg-char-strip" id="cg-archive-strip">
         ${chars.map((c, i) => this._renderCharPill(c, i === this.archiveIndex, i)).join('')}
         <div class="cg-strip-right">
           <button class="cg-btn cg-btn-sm" id="cg-add-char">＋ 新建角色</button>
         </div>
       </div>
-      <div class="cg-deck-wrapper">
-        <button class="cg-deck-nav cg-deck-prev" id="cg-deck-prev" ${chars.length <= 1 ? 'disabled' : ''} title="上一张 (←)">‹</button>
-        <div class="cg-deck-stage${isIdle ? ' is-idle-float' : ''}" id="cg-deck-stage">
-          ${chars.length >= 4 ? '<div class="cg-stack-ghost cg-stack-ghost-3"></div>' : ''}
-          ${chars.length >= 3 ? '<div class="cg-stack-ghost cg-stack-ghost-2"></div>' : ''}
-          ${chars.length >= 2 ? '<div class="cg-stack-ghost cg-stack-ghost-1"></div>' : ''}
-          <article class="cg-deck-card" id="cg-active-card"></article>
+      ${chars.length ? `
+        <div class="cg-deck-wrapper">
+          <button class="cg-deck-nav cg-deck-prev" id="cg-deck-prev" ${chars.length <= 1 ? 'disabled' : ''} title="上一张 (←)">‹</button>
+          <div class="cg-deck-stage${isIdle ? ' is-idle-float' : ''}" id="cg-deck-stage">
+            ${chars.length >= 4 ? '<div class="cg-stack-ghost cg-stack-ghost-3"></div>' : ''}
+            ${chars.length >= 3 ? '<div class="cg-stack-ghost cg-stack-ghost-2"></div>' : ''}
+            ${chars.length >= 2 ? '<div class="cg-stack-ghost cg-stack-ghost-1"></div>' : ''}
+            <article class="cg-deck-card" id="cg-active-card"></article>
+          </div>
+          <button class="cg-deck-nav cg-deck-next" id="cg-deck-next" ${chars.length <= 1 ? 'disabled' : ''} title="下一张 (→)">›</button>
+          <div class="cg-deck-footer">
+            <span id="cg-deck-counter">第 ${this.archiveIndex + 1} / ${chars.length} 张</span>
+            <span>·</span>
+            <span>${this.archiveFilter === 'archived' ? '已归档角色不占主卡组与注入名额' : '首张固定为主角 {{user}} · 左右滑动抽出切页'}</span>
+          </div>
         </div>
-        <button class="cg-deck-nav cg-deck-next" id="cg-deck-next" ${chars.length <= 1 ? 'disabled' : ''} title="下一张 (→)">›</button>
-        <div class="cg-deck-footer">
-          <span id="cg-deck-counter">第 ${this.archiveIndex + 1} / ${chars.length} 张</span>
-          <span>·</span>
-          <span>首张固定为主角 {{user}} · 左右滑动抽出切页</span>
+      ` : `
+        <div class="cg-empty-state" style="padding:46px 16px;">
+          当前筛选条件下没有匹配的角色。<br/>
+          <button type="button" class="cg-btn cg-btn-sm" id="cg-reset-archive-filter" style="margin-top:10px;">↺ 显示全部常规角色</button>
         </div>
-      </div>
+      `}
     `;
 
-    const stage = container.querySelector('#cg-deck-stage');
-    this._fillArchiveCard(stage.querySelector('#cg-active-card'), chars[this.archiveIndex], this.archiveIndex);
-
-    // 点击卡片任意位置立刻停止上下浮动
-    stage.addEventListener('pointerdown', () => this._stopDeckFloat('archive'));
-
-    container.querySelectorAll('#cg-archive-strip .cg-char-pill').forEach(btn => {
+    container.querySelectorAll('[data-af]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.idx);
-        if (idx !== this.archiveIndex) {
-          this.jumpDeck('archive', idx, idx > this.archiveIndex ? 1 : -1);
-        } else {
-          centerActiveInScrollBar(container.querySelector('#cg-archive-strip'), '.cg-char-pill.is-active', { smooth: true });
-        }
+        this.archiveFilter = btn.dataset.af;
+        this.archiveIndex = 0;
+        this.archiveFlipped = false;
+        this._renderArchiveTab(container);
       });
     });
-
+    const searchEl = container.querySelector('#cg-archive-search');
+    if (searchEl) {
+      searchEl.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart ?? e.target.value.length;
+        this.archiveSearch = e.target.value;
+        this.archiveIndex = 0;
+        this.archiveFlipped = false;
+        this._renderArchiveTab(container);
+        const reInp = container.querySelector('#cg-archive-search');
+        if (reInp) { reInp.focus(); try { reInp.setSelectionRange(pos, pos); } catch (_) {} }
+      });
+    }
+    container.querySelector('#cg-clear-diff')?.addEventListener('click', () => {
+      this.lastSyncDiff = null;
+      this.render({ preserveScroll: true });
+      showToast('已清除本轮变动徽标', false, 1500);
+    });
+    container.querySelector('#cg-reset-archive-filter')?.addEventListener('click', () => {
+      this.archiveFilter = 'active_all';
+      this.archiveSearch = '';
+      this.archiveIndex = 0;
+      this._renderArchiveTab(container);
+    });
     container.querySelector('#cg-add-char')?.addEventListener('click', () => this._openCharacterEditor(null));
-    container.querySelector('#cg-deck-prev')?.addEventListener('click', () => this.stepDeck('archive', -1));
-    container.querySelector('#cg-deck-next')?.addEventListener('click', () => this.stepDeck('archive', 1));
-    this._bindDeckSwipe(stage, 'archive');
+
+    const stage = container.querySelector('#cg-deck-stage');
+    if (stage && chars[this.archiveIndex]) {
+      this._fillArchiveCard(stage.querySelector('#cg-active-card'), chars[this.archiveIndex], this.archiveIndex);
+      stage.addEventListener('pointerdown', () => this._stopDeckFloat('archive'));
+      container.querySelectorAll('#cg-archive-strip .cg-char-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (idx !== this.archiveIndex) {
+            this.jumpDeck('archive', idx, idx > this.archiveIndex ? 1 : -1);
+          } else {
+            centerActiveInScrollBar(container.querySelector('#cg-archive-strip'), '.cg-char-pill.is-active', { smooth: true });
+          }
+        });
+      });
+      container.querySelector('#cg-deck-prev')?.addEventListener('click', () => this.stepDeck('archive', -1));
+      container.querySelector('#cg-deck-next')?.addEventListener('click', () => this.stepDeck('archive', 1));
+      this._bindDeckSwipe(stage, 'archive');
+    }
+    hydrateMediaElements(container);
   }
 
   _fillArchiveCard(cardEl, c, index) {
-    const total = this.data.characters.length;
+    const total = this._getArchiveChars().length || this.data.characters.length;
     const g = normalizeGender(c.gender);
     const isCompactSetting = this.settings.archiveDetail === 'compact';
     const isTempExpanded = this.expandedCompactIds.has(c.id);
@@ -1870,8 +2063,8 @@ class ChronicleGrimoireApp {
           <div class="cg-card-scroll">
             <div class="cg-hero-row">
               <div class="cg-avatar-frame" data-action="upload-avatar" title="点击更换头像">
-                ${c.avatar ? `<img src="${esc(c.avatar)}" alt="${esc(c.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block'"/>` : ''}
-                <span class="cg-avatar-monogram" style="${c.avatar ? 'display:none' : ''}">${esc(monogram)}</span>
+                ${c.avatar ? buildMediaImgAttrs(c.avatar, c.name, { fallbackNextSibling: true }) : ''}
+                <span class="cg-avatar-monogram" style="${c.avatar && !isMediaRef(c.avatar) ? 'display:none' : ''}">${esc(monogram)}</span>
                 ${c.isUser ? '<span class="cg-user-ribbon">USER</span>' : ''}
                 <div class="cg-avatar-overlay">点击更换<br/>角色头像</div>
               </div>
@@ -1879,12 +2072,14 @@ class ChronicleGrimoireApp {
               <div class="cg-hero-info">
                 <div class="cg-hero-top">
                   <div>
-                    <h2 class="cg-char-name">${esc(c.name)}</h2>
+                    <h2 class="cg-char-name">${esc(c.name)}${isCharacterArchived(c) ? '<span class="cg-badge-archived">已归档</span>' : ''}${(() => { const cd = this.lastSyncDiff?.chars?.[c.id]; return cd ? (cd.isNew ? '<span class="cg-diff-tag is-new">新</span>' : '<span class="cg-diff-tag is-chg">变</span>') : ''; })()}</h2>
                     <div class="cg-char-title">${subtitle}</div>
+                    ${c.aliases ? `<div class="cg-char-alias-line">别名：${esc(c.aliases)}</div>` : ''}
                   </div>
                   <div class="cg-card-toolbar">
                     <span class="cg-card-index-badge">NO.${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}</span>
                     <button class="cg-card-btn" data-action="edit-char">✎ 编辑</button>
+                    ${!c.isUser ? `<button class="cg-card-btn" data-action="toggle-archive" title="${isCharacterArchived(c) ? '恢复到常规卡组并参与注入' : '归档退场/已故角色（保留回忆，不占主卡组与注入 Token）'}">${isCharacterArchived(c) ? '↩ 还原' : '📦 归档'}</button>` : ''}
                     ${!c.isUser ? '<button class="cg-card-btn cg-card-btn-danger" data-action="del-char" title="删除此角色">🗑</button>' : ''}
                   </div>
                 </div>
@@ -2001,15 +2196,34 @@ class ChronicleGrimoireApp {
     });
 
     cardEl.querySelector('[data-action="upload-avatar"]')?.addEventListener('click', () => {
-      this._pickImageFile((dataUrl) => {
-        c.avatar = dataUrl;
+      const charId = c.id;
+      const charName = c.name;
+      this._pickImageFile(async (dataUrl) => {
+        const stored = await saveMediaFromDataUrl(dataUrl, 'av');
+        const live = this.data.characters.find(x => x.id === charId);
+        if (!live) { showToast(`角色「${charName}」已被移除`, true); return; }
+        live.avatar = stored;
         saveChatData(this.data);
+        this.mediaStats = await getMediaStoreStats().catch(() => this.mediaStats);
         this.render({ preserveScroll: true });
-        showToast(`已更新「${c.name}」的头像`);
+        showToast(`已更新「${live.name}」的头像${isMediaRef(stored) ? '（已存入媒体库）' : ''}`);
       });
     });
 
     cardEl.querySelector('[data-action="edit-char"]')?.addEventListener('click', () => this._openCharacterEditor(c, 'front'));
+    cardEl.querySelector('[data-action="toggle-archive"]')?.addEventListener('click', () => {
+      const live = this.data.characters.find(x => x.id === c.id);
+      if (!live || live.isUser) return;
+      live.archived = !live.archived;
+      live.updatedAt = Date.now();
+      saveChatData(this.data);
+      syncMVUPromptInjection(this.settings, this.data);
+      const nextList = this._getArchiveChars();
+      if (this.archiveIndex >= nextList.length) this.archiveIndex = Math.max(0, nextList.length - 1);
+      this.archiveFlipped = false;
+      this.render({ preserveScroll: true });
+      showToast(live.archived ? `已将「${live.name}」移入归档（可在顶部「归档」查看）` : `已将「${live.name}」还原至常规卡组`);
+    });
     cardEl.querySelectorAll('[data-action="edit-char-priv"]').forEach(b => {
       b.addEventListener('click', () => this._openCharacterEditor(c, 'private'));
     });
@@ -2037,8 +2251,10 @@ class ChronicleGrimoireApp {
           }
           if (this.starSelectedId === targetId) this.starSelectedId = this.data.characters[0]?.id || null;
           if (this.diaryCharId === targetId) this.diaryCharId = this.data.characters[1]?.id || this.data.characters[0]?.id || 'user';
-          if (this.archiveIndex >= this.data.characters.length) this.archiveIndex = Math.max(0, this.data.characters.length - 1);
-          if (this.inventoryIndex >= this.data.characters.length) this.inventoryIndex = Math.max(0, this.data.characters.length - 1);
+          const nextArchLen = this._getArchiveChars().length;
+          const nextInvLen = this._getInventoryChars().length;
+          if (this.archiveIndex >= nextArchLen) this.archiveIndex = Math.max(0, nextArchLen - 1);
+          if (this.inventoryIndex >= nextInvLen) this.inventoryIndex = Math.max(0, nextInvLen - 1);
           this.archiveFlipped = false;
           saveChatData(this.data);
           syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
@@ -2049,6 +2265,7 @@ class ChronicleGrimoireApp {
       });
     });
 
+    hydrateMediaElements(cardEl);
     cardEl.querySelectorAll('[data-jump-star]').forEach(tag => {
       tag.addEventListener('click', () => {
         this.starSelectedId = tag.dataset.jumpStar;
@@ -2061,9 +2278,9 @@ class ChronicleGrimoireApp {
   // TAB 2: 物品记录（同款高色差堆叠纸卡 · 未点浮动/点击停止 · 抽出屏幕切页）
   // =========================================================================
   _getInventoryChars() {
-    return this.settings.inventoryScope === 'user_only'
-      ? this.data.characters.slice(0, 1)
-      : this.data.characters;
+    if (this.settings.inventoryScope === 'user_only') return this.data.characters.slice(0, 1);
+    const live = this.data.characters.filter(c => !isCharacterArchived(c));
+    return live.length ? live : this.data.characters;
   }
 
   _renderInventoryTab(container) {
@@ -2204,7 +2421,7 @@ class ChronicleGrimoireApp {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div style="display:flex;align-items:center;gap:11px;">
             <div class="cg-bond-who-avatar" style="width:44px;height:44px;border-color:var(--cg-card-border);">
-              ${c.avatar ? `<img src="${esc(c.avatar)}" alt="${esc(c.name)}"/>` : esc(monogram)}
+              ${c.avatar ? buildMediaImgAttrs(c.avatar, c.name) : esc(monogram)}
             </div>
             <div>
               <div style="font-size:1.15em;font-weight:700;color:var(--cg-card-title);">
@@ -2237,6 +2454,21 @@ class ChronicleGrimoireApp {
                 <button type="button" class="cg-mini-icon-btn" data-action="edit-outfit-comment" title="手动编辑着装概览与评价">✎</button>
               </div>
             </div>
+            ${(() => {
+              const presets = normalizeOutfitPresets(c.outfitPresets);
+              return `
+                <div class="cg-preset-bar">
+                  <span class="cg-preset-lbl">👗 套装预设</span>
+                  ${presets.map(pr => `
+                    <span class="cg-preset-pill" title="一键换装：${esc(pr.summary || pr.name)}">
+                      <button type="button" class="cg-preset-apply" data-apply-preset="${esc(pr.id)}">${esc(pr.name)}</button>
+                      <button type="button" class="cg-preset-del" data-del-preset="${esc(pr.id)}" title="删除此套装">×</button>
+                    </span>
+                  `).join('')}
+                  <button type="button" class="cg-mini-icon-btn" data-action="save-outfit-preset" title="将当前穿戴的服饰与装备保存为一键套装预设">＋ 存为套装</button>
+                </div>
+              `;
+            })()}
           </div>
         ` : ''}
 
@@ -2323,7 +2555,14 @@ class ChronicleGrimoireApp {
                 return `
                 <div class="${cardCls}" ${isEquipCat ? `data-toggle-cat="${it._cat}" data-toggle-idx="${it._idx}" title="${esc(hoverTip)}"` : ''}>
                   <div class="cg-item-top">
-                    <span class="cg-item-name">${esc(it.name)}</span>
+                    <span class="cg-item-name">${esc(it.name)}${(() => {
+                      const cd = this.lastSyncDiff?.chars?.[c.id];
+                      if (!cd) return '';
+                      const ik = String(it.id || it.name || '').trim();
+                      if (cd.addedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-tag is-new">新</span>';
+                      if (cd.changedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-tag is-chg">变</span>';
+                      return '';
+                    })()}</span>
                     <div class="cg-item-badges">
                       ${!isEquipCat ? `<span class="cg-card-badge">${catNames[it._cat]}</span>` : ''}
                       ${slotLabel ? `<span class="cg-card-badge${slotCls}">${esc(slotLabel)}</span>` : ''}
@@ -2461,6 +2700,85 @@ class ChronicleGrimoireApp {
       });
     });
 
+    hydrateMediaElements(cardEl);
+    cardEl.querySelector('[data-action="save-outfit-preset"]')?.addEventListener('click', () => {
+      const charId = c.id;
+      const sampleNames = ['日常穿搭', '居家睡衣', '宴会礼服', '外出巡查', '全副武装'];
+      const curCount = (c.outfitPresets || []).length;
+      this._openSubModal({
+        title: `保存「${c.name}」的当前穿搭为套装`,
+        saveLabel: '保存套装',
+        bodyHtml: `
+          <div class="cg-form-grid">
+            <div class="cg-field is-full">
+              <label>套装名称（如：日常巡查 / 居家睡衣 / 宴会礼服 / 全副武装）*</label>
+              <input class="cg-input" name="preset_name" value="${esc(sampleNames[curCount % sampleNames.length])}" maxlength="24" placeholder="输入套装名…"/>
+            </div>
+            <div class="cg-field is-full">
+              <div class="cg-hint-line" style="margin:0;">将记录当前已穿戴的 <b>${wornCloth.length}</b> 件服饰与 <b>${wornEquip.length}</b> 件装备，之后点击套装名即可一键整套换装并刷新着装描写与主 AI 注入。</div>
+            </div>
+          </div>
+        `,
+        onSave: (modal) => {
+          const pName = modal.querySelector('[name="preset_name"]')?.value.trim() || '';
+          if (!pName) { showToast('请填写套装名称', true); return false; }
+          const live = this.data.characters.find(x => x.id === charId);
+          if (!live) { showToast('该角色已被移除', true); return; }
+          const preset = captureOutfitPresetFromChar(live, pName, isItemEquipped);
+          if (!preset) return false;
+          const prevList = normalizeOutfitPresets(live.outfitPresets).filter(x => x.name !== preset.name);
+          live.outfitPresets = [...prevList, preset].slice(-12);
+          live.updatedAt = Date.now();
+          saveChatData(this.data);
+          if (cardEl.isConnected) this._fillInventoryCard(cardEl, live, index);
+          else this.render({ preserveScroll: true });
+          showToast(`已保存套装「${preset.name}」（${preset.summary}）`);
+        },
+      });
+    });
+    cardEl.querySelectorAll('[data-apply-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.dataset.applyPreset;
+        const live = this.data.characters.find(x => x.id === c.id);
+        if (!live) return;
+        const preset = normalizeOutfitPresets(live.outfitPresets).find(x => x.id === pid);
+        if (!preset) return;
+        const res = applyOutfitPresetToChar(live, preset, enforceEquipExclusivity);
+        this._syncOutfitFromInventory(live, { refreshComment: true, forceRotate: true });
+        live.updatedAt = Date.now();
+        saveChatData(this.data);
+        syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+        syncMVUPromptInjection(this.settings, this.data);
+        if (cardEl.isConnected) this._fillInventoryCard(cardEl, live, index);
+        else this.render({ preserveScroll: true });
+        const missNote = res.missing.length ? `（缺失已跳过：${res.missing.slice(0, 3).join('、')}）` : '';
+        showToast(`👗 已换上套装「${preset.name}」：服饰 ${res.wornCloth} / 装备 ${res.wornEquip}${missNote}`, false, 2800);
+      });
+    });
+    cardEl.querySelectorAll('[data-del-preset]').forEach(btn => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const pid = btn.dataset.delPreset;
+        const live = this.data.characters.find(x => x.id === c.id);
+        const preset = normalizeOutfitPresets(live?.outfitPresets).find(x => x.id === pid);
+        if (!live || !preset) return;
+        this._confirmAction({
+          title: `删除套装「${preset.name}」？`,
+          message: '仅删除套装预设记录，不会删除衣橱中的任何服饰或装备。',
+          confirmLabel: '确认删除',
+          danger: true,
+          onConfirm: () => {
+            const cur = this.data.characters.find(x => x.id === c.id);
+            if (!cur) return;
+            cur.outfitPresets = normalizeOutfitPresets(cur.outfitPresets).filter(x => x.id !== pid);
+            saveChatData(this.data);
+            if (cardEl.isConnected) this._fillInventoryCard(cardEl, cur, index);
+            else this.render({ preserveScroll: true });
+            showToast(`已删除套装「${preset.name}」`);
+          },
+        });
+      });
+    });
     cardEl.querySelector('[data-action="add-item"]')?.addEventListener('click', () => {
       this._openAddItemModal(c, () => this._fillInventoryCard(cardEl, c, index), { defaultCat: activeCat });
     });
@@ -2523,7 +2841,7 @@ class ChronicleGrimoireApp {
 
   // ---------- 堆叠卡片抽出屏幕切页动画 ----------
   stepDeck(type, delta) {
-    const list = type === 'archive' ? this.data.characters : this._getInventoryChars();
+    const list = type === 'archive' ? this._getArchiveChars() : this._getInventoryChars();
     if (list.length <= 1) return;
     const cur = type === 'archive' ? this.archiveIndex : this.inventoryIndex;
     this.jumpDeck(type, (cur + delta + list.length) % list.length, delta > 0 ? 1 : -1);
@@ -2536,7 +2854,7 @@ class ChronicleGrimoireApp {
     const oldCard = stage?.querySelector('#cg-active-card');
     if (!stage || !oldCard) return;
 
-    const list = type === 'archive' ? this.data.characters : this._getInventoryChars();
+    const list = type === 'archive' ? this._getArchiveChars() : this._getInventoryChars();
     if (!list[nextIndex]) return;
 
     this._stopDeckFloat(type);
@@ -2601,10 +2919,13 @@ class ChronicleGrimoireApp {
 
   _renderCharPill(c, isActive, idx) {
     const monogram = (c.name || '?').slice(0, 1);
+    const cd = this.lastSyncDiff?.chars?.[c.id];
+    const diffBadge = cd ? (cd.isNew ? '<span class="cg-diff-tag is-new">新</span>' : '<span class="cg-diff-tag is-chg">变</span>') : '';
+    const archCls = isCharacterArchived(c) ? ' is-archived' : '';
     return `
-      <button class="cg-char-pill${isActive ? ' is-active' : ''}" data-idx="${idx}">
-        <span class="cg-pill-avatar">${c.avatar ? `<img src="${esc(c.avatar)}" alt=""/>` : esc(monogram)}</span>
-        <span>${c.isUser ? `✦ ${esc(c.name)}` : esc(c.name)}</span>
+      <button class="cg-char-pill${isActive ? ' is-active' : ''}${archCls}" data-idx="${idx}" title="${isCharacterArchived(c) ? `${esc(c.name)}（已归档）` : esc(c.name)}">
+        <span class="cg-pill-avatar">${c.avatar ? buildMediaImgAttrs(c.avatar, '') : esc(monogram)}</span>
+        <span>${c.isUser ? `✦ ${esc(c.name)}` : esc(c.name)}</span>${diffBadge}
       </button>
     `;
   }
@@ -2659,7 +2980,7 @@ class ChronicleGrimoireApp {
     panelEl.innerHTML = `
       <div class="cg-bond-head">
         <div class="cg-bond-who">
-          <div class="cg-bond-who-avatar">${active.avatar ? `<img src="${esc(active.avatar)}" alt="${esc(active.name)}"/>` : esc(monogram)}</div>
+          <div class="cg-bond-who-avatar">${active.avatar ? buildMediaImgAttrs(active.avatar, active.name) : esc(monogram)}</div>
           <div>
             <div style="font-weight:700;color:var(--cg-gold);font-size:1.02em;">
               ${isOverview ? `全星海 · 预览「${esc(active.name)}」` : `${esc(active.name)} 的羁绊星轨`}
@@ -2681,7 +3002,19 @@ class ChronicleGrimoireApp {
             <div class="cg-bond-card">
               <div class="cg-bond-card-top">
                 <button class="cg-bond-target-btn" data-fly-id="${esc(b.targetId || '')}" data-fly-name="${esc(b.targetName)}">
-                  <span>✦</span><span>${esc(b.targetName)}</span>
+                  <span>✦</span><span>${esc(b.targetName)}</span>${(() => {
+                    const bk = String(b.targetName || b.targetId || '').trim();
+                    const bd = this.lastSyncDiff?.chars?.[active.id]?.bonds?.[bk];
+                    if (!bd) return '';
+                    const tags = [];
+                    if (bd.isNew) tags.push('<span class="cg-diff-tag is-new">新</span>');
+                    if (bd.affDelta > 0) tags.push(`<span class="cg-diff-tag is-up">好+${bd.affDelta}</span>`);
+                    else if (bd.affDelta < 0) tags.push(`<span class="cg-diff-tag is-down">好${bd.affDelta}</span>`);
+                    if (bd.hosDelta > 0) tags.push(`<span class="cg-diff-tag is-hos-up">恶+${bd.hosDelta}</span>`);
+                    else if (bd.hosDelta < 0) tags.push(`<span class="cg-diff-tag is-new">恶${bd.hosDelta}</span>`);
+                    for (const lv of (bd.brokenLocks || [])) tags.push(`<span class="cg-diff-tag is-unlock">🔓破${lv}锁</span>`);
+                    return tags.join('');
+                  })()}
                 </button>
                 <div style="display:flex;align-items:center;gap:5px;">
                   <span class="cg-rel-tag cg-rel-${esc(b.category || 'neutral')}">${esc(b.relation || REL_LABELS[b.category] || '相识')}</span>
@@ -2709,6 +3042,23 @@ class ChronicleGrimoireApp {
                 return `<div class="cg-bond-chips-row">${chips.map(cp => `<div class="cg-bond-lock-chip ${cp.cls || ''}" title="${esc(cp.title || '')}">${esc(cp.text)}</div>`).join('')}</div>`;
               })()}
               <div class="cg-bond-comment">${b.comment ? `「${esc(b.comment)}」` : '<span class="cg-empty-text">暂无心理评价</span>'}</div>
+              ${(() => {
+                const ms = normalizeBondMilestones(b.milestones);
+                if (!ms.length) return '';
+                return `
+                  <details class="cg-bond-timeline">
+                    <summary>⏳ 演变时间线（${ms.length} 个关键节点）</summary>
+                    <div class="cg-bond-tl-list">
+                      ${ms.slice().reverse().map(m => `
+                        <div class="cg-bond-tl-row">
+                          <span class="cg-bond-tl-time">${esc(m.worldTime || formatDateTime(new Date(m.at || Date.now())).slice(5))}</span>
+                          <span>${esc(m.text)}</span>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </details>
+                `;
+              })()}
             </div>
           `).join('')}
         </div>
@@ -2787,8 +3137,14 @@ class ChronicleGrimoireApp {
               <textarea class="cg-textarea" id="cg-diary-dir" rows="2" placeholder="留空则结合最近剧情自由发挥...">${esc(this.diaryDirection)}</textarea>
             </div>
             <div class="cg-field">
-              <label><span>日期 / 天气落款（选填）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-date"', !!String(this.diaryDateLabel || '').trim(), '恢复自动推断（清空）')}</span></label>
-              <input class="cg-input" id="cg-diary-date" value="${esc(this.diaryDateLabel)}" placeholder="留空自动推断"/>
+              ${(() => {
+                const yh = this.settings?.integrations?.yanhuoClock ? readYanhuoWorldClockSync(getSTContext()) : null;
+                const ph = yh ? `留空自动带入：${[yh.time, yh.location].filter(Boolean).join(' · ')}` : '留空自动推断';
+                return `
+                  <label><span>日期 / 天气落款（选填）${yh?.time ? ' <span class="cg-yh-clock-chip" style="font-size:0.86em;">🕰 烟火时钟</span>' : ''}</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-date"', !!String(this.diaryDateLabel || '').trim(), '恢复自动推断（清空）')}</span></label>
+                  <input class="cg-input" id="cg-diary-date" value="${esc(this.diaryDateLabel)}" placeholder="${esc(ph)}"/>
+                `;
+              })()}
             </div>
             <div class="cg-field">
               <label><span>目标字数</span><span class="cg-val-group"><span class="cg-val-chip" id="cg-diary-wc-val">约 ${this.diaryWordCount} 字</span>${resetMiniBtnHtml('id="rst-diary-wc"', Number(this.diaryWordCount) !== DEFAULT_WORD_LIMITS.diary, `恢复默认（${DEFAULT_WORD_LIMITS.diary} 字）`)}</span></label>
@@ -2805,7 +3161,13 @@ class ChronicleGrimoireApp {
           </div>
         </div>
 
-        <div class="cg-section-title">📖 已封存的日记（${diaries.length} 篇）</div>
+        <div class="cg-section-title cg-diary-head-bar">
+          <span>📖 已封存的日记（${diaries.length} 篇${diaries.filter(x => x.wbRecall).length ? ` · 🌿 ${diaries.filter(x => x.wbRecall).length} 篇绿灯入书` : ''}）</span>
+          <div class="cg-inline-row" style="gap:5px;">
+            ${diaries.length ? '<button type="button" class="cg-btn cg-btn-sm" id="cg-diary-export-one" title="导出当前角色全部日记为 Markdown 手账">⬇ 导出本角色 MD</button>' : ''}
+            ${chars.some(x => x.diaries?.length) ? '<button type="button" class="cg-btn cg-btn-sm" id="cg-diary-export-all" title="导出全角色所有日记为整本 Markdown 手账">📚 导出全员 MD</button>' : ''}
+          </div>
+        </div>
         <div class="cg-diary-list">
           ${diaries.length ? diaries.map(d => {
             const tags = (d.moods || []).map(id => DIARY_MOOD_PRESETS.find(x => x.id === id)?.label || id);
@@ -2821,7 +3183,8 @@ class ChronicleGrimoireApp {
                       ${tags.map(t => `<span class="cg-card-badge">${esc(t)}</span>`).join('')}
                     </div>
                   </div>
-                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <div style="display:flex;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                    <button class="cg-card-btn${d.wbRecall ? ' is-recall-on' : ''}" data-recall-diary="${esc(d.id)}" title="${d.wbRecall ? `已标记为绿灯回忆条目（关键词：${esc(d.wbKeywords || `${active.name} / 标题`)}），点击修改或取消` : '标记为世界书绿灯回忆条目（平时 0 Token，提到关键词才注入主 AI）'}">${d.wbRecall ? '🌿 已入书' : '🌿 入书'}</button>
                     <button class="cg-card-btn" data-pin-diary="${esc(d.id)}">${d.pinned ? '取消置顶' : '置顶'}</button>
                     <button class="cg-card-btn" data-copy-diary="${esc(d.id)}">复制</button>
                     <button class="cg-card-btn cg-card-btn-danger" data-del-diary="${esc(d.id)}">删</button>
@@ -2850,7 +3213,7 @@ class ChronicleGrimoireApp {
                             const cat = cm.category || 'neutral';
                             return `
                               <div class="cg-diary-comment-item cat-${esc(cat)}">
-                                <span class="cg-dcm-avatar">${av ? `<img src="${esc(av)}" alt="${esc(cm.authorName)}"/>` : esc(mono)}</span>
+                                <span class="cg-dcm-avatar">${av ? buildMediaImgAttrs(av, cm.authorName) : esc(mono)}</span>
                                 <div class="cg-dcm-body">
                                   <div class="cg-dcm-meta">
                                     <span class="cg-dcm-author">${esc(cm.authorName)}</span>
@@ -2965,6 +3328,70 @@ class ChronicleGrimoireApp {
       }
     });
 
+    hydrateMediaElements(container);
+    const downloadMd = (filename, content) => {
+      const doc = getHostDoc();
+      const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+    container.querySelector('#cg-diary-export-one')?.addEventListener('click', () => {
+      if (!active?.diaries?.length) return;
+      const md = formatDiariesToMarkdown(this.data.characters, { onlyCharId: active.id, moodPresets: DIARY_MOOD_PRESETS, chatTitle: getSTContext()?.name2 || '' });
+      downloadMd(`日记手账-${active.name}-${Date.now()}.md`, md);
+      showToast(`已导出「${active.name}」的 Markdown 日记手账`);
+    });
+    container.querySelector('#cg-diary-export-all')?.addEventListener('click', () => {
+      const md = formatDiariesToMarkdown(this.data.characters, { moodPresets: DIARY_MOOD_PRESETS, chatTitle: getSTContext()?.name2 || '' });
+      downloadMd(`星辉典籍-全员日记手账-${Date.now()}.md`, md);
+      showToast('已导出全员 Markdown 日记手账');
+    });
+    container.querySelectorAll('[data-recall-diary]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const diaryId = btn.dataset.recallDiary;
+        const ownerId = active.id;
+        const t = (active.diaries || []).find(x => x.id === diaryId);
+        if (!t) return;
+        const isWbChan = this.settings?.inject?.channel === 'worldbook';
+        this._openSubModal({
+          title: `🌿 绿灯回忆入书 · 《${t.title || '无题'}》`,
+          saveLabel: '保存设置',
+          bodyHtml: `
+            <div class="cg-form-grid">
+              <div class="cg-field is-full">
+                <label class="cg-check">
+                  <input type="checkbox" name="wb_on" ${t.wbRecall ? 'checked' : 'checked'}/>
+                  <span>将此篇日记投影为世界书<b>绿灯回忆条目</b>（<code>【星辉】回忆·${esc(active.name)}</code>，平时 0 Token，提到关键词才激活）</span>
+                </label>
+              </div>
+              <div class="cg-field is-full">
+                <label>触发关键词（顿号 / 逗号分隔；留空默认使用「标题 + 角色名与别名」）</label>
+                <input class="cg-input" name="wb_keys" value="${esc(t.wbKeywords || '')}" placeholder="例如：雨夜约定、旧怀表、${esc(active.name)}"/>
+              </div>
+              ${t.wbRecall ? '<div class="cg-field is-full"><div class="cg-hint-line" style="margin:0;">提示：取消勾选上方复选框后点保存，即可移出绿灯回忆条目。</div></div>' : ''}
+              ${!isWbChan ? '<div class="cg-field is-full"><div class="cg-hint-line" style="margin:0;color:#ffe2a8;">⚠ 当前注入通道不是「标准世界书 ✦」，标记会先保留；切到标准世界书通道后将自动同步生成绿灯条目。</div></div>' : ''}
+            </div>
+          `,
+          onSave: (modal) => {
+            const liveOwner = this.data.characters.find(x => x.id === ownerId);
+            const liveDiary = liveOwner?.diaries?.find(x => x.id === diaryId);
+            if (!liveDiary) return;
+            const on = !!modal.querySelector('[name="wb_on"]')?.checked;
+            const keys = modal.querySelector('[name="wb_keys"]')?.value.trim() || '';
+            liveDiary.wbRecall = on;
+            liveDiary.wbKeywords = keys;
+            saveChatData(this.data);
+            syncMVUPromptInjection(this.settings, this.data);
+            this._renderDiaryTab(container);
+            showToast(on ? `🌿 已标记《${liveDiary.title}》为绿灯回忆条目` : `已取消《${liveDiary.title}》的绿灯入书`);
+          },
+        });
+      });
+    });
     container.querySelectorAll('[data-pin-diary]').forEach(btn => {
       btn.addEventListener('click', () => {
         const t = active.diaries.find(x => x.id === btn.dataset.pinDiary);
@@ -4369,17 +4796,25 @@ class ChronicleGrimoireApp {
                         <input type="checkbox" id="ds-readGrimoireTag" ${s.dataSources?.readGrimoireTag !== false ? 'checked' : ''}/>
                         <span><b>② 解析专属 <code>&lt;grimoire_update&gt;</code> 协议块</b>（外挂状态栏必开；聊天气泡按真实入库状态显示）</span>
                       </label>
+                      <label class="cg-check" title="兼容 ST-UniPhone / 标准 MVU 的 <UpdateVariable><JSONPatch>[...]</JSONPatch>（RFC 6902），仅解析显式标签，绝不扫裸正文">
+                        <input type="checkbox" id="ds-readJsonPatch" ${s.dataSources?.readJsonPatch !== false ? 'checked' : ''}/>
+                        <span><b>③ 兼容解析 <code>&lt;UpdateVariable&gt;&lt;JSONPatch&gt;</code></b>（RFC 6902 增量补丁）</span>
+                      </label>
                       <label class="cg-check" title="默认关闭以防纯文字卡被误抓；开启后副 API / 主 API 可写入物品/道具/技能，且仍强制经过严苛分类过滤">
                         <input type="checkbox" id="ds-allowSubApiInventory" ${s.dataSources?.allowSubApiInventory === true ? 'checked' : ''}/>
-                        <span><b>③ 允许副/主 API 写入物品 / 道具 / 技能</b>（默认关；服饰穿戴与自动补全不受影响）</span>
+                        <span><b>④ 允许副/主 API 写入物品 / 道具 / 技能</b>（默认关；服饰穿戴与自动补全不受影响）</span>
                       </label>
                     </div>
                   </div>
                 </div>
-                <div class="cg-field is-full" style="padding-top:6px;border-top:1px dashed var(--cg-border);">
+                <div class="cg-field is-full" style="padding-top:6px;border-top:1px dashed var(--cg-border);display:flex;flex-direction:column;gap:7px;">
                   <label class="cg-check">
                     <input type="checkbox" id="set-showImmoralMark" ${s.showImmoralMark !== false ? 'checked' : ''}/>
                     <span>私密档案：非主角复数对象显示紫色<b style="color:#d896ff;font-style:italic;letter-spacing:0.08em;margin:0 2px;">「背德」</b>艺术字（主角档案自动豁免）</span>
+                  </label>
+                  <label class="cg-check" title="严格只读，绝不修改《烟火》任何变量；未安装《烟火》时自动无感跳过">
+                    <input type="checkbox" id="set-yanhuoClock" ${s.integrations?.yanhuoClock === true ? 'checked' : ''}/>
+                    <span>🕰 <b>跨插件只读联动《烟火》时钟</b>（默认关；读取当前楼层 <code>世界.时间</code> 与 <code>主角所在</code>，用于日记落款、羁绊时间线与快照）</span>
                   </label>
                 </div>
               </div>
@@ -4447,7 +4882,7 @@ class ChronicleGrimoireApp {
 
               <div class="cg-inj-banner" id="inj-var-banner">
                 <span>变量探测：<b>${esc(curPrev.stats.nativeVarSummary)}</b></span>
-                <span>通道：<code>${esc(inj.channel === 'hook' ? (rt.channelBound || 'makeLast 拦截') : '原生扩展槽')}</code></span>
+                <span>通道：<code>${esc(inj.channel === 'hook' ? (rt.channelBound || 'makeLast 拦截') : (inj.channel === 'worldbook' ? '标准世界书（蓝/绿灯）' : '原生扩展槽'))}</code></span>
               </div>
 
               <div class="cg-form-grid">
@@ -4471,7 +4906,8 @@ class ChronicleGrimoireApp {
                   <label>注入通道</label>
                   <div class="cg-seg" id="inj-chan-seg">
                     <button type="button" class="cg-seg-btn${inj.channel === 'hook' ? ' is-active' : ''}" data-ichan="hook">底层拦截 makeLast</button>
-                    <button type="button" class="cg-seg-btn${inj.channel === 'extension_prompt' ? ' is-active' : ''}" data-ichan="extension_prompt">原生扩展槽兜底</button>
+                    <button type="button" class="cg-seg-btn${inj.channel === 'extension_prompt' ? ' is-active' : ''}" data-ichan="extension_prompt">原生扩展槽</button>
+                    <button type="button" class="cg-seg-btn${inj.channel === 'worldbook' ? ' is-active' : ''}" data-ichan="worldbook" title="写入标准 SillyTavern 世界书：1 条蓝灯常驻简报（注释围栏分区）+ N 条绿灯按需档案">标准世界书 ✦</button>
                   </div>
                 </div>
 
@@ -4552,6 +4988,55 @@ class ChronicleGrimoireApp {
               </div>
 
               <div class="cg-form-grid" style="margin-top:9px;">
+                <div class="cg-field is-full">
+                  ${(() => {
+                    const wb = { ...DEFAULT_SETTINGS.inject.worldbook, ...(inj.worldbook || {}) };
+                    const wbs = getWorldbookRuntimeStatus();
+                    const isWbMode = inj.channel === 'worldbook';
+                    return `
+                      <div class="cg-wb-box" id="inj-wb-panel">
+                        <div class="cg-inj-subttl">
+                          <span>📚 标准世界书双灯通道 &amp; 读取防自反馈（v1.5.0）</span>
+                          <span class="cg-badge" style="color:${isWbMode ? '#8ce8ba' : 'var(--cg-text-faint)'};">${isWbMode ? '当前启用写入' : '仅启用读排除'}</span>
+                        </div>
+                        <div id="inj-wb-write-opts" style="display:${isWbMode ? 'flex' : 'none'};flex-direction:column;gap:8px;">
+                          <div class="cg-field">
+                            <label>世界书落点（跨 iframe 串行写锁 · 绝不覆盖原卡其他条目）</label>
+                            <div class="cg-seg" id="wb-target-seg">
+                              <button type="button" class="cg-seg-btn${wb.targetMode === 'primary' ? ' is-active' : ''}" data-wbmode="primary">角色卡主世界书</button>
+                              <button type="button" class="cg-seg-btn${wb.targetMode === 'chat' ? ' is-active' : ''}" data-wbmode="chat" title="群聊推荐：写入当前聊天专属世界书">聊天世界书（群聊推荐）</button>
+                              <button type="button" class="cg-seg-btn${wb.targetMode === 'linked' ? ' is-active' : ''}" data-wbmode="linked" title="创建独立 CG_Grimoire_* 世界书并挂载到角色卡附加世界书，零侵入原书">独立挂载书（推荐）</button>
+                            </div>
+                          </div>
+                          <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:6px;">
+                            <label class="cg-check"><input type="checkbox" id="wb-splitGreen" ${wb.splitGreenEntries !== false ? 'checked' : ''}/><span>拆出<b>绿灯按需档案</b>（<code>【星辉】档案·角色名</code>，平时 0 Token，提到名字才激活；双向防递归 + 敏感词脱敏）</span></label>
+                            <label class="cg-check"><input type="checkbox" id="wb-privGreen" ${wb.includePrivateGreen === true ? 'checked' : ''}/><span>绿灯同时拆出私密档案（<code>【星辉】私密·角色名</code>，默认关）</span></label>
+                            <label class="cg-check"><input type="checkbox" id="wb-emoFence" ${wb.includeEmotionFence === true ? 'checked' : ''}/><span>将情感规则合并写入蓝灯简报的 <code>&lt;!-- cg:emotion --&gt;</code> 围栏分区（开启后自动避让 Hook/原生槽防重复）</span></label>
+                            <label class="cg-check"><input type="checkbox" id="wb-autoSync" ${wb.autoSyncOnSave !== false ? 'checked' : ''}/><span>同步记录或修改设置后自动防抖写入世界书</span></label>
+                          </div>
+                          <div class="cg-wb-status is-${esc(wbs.status || 'idle')}" id="wb-status-line">
+                            状态：${esc(wbs.message || '尚未写入')}
+                          </div>
+                          <div class="cg-inline-row" style="flex-wrap:wrap;">
+                            <button class="cg-btn cg-btn-primary cg-btn-sm" id="wb-sync-now" type="button">📚 立即写入世界书</button>
+                            <button class="cg-btn cg-btn-sm" id="wb-remove-now" type="button">🧹 移除典籍条目</button>
+                            <button class="cg-btn cg-btn-sm" id="wb-dup-card" type="button" title="借鉴 ST-UniPhone：复制一份当前角色卡副本，无损测试挂载不碰原卡">📑 复制原卡副本</button>
+                            <button class="cg-btn cg-btn-sm" id="wb-clean-orphans" type="button" title="清理已删除角色卡残留的独立 CG_Grimoire_* 世界书">🗑 清理孤儿世界书</button>
+                          </div>
+                        </div>
+                        <details class="cg-details" style="margin-top:2px;">
+                          <summary>🛡 世界书读取防自反馈 &amp; 排除名单（所有通道通用）</summary>
+                          <div class="cg-hint-line" style="margin:6px 0 4px;">副 API 采集世界书时已自动跳过：<b>星辉典籍</b>、<b>烟火</b>、<b>彼方</b>、<b>剧情导演</b>的自写条目。如需额外排除规则/状态栏/模板条目，请每行填一个关键词（标题/备注包含即跳过，不按逗号切分）：</div>
+                          <textarea class="cg-textarea" id="wb-excludeNames" rows="3" placeholder="例如：&#10;MVU变量更新&#10;文风规范&#10;状态栏模板">${esc(wb.excludeNames || '')}</textarea>
+                          <label class="cg-check" style="margin-top:6px;">
+                            <input type="checkbox" id="wb-useEjs" ${wb.useEjsEval !== false ? 'checked' : ''}/>
+                            <span>若宿主已安装 <code>EjsTemplate</code>，读取含 <code>&lt;% ... %&gt;</code> 的世界书条目时自动求值</span>
+                          </label>
+                        </details>
+                      </div>
+                    `;
+                  })()}
+                </div>
                 <div class="cg-field is-full">
                   <details class="cg-details">
                     <summary>附加自定义状态栏注入提示（可选）</summary>
@@ -4896,19 +5381,33 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v1.4.0</span>
+                <span class="cg-fold-summary">v2.0.0</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
             <div class="cg-fold-body">
               <div class="cg-inline-row" style="flex-wrap:wrap;margin-top:10px;">
-                <button class="cg-btn cg-btn-sm" id="data-export" type="button">⬇ 导出 JSON</button>
+                <button class="cg-btn cg-btn-sm" id="data-export" type="button" title="自动将媒体库头像内联为便携 JSON，跨设备导入不丢图">⬇ 导出便携 JSON</button>
                 <button class="cg-btn cg-btn-sm" id="data-import" type="button">⬆ 导入 JSON</button>
+                <button class="cg-btn cg-btn-sm" id="media-migrate" type="button" title="将旧存档 Base64 头像/封皮迁入 IndexedDB 媒体库">📦 迁移旧大图</button>
+                <button class="cg-btn cg-btn-sm" id="media-prune" type="button" title="安全清理未被任何聊天或快照引用的孤儿图片缓存">🧹 清理未引用媒体</button>
                 <button class="cg-btn cg-btn-sm cg-btn-danger" id="data-clear" type="button">🗑 重置当前聊天</button>
               </div>
+              ${(() => {
+                const ps = getArchivePoolStats(this.data);
+                const ms = this.mediaStats;
+                const fmtKb = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : `${Math.max(0, Math.round(b / 1024))} KB`;
+                const mText = ms ? (ms.available ? `IndexedDB 媒体库：${ms.count} 张（${fmtKb(ms.totalBytes)}）` : 'IndexedDB 不可用（已降级 Base64）') : 'IndexedDB 媒体库：统计中…';
+                return `
+                  <div class="cg-storage-pills">
+                    <span class="cg-storage-pill" id="cg-media-stat-pill">🖼 ${esc(mText)}</span>
+                    <span class="cg-storage-pill">🗂 日记归档池：${ps.count} 条去重（${fmtKb(ps.approxBytes)}）</span>
+                  </div>
+                `;
+              })()}
               <div class="cg-inj-subbox" style="margin-top:11px;">
                 <div class="cg-inj-subttl">
-                  <span>⏪ 楼层快照回滚（最多保留 8 份 · 自动排除大图头像省空间）</span>
+                  <span>⏪ 楼层快照回滚（最多 8 份 · 日记内容指纹去重 + 头像媒体引用）</span>
                   <div class="cg-inline-row" style="gap:5px;">
                     <button class="cg-btn cg-btn-sm" id="snap-create" type="button">📸 立即备份</button>
                     ${getChatSnapshots(this.data).length ? '<button class="cg-btn cg-btn-sm" id="snap-clear" type="button">清空快照</button>' : ''}
@@ -4923,7 +5422,7 @@ class ChronicleGrimoireApp {
                     <div class="cg-snap-row">
                       <div class="cg-snap-meta">
                         <span class="cg-snap-title">${esc(sn.reason || '快照')}</span>
-                        <span class="cg-snap-sub">${esc(formatDateTime(new Date(sn.at || Date.now())))} · ${sn.charCount || 0} 位角色${sn.chatLen ? ` · 聊天 ${sn.chatLen} 层` : ''}</span>
+                        <span class="cg-snap-sub">${esc(formatDateTime(new Date(sn.at || Date.now())))} · ${sn.charCount || 0} 位角色${sn.chatLen ? ` · 聊天 ${sn.chatLen} 层` : ''}${sn.worldTime ? ` · 🕰 ${esc(sn.worldTime)}` : ''}</span>
                       </div>
                       <button class="cg-btn cg-btn-sm" type="button" data-snap-restore="${esc(sn.id)}">↺ 回滚到此</button>
                     </div>
@@ -5054,6 +5553,7 @@ class ChronicleGrimoireApp {
       this.settings.showImmoralMark = DEFAULT_SETTINGS.showImmoralMark;
       this.settings.sources = { ...DEFAULT_SETTINGS.sources };
       this.settings.dataSources = { ...DEFAULT_SETTINGS.dataSources };
+      this.settings.integrations = { ...DEFAULT_SETTINGS.integrations };
       this.settings.mainApi = { ...DEFAULT_SETTINGS.mainApi };
       persist();
       this._scheduleChatTagHide(40, true);
@@ -5072,7 +5572,21 @@ class ChronicleGrimoireApp {
       persist();
       this._scheduleChatTagHide(40, true);
     });
+    bind('#ds-readJsonPatch', 'change', (e) => { ensureDs().readJsonPatch = e.target.checked; persist(); });
     bind('#ds-allowSubApiInventory', 'change', (e) => { ensureDs().allowSubApiInventory = e.target.checked; persist(); });
+    bind('#set-yanhuoClock', 'change', (e) => {
+      if (!this.settings.integrations || typeof this.settings.integrations !== 'object') {
+        this.settings.integrations = { ...DEFAULT_SETTINGS.integrations };
+      }
+      this.settings.integrations.yanhuoClock = e.target.checked;
+      persist();
+      if (e.target.checked) {
+        const hit = readYanhuoWorldClockSync(getSTContext());
+        showToast(hit?.time ? `已联动《烟火》时钟：${hit.time}${hit.location ? ` · ${hit.location}` : ''}` : '已开启《烟火》只读联动（当前楼层暂未读到烟火快照，存在时自动生效）', false, 3000);
+      } else {
+        showToast('已关闭《烟火》时钟只读联动');
+      }
+    });
     bind('#set-showImmoralMark', 'change', (e) => {
       this.settings.showImmoralMark = e.target.checked;
       persist();
@@ -5119,7 +5633,99 @@ class ChronicleGrimoireApp {
         if (btn.dataset.ichan === 'hook') this._bindPromptHooks();
         persistInj();
         const bannerCode = container.querySelector('#inj-var-banner code');
-        if (bannerCode) bannerCode.textContent = btn.dataset.ichan === 'hook' ? (getInjectRuntimeStats().channelBound || 'makeLast 拦截') : '原生扩展槽';
+        if (bannerCode) {
+          bannerCode.textContent = btn.dataset.ichan === 'hook'
+            ? (getInjectRuntimeStats().channelBound || 'makeLast 拦截')
+            : (btn.dataset.ichan === 'worldbook' ? '标准世界书（蓝/绿灯）' : '原生扩展槽');
+        }
+        const wbOpts = container.querySelector('#inj-wb-write-opts');
+        if (wbOpts) wbOpts.style.display = btn.dataset.ichan === 'worldbook' ? 'flex' : 'none';
+        const wbBadge = container.querySelector('#inj-wb-panel .cg-badge');
+        if (wbBadge) {
+          wbBadge.textContent = btn.dataset.ichan === 'worldbook' ? '当前启用写入' : '仅启用读排除';
+          wbBadge.style.color = btn.dataset.ichan === 'worldbook' ? '#8ce8ba' : 'var(--cg-text-faint)';
+        }
+      });
+    });
+
+    const ensureWb = () => {
+      const injObj = ensureInj();
+      if (!injObj.worldbook || typeof injObj.worldbook !== 'object') {
+        injObj.worldbook = { ...DEFAULT_SETTINGS.inject.worldbook };
+      }
+      return injObj.worldbook;
+    };
+    const updateWbStatusEl = (res) => {
+      const el = container.querySelector('#wb-status-line');
+      if (el && res) {
+        el.className = `cg-wb-status is-${res.status || 'idle'}`;
+        el.textContent = `状态：${res.message || ''}`;
+      }
+    };
+    container.querySelectorAll('#wb-target-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureWb().targetMode = btn.dataset.wbmode;
+        container.querySelectorAll('#wb-target-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        persistInj();
+      });
+    });
+    bind('#wb-splitGreen', 'change', (e) => { ensureWb().splitGreenEntries = e.target.checked; persistInj(); });
+    bind('#wb-privGreen', 'change', (e) => { ensureWb().includePrivateGreen = e.target.checked; persistInj(); });
+    bind('#wb-emoFence', 'change', (e) => { ensureWb().includeEmotionFence = e.target.checked; persistInj(); });
+    bind('#wb-autoSync', 'change', (e) => { ensureWb().autoSyncOnSave = e.target.checked; persistInj(); });
+    bind('#wb-excludeNames', 'input', (e) => { ensureWb().excludeNames = e.target.value; persist(); });
+    bind('#wb-useEjs', 'change', (e) => { ensureWb().useEjsEval = e.target.checked; persist(); });
+    bind('#wb-sync-now', 'click', async (e) => {
+      const b = e.currentTarget;
+      if (b) { b.disabled = true; b.textContent = '⏳ 写入中…'; }
+      try {
+        const token = captureOwnershipToken(this.data, getSTContext());
+        const res = await syncGrimoireToWorldbook(this.settings, this.data, { ownershipToken: token, getLatestData: () => this.data });
+        updateWbStatusEl(res);
+        showToast(res.message || '世界书同步完成', res.status === 'error', res.status === 'error' ? 4000 : 2800);
+      } finally {
+        if (b && b.isConnected) { b.disabled = false; b.textContent = '📚 立即写入世界书'; }
+      }
+    });
+    bind('#wb-remove-now', 'click', () => {
+      this._confirmAction({
+        title: '移除星辉典籍世界书条目？',
+        message: '仅删除目标世界书中由星辉典籍生成的蓝灯简报与绿灯档案条目，绝不影响角色卡原有的其他条目。',
+        confirmLabel: '确认移除',
+        danger: true,
+        onConfirm: async () => {
+          const res = await syncGrimoireToWorldbook(this.settings, this.data, { remove: true });
+          updateWbStatusEl(res);
+          showToast(res.message || '已移除', res.status === 'error', 2800);
+        },
+      });
+    });
+    bind('#wb-dup-card', 'click', () => {
+      this._confirmAction({
+        title: '复制当前角色卡副本？',
+        message: '将调用酒馆接口复制一份当前角色卡（无损挂载用），原卡与当前聊天不会被修改。',
+        confirmLabel: '创建副本',
+        onConfirm: async () => {
+          try {
+            const r = await duplicateCurrentCharacterCard();
+            showToast(`已创建「${r.sourceName || '当前角色卡'}」的副本，可在角色列表中切换使用`, false, 3400);
+          } catch (err) {
+            showToast(err?.message || '复制角色卡失败', true, 3600);
+          }
+        },
+      });
+    });
+    bind('#wb-clean-orphans', 'click', () => {
+      this._confirmAction({
+        title: '清理孤儿独立世界书？',
+        message: '扫描并删除已不存在对应角色卡的 CG_Grimoire_* 独立挂载世界书，不会触碰任何其他世界书。',
+        confirmLabel: '扫描并清理',
+        danger: true,
+        onConfirm: async () => {
+          const r = await cleanupOrphanManagedWorldbooks();
+          if (r.removed.length) showToast(`已清理 ${r.removed.length} 本孤儿世界书：${r.removed.join('、')}`, false, 3600);
+          else showToast(`扫描了 ${r.scanned} 本独立挂载书，未发现孤儿世界书`, false, 2400);
+        },
       });
     });
 
@@ -5819,11 +6425,13 @@ class ChronicleGrimoireApp {
     bind('#ui-bookGlow', 'change', (e) => { this.settings.bookGlow = e.target.checked; persist(); });
     bind('#ui-bookOpenAnim', 'change', (e) => { this.settings.bookOpenAnim = e.target.checked; persist(); });
     bind('#ui-upload-cover', 'click', () => {
-      this._pickImageFile((dataUrl) => {
-        this.settings.customCoverUrl = dataUrl;
+      this._pickImageFile(async (dataUrl) => {
+        const stored = await saveMediaFromDataUrl(dataUrl, 'cov');
+        this.settings.customCoverUrl = stored;
+        this.mediaStats = await getMediaStoreStats().catch(() => this.mediaStats);
         persist();
         this.render({ preserveScroll: true });
-        showToast('已更换封皮底图');
+        showToast(`已更换封皮底图${isMediaRef(stored) ? '（已存入媒体库）' : ''}`);
       });
     });
     bind('#ui-clear-cover', 'click', () => {
@@ -5845,17 +6453,43 @@ class ChronicleGrimoireApp {
       showToast('已重置悬浮书位置并恢复显示');
     });
 
-    // 7. 数据导入导出
-    bind('#data-export', 'click', () => {
+    // 7. 数据导入导出 & IndexedDB 媒体库维护
+    if (!this.mediaStats) {
+      getMediaStoreStats().then((ms) => {
+        this.mediaStats = ms;
+        const pill = container.querySelector('#cg-media-stat-pill');
+        if (pill && pill.isConnected) {
+          const kb = ms.totalBytes >= 1048576 ? `${(ms.totalBytes / 1048576).toFixed(2)} MB` : `${Math.round(ms.totalBytes / 1024)} KB`;
+          pill.textContent = ms.available ? `🖼 IndexedDB 媒体库：${ms.count} 张（${kb}）` : '🖼 IndexedDB 不可用（已降级 Base64）';
+        }
+      }).catch(() => {});
+    }
+    bind('#data-export', 'click', async () => {
       const doc = getHostDoc();
-      const blob = new Blob([JSON.stringify(this.data, null, 2)], { type: 'application/json' });
+      const portable = await inlineMediaRefsForExport(this.data);
+      const blob = new Blob([JSON.stringify(portable, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = doc.createElement('a');
       a.href = url;
       a.download = `chronicle-grimoire-${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('已导出 JSON');
+      showToast('已导出便携 JSON（已自动内联媒体库头像）');
+    });
+    bind('#media-migrate', 'click', async () => {
+      const movedCover = await migrateCoverToMediaStore(this.settings);
+      if (movedCover) { saveSettings(this.settings); this.floatingBook?.update(this.settings); }
+      const movedAv = await migrateChatAvatarsToMediaStore(this.data);
+      if (movedAv > 0) saveChatData(this.data, { bumpRevision: false });
+      this.mediaStats = await getMediaStoreStats();
+      this.render({ preserveScroll: true });
+      showToast((movedAv || movedCover) ? `已迁移 ${movedAv} 张头像${movedCover ? ' + 1 张封皮' : ''} 到 IndexedDB 媒体库` : '当前聊天没有需要迁移的 Base64 大图');
+    });
+    bind('#media-prune', 'click', async () => {
+      const removed = await pruneUnusedMedia(this._collectActiveMediaRefs());
+      this.mediaStats = await getMediaStoreStats();
+      this.render({ preserveScroll: true });
+      showToast(removed > 0 ? `已清理 ${removed} 张未引用媒体缓存` : '媒体库很干净，没有孤儿图片');
     });
     bind('#data-import', 'click', () => {
       const doc = getHostDoc();
@@ -5872,11 +6506,17 @@ class ChronicleGrimoireApp {
           const doImport = () => {
             pushChatSnapshot(this.data, '导入备份前');
             const keptSnapshots = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+            const keptArchivePool = (this.data._archivePool && typeof this.data._archivePool === 'object' && !Array.isArray(this.data._archivePool))
+              ? this.data._archivePool
+              : null;
             const nextGen = (Number(this.data?._generation) || 0) + 1;
             delete parsed._processedMvuHashes;
+            delete parsed._archivePool;
             parsed._snapshots = keptSnapshots;
+            if (keptArchivePool) parsed._archivePool = keptArchivePool;
             parsed._generation = nextGen;
             parsed._revision = 0;
+            this.lastSyncDiff = null;
             this.data = parsed;
             ensureUserFirstAndNormalized(this.data);
             saveChatData(this.data);
@@ -5887,6 +6527,7 @@ class ChronicleGrimoireApp {
             this.starSelectedId = this.data.characters[0]?.id || null;
             showToast(`导入成功（${this.data.characters.length} 位角色，原档已存入快照）`);
             this.render();
+            this._runBackgroundMediaMigration();
           };
           if ((this.data?.characters?.length || 0) >= 2) {
             this._confirmAction({
@@ -5905,7 +6546,8 @@ class ChronicleGrimoireApp {
     bind('#snap-create', 'click', () => {
       const curCtx = getSTContext();
       const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-      pushChatSnapshot(this.data, `手动备份${chatLen ? `(第${chatLen}层)` : ''}`, curCtx, { force: true });
+      const _yhT = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(curCtx)?.time || '') : '';
+      pushChatSnapshot(this.data, `手动备份${chatLen ? `(第${chatLen}层)` : ''}`, curCtx, { force: true, worldTime: _yhT });
       saveChatData(this.data);
       this.render({ preserveScroll: true });
       showToast('📸 已创建当前记录快照');
@@ -5959,11 +6601,16 @@ class ChronicleGrimoireApp {
         onConfirm: () => {
           pushChatSnapshot(this.data, '重置聊天前', getSTContext(), { force: true });
           const keptSnaps = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+          const keptArchivePool = (this.data._archivePool && typeof this.data._archivePool === 'object' && !Array.isArray(this.data._archivePool))
+            ? this.data._archivePool
+            : null;
           const nextGen = (Number(this.data?._generation) || 0) + 1;
           this.data = initEmptyChatDataFromST(getSTContext());
           this.data._snapshots = keptSnaps;
+          if (keptArchivePool) this.data._archivePool = keptArchivePool;
           this.data._generation = nextGen;
           this.data._revision = 0;
+          this.lastSyncDiff = null;
           saveChatData(this.data);
           syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
           syncMVUPromptInjection(this.settings, this.data);
@@ -6087,6 +6734,7 @@ class ChronicleGrimoireApp {
           <div class="cg-form-grid">
             <div class="cg-field"><label>姓名 *</label><input class="cg-input" name="name" value="${esc(c.name)}"/></div>
             <div class="cg-field"><label>身份 / 职业</label><input class="cg-input" name="title" value="${esc(c.title)}"/></div>
+            <div class="cg-field is-full"><label>别名 / 昵称（顿号或逗号分隔 · 同时用于搜索、在场判定与绿灯世界书触发）</label><input class="cg-input" name="aliases" value="${esc(c.aliases || '')}" placeholder="例如：小雪、雪莉、大小姐"/></div>
             <div class="cg-field">
               <label>性别</label>
               <select class="cg-select" name="gender" id="ed-gender">
@@ -6166,7 +6814,8 @@ class ChronicleGrimoireApp {
         // 按 ID 从当前最新 this.data 重新认领角色，防止编辑期间后台自动同步丢草稿
         const target = isNew ? c : this.data.characters.find(x => x.id === c.id);
         if (!target) { showToast(`角色「${c.name}」在编辑期间已被移除，无法保存`, true, 3200); return; }
-        target.name = name; target.title = v('title'); target.gender = normalizeGender(v('gender'));
+        const _prevPrivSnap = structuredCloneSafe(target.privateProfile || {});
+        target.name = name; target.title = v('title'); target.aliases = normalizeAliasesString(v('aliases')); target.gender = normalizeGender(v('gender'));
         target.age = v('age'); target.height = v('height'); target.race = v('race');
         target.personality = v('personality'); target.innerThoughts = v('innerThoughts');
         target.mentalState = v('mentalState'); target.appearance = v('appearance');
@@ -6206,11 +6855,18 @@ class ChronicleGrimoireApp {
             penis: v('pb_penis'), scrotum: v('pb_scrotum'),
           },
         };
+        linkIntimateMilestones(
+          { privateProfile: _prevPrivSnap },
+          target,
+          { worldTime: this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(getSTContext())?.time || '') : '' }
+        );
         target.updatedAt = Date.now();
         if (isNew) {
           if (this.data.ignoredNames?.[target.name]) delete this.data.ignoredNames[target.name];
           this.data.characters.push(target);
-          this.archiveIndex = this.data.characters.length - 1;
+          this.archiveFilter = 'active_all';
+          this.archiveSearch = '';
+          this.archiveIndex = Math.max(0, this._getArchiveChars().findIndex(x => x.id === target.id));
           this.archiveFlipped = false;
         }
         saveChatData(this.data);
@@ -6484,12 +7140,16 @@ class ChronicleGrimoireApp {
         const liveChar = this.data.characters.find(x => x.id === charObj.id);
         if (!liveChar) { showToast(`角色「${charObj.name}」已被移除，未能保存关系`, true); return; }
         liveChar.bonds = Array.isArray(liveChar.bonds) ? liveChar.bonds : [];
+        const _yhBondTime = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(getSTContext())?.time || '') : '';
         if (isEdit) {
           let idx = liveChar.bonds.findIndex(x => (b.targetId && x.targetId === b.targetId) || (b.targetName && x.targetName === b.targetName));
           if (idx === -1 && editIdx >= 0 && editIdx < liveChar.bonds.length) idx = editIdx;
+          const prevB = idx >= 0 ? liveChar.bonds[idx] : b;
+          nb.milestones = evolveBondMilestones(prevB, nb, { worldTime: _yhBondTime });
           if (idx >= 0) liveChar.bonds[idx] = nb;
           else liveChar.bonds.push(nb);
         } else {
+          nb.milestones = evolveBondMilestones(null, nb, { worldTime: _yhBondTime });
           liveChar.bonds.push(nb);
         }
         if (emo.enabled && emo.enforceMathGuard) {

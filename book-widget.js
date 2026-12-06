@@ -1,16 +1,22 @@
 import { getFloatingDockEntry, prefersReducedMotion } from './host.js';
+import { getCachedMediaUrl, hydrateMediaElements, isMediaRef } from './media-store.js';
 
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.4.0
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v2.0.0
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
 function createVintageCoverSVG(customCoverUrl = '', p = 'cg-vb') {
-  const safeCoverUrl = customCoverUrl
-    ? String(customCoverUrl).trim().replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    : '';
-  const customImg = safeCoverUrl && /^(?:https?:|data:image\/|blob:|\/|\.)/i.test(String(customCoverUrl).trim())
-    ? `<image href="${safeCoverUrl}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);"/>`
-    : '';
+  const rawCover = String(customCoverUrl || '').trim();
+  const escSvg = (v) => String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let customImg = '';
+  if (rawCover && isMediaRef(rawCover)) {
+    const cached = getCachedMediaUrl(rawCover);
+    const hrefAttr = cached ? `href="${escSvg(cached)}" ` : '';
+    const disp = cached ? '' : 'display:none;';
+    customImg = `<image ${hrefAttr}data-cg-media="${escSvg(rawCover)}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);${disp}"/>`;
+  } else if (rawCover && /^(?:https?:|data:image\/|blob:|\/|\.)/i.test(rawCover)) {
+    customImg = `<image href="${escSvg(rawCover)}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);"/>`;
+  }
 
   const topTeeth = Array.from({ length: 24 }, (_, i) => {
     const x = 14 + i * 2.85;
@@ -976,6 +982,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
 
   applyBookStyle(btn, settings);
   container.appendChild(btn);
+  hydrateMediaElements(btn);
 
   let latestSettings = settings;
   let dragging = false;
@@ -1043,7 +1050,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       doc,
       win,
       anchorBtn: btn,
-      customCoverUrl: latestSettings.customCoverUrl || '',
+      customCoverUrl: getCachedMediaUrl(latestSettings.customCoverUrl || '') || latestSettings.customCoverUrl || '',
       onComplete: () => {
         cancelFlip = null;
         onOpen?.({ external: false });
@@ -1227,6 +1234,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
         btn.innerHTML = createClosedBookMarkup(nextCover);
         btn.dataset.coverUrl = nextCover;
         bindStowCornerBtn();
+        hydrateMediaElements(btn);
       }
       applyBookStyle(btn, newSettings);
     },

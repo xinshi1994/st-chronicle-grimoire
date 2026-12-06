@@ -1,10 +1,11 @@
-// data-engine.js — v1.4.0 稳固版引擎（3 独立数据源开关 + 3 级权威 MVU 链 + 五维归属锁 + 副 API 双通路/重试/9 级 JSON 抢救）
+// data-engine.js — v2.0.0 完全体引擎（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
 
 import {
   CG_VERSION,
   captureOwnershipToken,
   copyTextSafe,
   getCurrentChatIdSafe,
+  getEjsTemplate,
   getHostDoc,
   getHostStorage,
   getHostWin,
@@ -16,11 +17,61 @@ import {
   verifyOwnershipToken,
 } from './host.js';
 import {
+  applyJsonPatchSafe,
   diagnoseBraceBalance,
+  extractJsonPatchOps,
   rescueParseJsonDetailed,
   safeParseJSON,
   stripDangerousKeys,
 } from './json-rescue.js';
+import {
+  buildMediaImgAttrs,
+  getCachedMediaUrl,
+  getMediaStoreStats,
+  hydrateMediaElements,
+  inlineMediaRefsForExport,
+  isMediaRef,
+  migrateChatAvatarsToMediaStore,
+  migrateCoverToMediaStore,
+  pruneUnusedMedia,
+  resolveMediaUrl,
+  saveMediaFromDataUrl,
+} from './media-store.js';
+import {
+  deflateCharsForSnapshot,
+  ensureArchivePool,
+  gcArchivePool,
+  getArchivePoolStats,
+  inflateCharsFromSnapshot,
+} from './archive-pool.js';
+import {
+  BRIEF_ENTRY_NAME,
+  buildGreenArchiveSpecs,
+  buildGreenDiarySpecs,
+  cleanupOrphanManagedWorldbooks,
+  duplicateCurrentCharacterCard,
+  getWorldbookRuntimeStatus,
+  parseExcludeLines,
+  shouldExcludeWorldbookEntry,
+  syncGrimoireWorldbook,
+} from './worldbook-bridge.js';
+import {
+  applyOutfitPresetToChar,
+  captureOutfitPresetFromChar,
+  classifyCharacterPresence,
+  computeSyncDiff,
+  evolveBondMilestones,
+  formatDiariesToMarkdown,
+  isCharacterArchived,
+  linkIntimateMilestones,
+  matchesCharSearch,
+  normalizeAliasesString,
+  normalizeBondMilestones,
+  normalizeOutfitPresets,
+  readYanhuoWorldClock,
+  readYanhuoWorldClockSync,
+  splitAliases,
+} from './tier-c-helpers.js';
 import {
   clearConsoleLines,
   clearDebugLog,
@@ -70,6 +121,41 @@ export {
   startNewDebugLog,
   stripDangerousKeys,
   verifyOwnershipToken,
+  BRIEF_ENTRY_NAME,
+  applyJsonPatchSafe,
+  buildMediaImgAttrs,
+  cleanupOrphanManagedWorldbooks,
+  duplicateCurrentCharacterCard,
+  extractJsonPatchOps,
+  getArchivePoolStats,
+  getCachedMediaUrl,
+  getMediaStoreStats,
+  getWorldbookRuntimeStatus,
+  hydrateMediaElements,
+  inlineMediaRefsForExport,
+  isMediaRef,
+  migrateChatAvatarsToMediaStore,
+  migrateCoverToMediaStore,
+  parseExcludeLines,
+  pruneUnusedMedia,
+  resolveMediaUrl,
+  saveMediaFromDataUrl,
+  shouldExcludeWorldbookEntry,
+  applyOutfitPresetToChar,
+  captureOutfitPresetFromChar,
+  classifyCharacterPresence,
+  computeSyncDiff,
+  evolveBondMilestones,
+  formatDiariesToMarkdown,
+  isCharacterArchived,
+  linkIntimateMilestones,
+  matchesCharSearch,
+  normalizeAliasesString,
+  normalizeBondMilestones,
+  normalizeOutfitPresets,
+  readYanhuoWorldClock,
+  readYanhuoWorldClockSync,
+  splitAliases,
 };
 
 import {
@@ -133,11 +219,12 @@ export const DEFAULT_SETTINGS = {
     worldInfo: true,
     persona: true,
   },
-  // v1.4.0 三个独立数据源开关（彻底区分宿主变量 / 专属协议标签 / 副 API 物品写入，绝不扫裸正文）
+  // 独立数据源开关（彻底区分宿主变量 / 专属协议标签 / JSONPatch / 副 API 物品写入，绝不扫裸正文）
   dataSources: {
     readHostStat: true,          // ① 读取宿主结构化 stat_data（三级权威读取链）
     readGrimoireTag: true,       // ② 解析显式 <grimoire_update> 协议块（绝不扫裸正文）
-    allowSubApiInventory: false, // ③ 允许副 API / 主 API 写入物品/道具/技能（默认关，开启后仍走严苛过滤）
+    readJsonPatch: true,         // ③ 兼容解析 <UpdateVariable><JSONPatch>（RFC 6902，绝不扫裸正文）
+    allowSubApiInventory: false, // ④ 允许副 API / 主 API 写入物品/道具/技能（默认关，开启后仍走严苛过滤）
   },
   // 记录要求字数（0 = 不限）
   wordLimits: { ...DEFAULT_WORD_LIMITS },
@@ -149,7 +236,7 @@ export const DEFAULT_SETTINGS = {
   // 典籍专属注入引擎与节省 Token（观测者同款双通道 makeLast 底层拦截）
   inject: {
     enabled: true,
-    channel: 'hook',           // 'hook'（底层 makeLast 双通道拦截）| 'extension_prompt'（原生扩展槽兜底）
+    channel: 'hook',           // 'hook'（底层 makeLast）| 'extension_prompt'（原生扩展槽）| 'worldbook'（标准世界书蓝/绿灯写入）
     outputMode: 'auto_adapt',  // 'auto_adapt' | 'state_and_rule' | 'state_only' | 'rule_only'
     position: 'tail',          // 'tail'（末尾锚点·Prefill前）| 'top'（顶部系统）| 'depth'（倒数第 N 层）
     depth: 2,
@@ -182,6 +269,16 @@ export const DEFAULT_SETTINGS = {
       diary: false,
     },
     customNote: '',
+    // v1.5.0 标准世界书双灯投影与读取防自反馈排除
+    worldbook: {
+      targetMode: 'primary',     // 'primary'（角色卡主书）| 'chat'（聊天世界书，群聊必选）| 'linked'（独立挂载书）
+      splitGreenEntries: true,   // 拆出绿灯按需档案条目（平时 0 Token，提到角色名才激活）
+      includePrivateGreen: false,// 绿灯条目是否同时拆出私密档案（默认关）
+      includeEmotionFence: false,// 开启情感规则时，是否合并写入蓝灯简报 <!-- cg:emotion --> 分区（开启后自动避让原生槽防重复）
+      autoSyncOnSave: true,      // 通道为「世界书」时，每次同步或改设置自动防抖写入
+      excludeNames: '',          // 副 API 读取世界书时的额外排除词（每行一个，标题/备注包含即跳过）
+      useEjsEval: true,          // 若宿主装有 EjsTemplate，优先读取求值后的激活世界书文本
+    },
   },
   // 酒馆主 API 简易模式（严禁自动关联/自动后台调用，必须由用户手动开启授权并手动点同步）
   mainApi: {
@@ -251,6 +348,10 @@ export const DEFAULT_SETTINGS = {
   },
   // 命名接口预设（可保存/切换多套 Base URL + Key + 模型 + 参数）
   apiPresets: {},
+  // v2.0.0 跨插件只读联动（默认关闭，绝不写入其他插件变量）
+  integrations: {
+    yanhuoClock: false, // 只读读取《烟火》当前楼层 世界.时间 与 主角所在，用于日记落款、羁绊里程碑与楼层快照
+  },
   // 外观与字体
   theme: 'sapphire',      // 'sapphire' | 'parchment' | 'crimson' | 'moonlight'
   fontFamily: 'default',  // 'default' | 'serif' | 'kai' | 'sans' | 'system' | 'custom'
@@ -1945,6 +2046,8 @@ export function createEmptyCharacter(overrides = {}) {
     id,
     isUser,
     name: overrides.name || (isUser ? '旅者' : ''),
+    aliases: normalizeAliasesString(overrides.aliases || ''),
+    archived: !isUser && overrides.archived === true,
     title: overrides.title || '',
     avatar: overrides.avatar || '',
     accentColor: overrides.accentColor || (isUser ? '#f6d89c' : ''),
@@ -2012,8 +2115,9 @@ export function createEmptyCharacter(overrides = {}) {
       props: Array.isArray(overrides.inventory?.props) ? overrides.inventory.props : [],
       skills: Array.isArray(overrides.inventory?.skills) ? overrides.inventory.skills : [],
     },
-    bonds: Array.isArray(overrides.bonds) ? overrides.bonds : [],
-    diaries: Array.isArray(overrides.diaries) ? overrides.diaries.map(d => ({ ...d, comments: Array.isArray(d?.comments) ? d.comments.slice(0, 5) : [] })) : [],
+    outfitPresets: normalizeOutfitPresets(overrides.outfitPresets),
+    bonds: Array.isArray(overrides.bonds) ? overrides.bonds.map(b => (b && typeof b === 'object' ? { ...b, milestones: normalizeBondMilestones(b.milestones) } : b)).filter(Boolean) : [],
+    diaries: Array.isArray(overrides.diaries) ? overrides.diaries.map(d => ({ ...d, wbRecall: d?.wbRecall === true, wbKeywords: String(d?.wbKeywords || '').trim(), worldTime: String(d?.worldTime || '').trim(), comments: Array.isArray(d?.comments) ? d.comments.slice(0, 5) : [] })) : [],
     updatedAt: overrides.updatedAt || Date.now(),
   };
 }
@@ -2617,7 +2721,7 @@ export function loadSettings() {
   merged.bookSize = Number.isFinite(rawBookSize) ? Math.min(114, Math.max(48, Math.round(rawBookSize))) : 84;
   // 规范化专属注入设置
   const inj = merged.inject || {};
-  if (!['hook', 'extension_prompt'].includes(inj.channel)) inj.channel = 'hook';
+  if (!['hook', 'extension_prompt', 'worldbook'].includes(inj.channel)) inj.channel = 'hook';
   if (!['auto_adapt', 'state_and_rule', 'state_only', 'rule_only'].includes(inj.outputMode)) inj.outputMode = 'auto_adapt';
   if (!['tail', 'top', 'depth'].includes(inj.position)) inj.position = 'tail';
   if (!['ultra', 'balanced', 'full', 'custom'].includes(inj.tokenPreset)) inj.tokenPreset = 'balanced';
@@ -2627,6 +2731,16 @@ export function loadSettings() {
   inj.maxCharBudget = Math.max(0, Math.min(8000, Math.round(Number(inj.maxCharBudget) || 0)));
   inj.ruleInterval = Math.max(1, Math.min(5, Math.round(Number(inj.ruleInterval) || 1)));
   inj.fields = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
+  const wb = (inj.worldbook && typeof inj.worldbook === 'object') ? inj.worldbook : {};
+  inj.worldbook = {
+    targetMode: ['primary', 'chat', 'linked'].includes(wb.targetMode) ? wb.targetMode : 'primary',
+    splitGreenEntries: wb.splitGreenEntries !== false,
+    includePrivateGreen: wb.includePrivateGreen === true,
+    includeEmotionFence: wb.includeEmotionFence === true,
+    autoSyncOnSave: wb.autoSyncOnSave !== false,
+    excludeNames: Array.isArray(wb.excludeNames) ? wb.excludeNames.join('\n') : String(wb.excludeNames || ''),
+    useEjsEval: wb.useEjsEval !== false,
+  };
   merged.inject = inj;
 
   // 规范化记录模式与主 API 简易手动模式（绝不自动解锁）
@@ -2691,12 +2805,19 @@ export function loadSettings() {
   }
   merged.emotion = emo;
 
-  // 规范化 v1.4.0 三个独立数据源开关
+  // 规范化独立数据源开关
   const ds = (merged.dataSources && typeof merged.dataSources === 'object') ? merged.dataSources : {};
   merged.dataSources = {
     readHostStat: ds.readHostStat !== false,
     readGrimoireTag: ds.readGrimoireTag !== false,
+    readJsonPatch: ds.readJsonPatch !== false,
     allowSubApiInventory: ds.allowSubApiInventory === true,
+  };
+
+  // 规范化跨插件只读联动（默认关闭）
+  const integ = (merged.integrations && typeof merged.integrations === 'object') ? merged.integrations : {};
+  merged.integrations = {
+    yanhuoClock: integ.yanhuoClock === true,
   };
 
   // 规范化命名接口预设
@@ -2990,21 +3111,16 @@ function getLastAiMsgSignature(ctx = getSTContext()) {
   return '';
 }
 
-function stripHeavyAvatarsForSnapshot(chars) {
-  return (Array.isArray(chars) ? chars : []).map(c => {
-    const copy = structuredCloneSafe(c);
-    if (typeof copy.avatar === 'string' && copy.avatar.startsWith('data:image/')) {
-      copy.avatar = '__CG_AVATAR_REF__';
-    }
-    return copy;
-  });
+function stripHeavyAvatarsForSnapshot(chars, pool = null) {
+  return deflateCharsForSnapshot(chars, pool);
 }
 
-export function pushChatSnapshot(data, reason = '同步前', ctx = getSTContext(), { force = false } = {}) {
+export function pushChatSnapshot(data, reason = '同步前', ctx = getSTContext(), { force = false, worldTime = '' } = {}) {
   if (!data || !Array.isArray(data.characters)) return null;
   const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
   const msgSig = getLastAiMsgSignature(ctx);
-  const slimChars = stripHeavyAvatarsForSnapshot(data.characters);
+  const pool = ensureArchivePool(data);
+  const slimChars = stripHeavyAvatarsForSnapshot(data.characters, pool);
   let digest = '';
   try {
     digest = `${slimChars.length}:${hashTextSeed(JSON.stringify(slimChars))}`;
@@ -3029,11 +3145,13 @@ export function pushChatSnapshot(data, reason = '同步前', ctx = getSTContext(
     starPositions: structuredCloneSafe(data.starPositions || {}),
     processedHashes: Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes.slice(-60) : [],
     lastSyncSource: String(data.lastSyncSource || ''),
+    worldTime: String(worldTime || '').trim().slice(0, 48),
   };
   data._snapshots.push(snap);
   if (data._snapshots.length > MAX_CHAT_SNAPSHOTS) {
     data._snapshots = data._snapshots.slice(-MAX_CHAT_SNAPSHOTS);
   }
+  gcArchivePool(data);
   return snap;
 }
 
@@ -3059,7 +3177,8 @@ export function restoreChatSnapshot(data, snapId, { keepBackup = true, backupRea
   if (keepBackup) {
     pushChatSnapshot(next, backupReason, ctx, { force: false });
   }
-  next.characters = target.characters.map(c => {
+  const inflated = inflateCharsFromSnapshot(target.characters, data._archivePool || next._archivePool);
+  next.characters = inflated.map(c => {
     const cc = structuredCloneSafe(c);
     if (cc.avatar === '__CG_AVATAR_REF__') {
       cc.avatar = liveAvatarById.get(cc.id) || liveAvatarByName.get(cc.name) || '';
@@ -3098,7 +3217,10 @@ export function findRollbackSnapshotForEvent(data, { kind = 'swipe', ctx = getST
 }
 
 export function clearChatSnapshots(data) {
-  if (data && typeof data === 'object') data._snapshots = [];
+  if (data && typeof data === 'object') {
+    data._snapshots = [];
+    gcArchivePool(data);
+  }
 }
 
 function sanitizeLegacyChatData(data, ctx) {
@@ -4008,8 +4130,9 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
   const ds = {
     readHostStat: settings?.dataSources?.readHostStat !== false,
     readGrimoireTag: settings?.dataSources?.readGrimoireTag !== false,
+    readJsonPatch: settings?.dataSources?.readJsonPatch !== false,
   };
-  if (!ds.readHostStat && !ds.readGrimoireTag) {
+  if (!ds.readHostStat && !ds.readGrimoireTag && !ds.readJsonPatch) {
     return { found: false, data: currentData, source: '数据源已全部关闭', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0, guardDetails: [] };
   }
 
@@ -4028,9 +4151,9 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
     if (hasHostStat) sources.push('stat_data');
   }
 
-  // 开关 ②：仅解析显式 <grimoire_update>...</grimoire_update> 专属协议标签，绝不扫描裸正文或 <details>
+  // 开关 ② & ③：仅解析显式协议标签（<grimoire_update> / <UpdateVariable><JSONPatch>），绝不扫描裸正文
   const grimoireBatches = [];
-  const hasNewUv = false;
+  let hasNewUv = false;
   let sawAnyGrimoireTag = false;
   if (ds.readGrimoireTag) {
     const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
@@ -4053,6 +4176,37 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
           grimoireBatches.push({ msgIdx: i, hash: h, chars });
           newHashes.push(h);
           if (!sources.includes('<grimoire_update>')) sources.push('<grimoire_update>');
+        }
+      }
+    }
+  }
+
+  // 开关 ③：兼容解析标准 <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>（RFC 6902）
+  if (ds.readJsonPatch) {
+    const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+    const scanDepth = Math.max(4, Math.min(20, Number(settings?.historyDepth) || 12));
+    const startIdx = Math.max(0, chat.length - scanDepth);
+    for (let i = startIdx; i < chat.length; i++) {
+      const m = chat[i];
+      if (!m || m.is_user || m.is_system || typeof m.mes !== 'string') continue;
+      if (!/<JSONPatch\b/i.test(m.mes)) continue;
+      const uvBlocks = [];
+      const uvRe = /<UpdateVariable\b[^>]*>([\s\S]*?)<\/UpdateVariable>/gi;
+      let uvm;
+      while ((uvm = uvRe.exec(m.mes)) !== null) uvBlocks.push(uvm[1] || '');
+      if (!uvBlocks.length) uvBlocks.push(m.mes);
+      for (const blk of uvBlocks) {
+        const ops = extractJsonPatchOps(blk);
+        if (!ops.length) continue;
+        sawAnyGrimoireTag = true;
+        const h = computeMvuTagHash(i, 'jp', JSON.stringify(ops));
+        if (processedSet.has(h)) continue;
+        const patched = applyJsonPatchSafe(statRoot, ops);
+        if (patched.applied > 0) {
+          statRoot = patched.root;
+          hasNewUv = true;
+          newHashes.push(h);
+          if (!sources.includes('<JSONPatch>')) sources.push('<JSONPatch>');
         }
       }
     }
@@ -4120,7 +4274,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       accData,
       { characters: statPatchChars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true, worldTime: settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(ctx)?.time || '') : '' }
     );
     accData = rStat.data;
     totalAdded += rStat.added;
@@ -4134,7 +4288,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       accData,
       { characters: batch.chars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true, worldTime: settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(ctx)?.time || '') : '' }
     );
     accData = rBat.data;
     totalAdded += rBat.added;
@@ -4192,12 +4346,17 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
 // 世界书采集（按角色名相关性精准打分）
 // =========================================================================
 
-async function collectWorldInfoRawObjects(ctx) {
+async function collectWorldInfoRawObjects(ctx, { excludeNames = '', useEjsEval = true } = {}) {
   const results = [];
   const seen = new Set();
-  const push = (book, title, keys, content) => {
+  const excludeList = parseExcludeLines(excludeNames);
+  const push = (book, title, keys, content, rawEntry = null) => {
     const c = String(content || '').trim();
     if (!c) return;
+    const checkObj = rawEntry && typeof rawEntry === 'object'
+      ? { ...rawEntry, name: rawEntry.name || title, comment: rawEntry.comment || title, content: c }
+      : { name: title, comment: title, content: c };
+    if (shouldExcludeWorldbookEntry(checkObj, excludeList)) return;
     const sig = c.slice(0, 90);
     if (seen.has(sig)) return;
     seen.add(sig);
@@ -4209,12 +4368,33 @@ async function collectWorldInfoRawObjects(ctx) {
     });
   };
 
+  let ejsEnv = null;
+  if (useEjsEval) {
+    try {
+      const ejs = getEjsTemplate();
+      if (ejs && typeof ejs.evalTemplate === 'function' && typeof ejs.prepareContext === 'function') {
+        const ejsCtx = await Promise.resolve(ejs.prepareContext()).catch(() => null);
+        if (ejsCtx) ejsEnv = { ejs, ejsCtx };
+      }
+    } catch (_) {}
+  }
+  const maybeEvalContent = async (rawContent) => {
+    const str = String(rawContent || '');
+    if (ejsEnv && /<%[\s\S]*?%>/.test(str)) {
+      try {
+        const out = await Promise.resolve(ejsEnv.ejs.evalTemplate(str, ejsEnv.ejsCtx));
+        if (typeof out === 'string' && out.trim()) return out;
+      } catch (_) {}
+    }
+    return str;
+  };
+
   try {
     const activeChar = ctx?.characters?.[ctx?.characterId];
     const charBook = activeChar?.data?.character_book;
     if (charBook?.entries) {
       const list = Array.isArray(charBook.entries) ? charBook.entries : Object.values(charBook.entries);
-      for (const e of list) if (e && e.enabled !== false && !e.disable) push('角色卡内嵌', e.comment || e.name || '', e.keys || e.key || [], e.content);
+      for (const e of list) if (e && e.enabled !== false && !e.disable) push('角色卡内嵌', e.comment || e.name || '', e.keys || e.key || [], await maybeEvalContent(e.content), e);
     }
 
     for (const w of getHostWindows()) {
@@ -4233,7 +4413,7 @@ async function collectWorldInfoRawObjects(ctx) {
             if (!bn) continue;
             const list = await Promise.resolve(w.getWorldbook(bn)).catch(() => null);
             const arr = Array.isArray(list) ? list : (list && typeof list === 'object' ? Object.values(list) : []);
-            for (const e of arr) if (e && e.enabled !== false && !e.disable) push(bn, e.comment || e.name || '', e.keys || e.key || [], e.content);
+            for (const e of arr) if (e && e.enabled !== false && !e.disable) push(bn, e.comment || e.name || '', e.keys || e.key || [], await maybeEvalContent(e.content), e);
           }
         }
       } catch (_) {}
@@ -4258,7 +4438,7 @@ async function collectWorldInfoRawObjects(ctx) {
         try {
           const wi = await loadWI(wName);
           for (const e of (wi?.entries ? Object.values(wi.entries) : [])) {
-            if (e && !e.disable && e.enabled !== false) push(wName, e.comment || e.name || '', e.key || e.keys || [], e.content);
+            if (e && !e.disable && e.enabled !== false) push(wName, e.comment || e.name || '', e.key || e.keys || [], await maybeEvalContent(e.content), e);
           }
         } catch (_) {}
       }
@@ -4269,8 +4449,8 @@ async function collectWorldInfoRawObjects(ctx) {
   return results;
 }
 
-export async function collectLoreForNames(ctx, names = [], maxChars = 4600) {
-  const all = await collectWorldInfoRawObjects(ctx);
+export async function collectLoreForNames(ctx, names = [], maxChars = 4600, opts = {}) {
+  const all = await collectWorldInfoRawObjects(ctx, opts);
   if (!all.length) return { text: '', count: 0 };
   const cleanNames = (names || []).map(x => String(x || '').trim()).filter(Boolean);
   const ranked = cleanNames.length
@@ -4345,7 +4525,7 @@ export async function collectStructuredContext(settings, targetNames = []) {
 
   let loreDigest = '';
   if (src.worldInfo) {
-    const lore = await collectLoreForNames(ctx, targetNames, 4400);
+    const lore = await collectLoreForNames(ctx, targetNames, 4400, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
     loreDigest = lore.text;
     stats.worldInfo = lore.count;
   }
@@ -4586,7 +4766,7 @@ export function detectCardVariableState(ctx = getSTContext(), settings = null) {
 
 const INTIMATE_WAKE_RE = /(亲吻|拥吻|舌吻|抚摸|爱抚|褪去|脱衣|解开|裸体|乳头|胸部|蜜穴|私处|阳具|肉棒|呻吟|喘息|情动|温存|床笫|行房|做爱|欢爱|占有|强迫|亲热|缠绵|娇喘|高潮|湿润)/;
 
-function getRecentChatCorpus(ctx, lookback = 6) {
+export function getRecentChatCorpus(ctx, lookback = 6) {
   const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
   const parts = [];
   for (let i = Math.max(0, chat.length - lookback); i < chat.length; i++) {
@@ -4598,7 +4778,7 @@ function getRecentChatCorpus(ctx, lookback = 6) {
 }
 
 function selectCharsForInjection(data, inj, ctx) {
-  const all = Array.isArray(data?.characters) ? data.characters.filter(c => c && c.name) : [];
+  const all = Array.isArray(data?.characters) ? data.characters.filter(c => c && c.name && !isCharacterArchived(c)) : [];
   if (!all.length) return { selected: [], total: 0 };
   const maxN = Math.max(1, Math.min(24, Number(inj.maxCharsCount) || 6));
 
@@ -4608,17 +4788,20 @@ function selectCharsForInjection(data, inj, ctx) {
 
   const corpus = getRecentChatCorpus(ctx, Math.max(2, Number(inj.activeLookback) || 6));
   const charCardName = String(ctx?.name2 || '').trim();
+  const stickyIds = new Set(Array.isArray(data?._lastBriefIds) ? data._lastBriefIds : []);
   const scored = all.map((c, idx) => {
     let score = 0;
     if (c.isUser || c.id === 'user') score += 10000;
     if (charCardName && c.name === charCardName) score += 5000;
     if (corpus) {
-      const lastPos = corpus.lastIndexOf(c.name);
-      if (lastPos !== -1) score += 1000 + Math.round((lastPos / Math.max(1, corpus.length)) * 500);
+      const aliases = String(c.aliases || '').split(/[、,，/｜|]+/).map(s => s.trim()).filter(s => s.length >= 2);
+      const hitPos = [c.name, ...aliases].reduce((mx, k) => Math.max(mx, corpus.lastIndexOf(k)), -1);
+      if (hitPos !== -1) score += 1000 + Math.round((hitPos / Math.max(1, corpus.length)) * 500);
     } else if (idx < maxN) {
-      // 预览模式或新开局无历史消息时，保留前若干核心角色
       score += 500 - idx * 10;
     }
+    // 上次注入粘性 +8（借鉴《烟火》）：平手或临界边缘防闪烁掉出
+    if (stickyIds.has(c.id)) score += 8;
     return { c, idx, score };
   });
 
@@ -6419,7 +6602,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '1.4.0',
+    version: '2.0.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -6476,6 +6659,107 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
   return wrote ? { ok: true, path: `stat_data.${subPath}`, count: mirror.characters.length } : { ok: false, reason: '宿主不支持写入' };
 }
 
+
+let _wbDebounceTimer = null;
+
+/** 构造并写入标准世界书（蓝灯注释围栏简报 + 绿灯按需档案），自带跨 iframe 写锁与归属锁守卫 */
+export async function syncGrimoireToWorldbook(settings, data, { remove = false, ownershipToken = null, getLatestData = null } = {}) {
+  const ctx = getSTContext();
+  const inj = settings?.inject || DEFAULT_SETTINGS.inject;
+  const wbCfg = { ...DEFAULT_SETTINGS.inject.worldbook, ...(inj.worldbook || {}) };
+  const targetMode = wbCfg.targetMode || 'primary';
+
+  const guardFn = () => {
+    if (!ownershipToken) return true;
+    const latest = typeof getLatestData === 'function' ? getLatestData() : data;
+    return verifyOwnershipToken(ownershipToken, latest, getSTContext()).ok;
+  };
+
+  if (remove || !inj.enabled) {
+    return syncGrimoireWorldbook({ enabled: false, targetMode, guardFn });
+  }
+
+  const payload = buildGrimoireInjectionPayload({ data, settings, ctx, turnNumber: 1 });
+  const emo = settings?.emotion;
+  const sections = {
+    state: payload.stateBlock || '',
+    rule: payload.ruleBlock || '',
+    emotion: '',
+  };
+  if (wbCfg.includeEmotionFence === true && emo?.enabled && emo.injectMainApi !== false) {
+    const ep = buildEmotionRulePayload({ data, settings, ctx, forSubApi: false });
+    sections.emotion = ep.fullBlock || '';
+  }
+
+  let greenSpecs = [];
+  if (wbCfg.splitGreenEntries !== false && Array.isArray(data?.characters) && data.characters.length) {
+    const activeNames = new Set(payload.stats?.activeNames || []);
+    if (data && typeof data === 'object') {
+      data._lastBriefIds = data.characters.filter(c => activeNames.has(c.name)).map(c => c.id);
+    }
+    const iceRatio = Math.max(1, Number(settings?.emotion?.icebreakRatio ?? 3));
+    const fullFields = { ...DEFAULT_SETTINGS.inject.fields, basic: true, personality: true, power: true, outfit: true, equipment: true, inventory: true, bonds: true, encounters: true, privateProfile: false, diary: false };
+    greenSpecs = buildGreenArchiveSpecs(data.characters, {
+      includePrivate: wbCfg.includePrivateGreen === true,
+      formatCharDetail: (ch) => formatSingleCharSnapshot(ch, fullFields, { ultra: false, includePrivate: false, compactLevel: 0, icebreakRatio: iceRatio }),
+      formatPrivateDetail: (ch) => {
+        const priv = ch?.privateProfile;
+        if (!priv) return '';
+        const parts = [];
+        if (Array.isArray(priv.partners) && priv.partners.length) {
+          parts.push(`私密对象：${priv.partners.map(p => `${p.name}(${p.relation || '关系未标'}${p.count ? '·' + p.count : ''})`).join('、')}`);
+        }
+        if (priv.preferences) parts.push(`癖好/偏好：${priv.preferences}`);
+        if (priv.weaknesses) parts.push(`敏感/弱点：${priv.weaknesses}`);
+        if (priv.scent) parts.push(`体香：${priv.scent}`);
+        const b = priv.body || {};
+        const bodyBits = [
+          b.nakedFull ? `全裸:${b.nakedFull}` : '',
+          b.breasts ? `胸:${b.breasts}` : '',
+          b.hips ? `臀:${b.hips}` : '',
+          b.feet ? `足:${b.feet}` : '',
+          b.vagina ? `蜜穴:${b.vagina}` : '',
+          b.penis ? `阳具:${b.penis}` : '',
+        ].filter(Boolean);
+        if (bodyBits.length) parts.push(bodyBits.join('｜'));
+        return parts.join('\n');
+      },
+    });
+  }
+
+  // 追加用户标记为「🌿 绿灯回忆入书」的日记条目（平时 0 Token，提到关键词才激活）
+  if (Array.isArray(data?.characters) && data.characters.length) {
+    const diaryGreens = buildGreenDiarySpecs(data.characters);
+    if (diaryGreens.length) greenSpecs = greenSpecs.concat(diaryGreens);
+  }
+
+  const posType = inj.position === 'top'
+    ? 'before_character_definition'
+    : (inj.position === 'depth' ? 'at_depth' : 'after_character_definition');
+
+  return syncGrimoireWorldbook({
+    enabled: true,
+    targetMode,
+    sections,
+    greenSpecs,
+    positionType: posType,
+    depth: inj.depth ?? 2,
+    order: 120,
+    guardFn,
+  });
+}
+
+export function scheduleWorldbookSync(settings, data, delayMs = 650) {
+  if (_wbDebounceTimer) clearTimeout(_wbDebounceTimer);
+  const inj = settings?.inject;
+  if (!inj?.enabled || inj.channel !== 'worldbook' || inj.worldbook?.autoSyncOnSave === false) return;
+  const token = captureOwnershipToken(data, getSTContext());
+  _wbDebounceTimer = setTimeout(() => {
+    _wbDebounceTimer = null;
+    syncGrimoireToWorldbook(settings, data, { ownershipToken: token }).catch(() => {});
+  }, delayMs);
+}
+
 export function syncMVUPromptInjection(settings, data = null) {
   const ctx = getSTContext();
   if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
@@ -6489,7 +6773,8 @@ export function syncMVUPromptInjection(settings, data = null) {
     ctx.setExtensionPrompt(`${EXT_KEY}_cot`, '', promptType, 2, false, role);
 
     // 1. 独立情感规则原生槽位（与上方 settings.inject 完全分离！）
-    if (emo?.enabled && emo.injectMainApi !== false && emo.mainChannel === 'extension_prompt') {
+    const emoHandledByWb = !!(inj?.enabled && inj.channel === 'worldbook' && inj.worldbook?.includeEmotionFence === true);
+    if (!emoHandledByWb && emo?.enabled && emo.injectMainApi !== false && emo.mainChannel === 'extension_prompt') {
       const ePayload = buildEmotionRulePayload({ data, settings, ctx, forSubApi: false });
       const ed = emo.mainPosition === 'tail' ? 0 : (emo.mainPosition === 'top' ? 999 : Math.max(0, Number(emo.mainDepth ?? 1)));
       ctx.setExtensionPrompt(`${EXT_KEY}_emotion`, ePayload.fullBlock || '', promptType, ed, false, role);
@@ -6503,6 +6788,12 @@ export function syncMVUPromptInjection(settings, data = null) {
         const payload = buildGrimoireInjectionPayload({ data, settings, ctx, turnNumber: 1 });
         const d = inj.position === 'tail' ? 0 : (inj.position === 'top' ? 999 : Math.max(0, Math.round(numOr(inj.depth, 2))));
         ctx.setExtensionPrompt(EXT_KEY, payload.fullBlock || '', promptType, d, false, role);
+      } else if (inj.channel === 'worldbook') {
+        // 标准世界书通道：清空原生扩展槽防止重复注入，并按设置防抖同步到世界书
+        ctx.setExtensionPrompt(EXT_KEY, '', promptType, 0, false, role);
+        if (data && inj.worldbook?.autoSyncOnSave !== false) {
+          scheduleWorldbookSync(settings, data, 700);
+        }
       } else {
         // hook（观测者同款 makeLast 双通道拦截）模式下清空原生槽位，彻底杜绝重复注入！
         ctx.setExtensionPrompt(EXT_KEY, '', promptType, 0, false, role);
@@ -6852,7 +7143,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   let loreDigest = baseCtx.loreDigest;
   let wiCount = baseCtx.stats.worldInfo;
   if (settings.sources?.worldInfo && ctx && !isPreviewMode()) {
-    const lore = await collectLoreForNames(ctx, [userName, ...targetNames], 4600);
+    const lore = await collectLoreForNames(ctx, [userName, ...targetNames], 4600, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
     loreDigest = lore.text;
     wiCount = lore.count;
   }
@@ -6997,7 +7288,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     working,
     { characters: filtered },
     settings.inventoryScope,
-    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: allowSubInv }
+    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: allowSubInv, worldTime: settings?.integrations?.yanhuoClock ? ((await readYanhuoWorldClock(ctx).catch(() => null))?.time || '') : '' }
   );
 
   // 副 API 模式下：若开启「未特别标注自动生成穿戴服饰」，对仍完全缺失穿戴服饰的角色自动补全一次（最多 4 人，跳过明确全裸）
@@ -7071,11 +7362,17 @@ export async function runMainApiExtraction(settings, currentData, callbacks = {}
 // =========================================================================
 
 export async function generateCharacterDiary({ character, allCharacters = [], moods, direction, wordCount, dateLabel, settings }) {
+  let yhClock = null;
+  if (settings?.integrations?.yanhuoClock === true) {
+    yhClock = await readYanhuoWorldClock(getSTContext()).catch(() => null);
+  }
+  const autoClockLabel = yhClock ? [yhClock.time, yhClock.location].filter(Boolean).join(' · ') : '';
+  const effDateLabel = String(dateLabel || '').trim() || autoClockLabel;
   const { userName, digest } = await collectFullContext(settings, [character.name]);
   const targetWc = Math.max(100, Math.min(3000, Math.round(Number(wordCount || settings.wordLimits?.diary || 500))));
   const commenters = pickRandomCommenters(character, allCharacters);
   const { systemPrompt, userPrompt } = buildDiaryPrompt({
-    character, userName, moods, direction, wordCount: targetWc, dateLabel, contextDigest: digest, commenters,
+    character, userName, moods, direction, wordCount: targetWc, dateLabel: effDateLabel, contextDigest: digest, commenters,
   });
 
   let rawText = '';
@@ -7097,7 +7394,10 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
       const draftDiary = {
         id: `diary_${Date.now().toString(36)}`,
         title: `关于「${topic.slice(0, 10)}」的手记`,
-        dateLabel: dateLabel?.trim() || '星历402年 · 深夜',
+        dateLabel: effDateLabel || '星历402年 · 深夜',
+        worldTime: yhClock?.time || '',
+        wbRecall: false,
+        wbKeywords: '',
         createdAt: formatDateTime(new Date()),
         moods: [...moods],
         pinned: false,
@@ -7127,7 +7427,10 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
   return {
     id: `diary_${Date.now().toString(36)}`,
     title: parsed?.title?.trim() || `${character.name}的私密手记`,
-    dateLabel: dateLabel?.trim() || parsed?.dateLabel?.trim() || formatDateTime(new Date()),
+    dateLabel: effDateLabel || parsed?.dateLabel?.trim() || formatDateTime(new Date()),
+    worldTime: yhClock?.time || '',
+    wbRecall: false,
+    wbKeywords: '',
     createdAt: formatDateTime(new Date()),
     moods: [...moods],
     engine,
@@ -7246,10 +7549,11 @@ export function mergePatchIntoData(
   currentData,
   patch,
   inventoryScope = 'all',
-  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null, allowBodyInventory = true } = {}
+  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null, allowBodyInventory = true, worldTime = '' } = {}
 ) {
   let guardIntercepts = 0;
   const guardDetails = [];
+  const prevCharById = new Map((Array.isArray(currentData?.characters) ? currentData.characters : []).map(x => [x.id, x]));
   const next = structuredCloneSafe(currentData);
   if (!Array.isArray(next.characters)) next.characters = [];
   if (!next.ignoredNames || typeof next.ignoredNames !== 'object') next.ignoredNames = {};
@@ -7586,8 +7890,10 @@ export function mergePatchIntoData(
         pathologicalBreakerName: checked.pathologicalBreakerName,
         comment: isValidVal(b.comment) ? String(b.comment).trim() : (exist?.comment || ''),
       };
+      cleanBond.milestones = evolveBondMilestones(exist || null, cleanBond, { worldTime });
       if (exist) {
         if (!isBondEqual(exist, cleanBond)) { Object.assign(exist, cleanBond); bondChanged = true; }
+        else if (cleanBond.milestones.length !== (exist.milestones?.length || 0)) { exist.milestones = cleanBond.milestones; }
       } else {
         target.bonds.push(cleanBond);
         bondChanged = true;
@@ -7609,6 +7915,9 @@ export function mergePatchIntoData(
     }
   }
 
+  for (const nc of next.characters) {
+    linkIntimateMilestones(prevCharById.get(nc.id) || null, nc, { worldTime });
+  }
   ensureUserFirstAndNormalized(next, ctx);
   if (emotionSettings?.enabled && emotionSettings?.enforceMathGuard) {
     const recHits = reconcileAllBondsEmotionState(next, emotionSettings);

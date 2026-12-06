@@ -1,4 +1,4 @@
-// json-rescue.js — 星辉典籍 v1.4.0 9 级容错 JSON 抢救解析链
+// json-rescue.js — 星辉典籍 v2.0.0 9 级容错 JSON 抢救解析链 & RFC 6902 JSONPatch 支持
 
 const ENVELOPE_RE = /[A-Za-z_$][\w$.-]*\s*\{\s*["']?content["']?\s*:\s*/;
 const META_LINE_RE = /^[ \t]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t]*:[^\r\n{]*$/;
@@ -328,4 +328,129 @@ export function rescueParseJsonDetailed(rawText, { preferGrimoire = true, allowA
 export function safeParseJSON(rawText) {
   const res = rescueParseJsonDetailed(rawText, { preferGrimoire: true, allowArray: true });
   return res.ok ? res.data : null;
+}
+
+
+// =========================================================================
+// RFC 6902 <UpdateVariable><JSONPatch> 解析与安全应用（兼容 ST-UniPhone / MVU）
+// =========================================================================
+
+function decodeJsonPointerSeg(seg) {
+  return String(seg).replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function cloneJsonSafe(val) {
+  try { return structuredClone(val); } catch (_) {}
+  try { return JSON.parse(JSON.stringify(val)); } catch (_) { return val; }
+}
+
+/** 从一段 <UpdateVariable> 内部文本中提取所有 <JSONPatch>[...]</JSONPatch> 操作 */
+export function extractJsonPatchOps(rawBlock) {
+  const s = String(rawBlock ?? '');
+  if (!/<JSONPatch\b/i.test(s)) return [];
+  const ops = [];
+  const tagRe = /<JSONPatch\b[^>]*>([\s\S]*?)<\/JSONPatch>/gi;
+  let m;
+  while ((m = tagRe.exec(s)) !== null) {
+    const inner = String(m[1] || '').trim();
+    if (!inner) continue;
+    const parsed = rescueParseJsonDetailed(inner, { preferGrimoire: false, allowArray: true });
+    if (parsed.ok && Array.isArray(parsed.data)) {
+      for (const op of parsed.data) {
+        if (op && typeof op === 'object' && typeof op.op === 'string' && typeof op.path === 'string') {
+          ops.push(op);
+        }
+      }
+    }
+  }
+  return ops;
+}
+
+/** 安全应用 RFC 6902 操作数组（支持 add / replace / remove / move / copy，屏蔽原型污染键） */
+export function applyJsonPatchSafe(root, ops) {
+  const target = (root && typeof root === 'object' && !Array.isArray(root)) ? cloneJsonSafe(root) : {};
+  let applied = 0;
+
+  const getPointer = (obj, pointer) => {
+    const raw = String(pointer || '').replace(/^\/+/, '');
+    if (!raw) return { found: false, value: undefined };
+    const segs = raw.split('/').map(decodeJsonPointerSeg);
+    if (segs.some((k) => DANGEROUS_PROTO_KEYS.has(k))) return { found: false, value: undefined };
+    let cur = obj;
+    for (const k of segs) {
+      if (cur == null || typeof cur !== 'object') return { found: false, value: undefined };
+      cur = cur[k];
+    }
+    return { found: cur !== undefined, value: cur };
+  };
+
+  for (const op of Array.isArray(ops) ? ops : []) {
+    const kind = String(op?.op || '').trim().toLowerCase();
+    const rawPath = String(op?.path || '').replace(/^\/+/, '');
+    if (!rawPath) continue;
+    const segs = rawPath.split('/').map(decodeJsonPointerSeg);
+    // 兼容以 /stat_data/ 开头的路径写法
+    if (segs[0] === 'stat_data' && segs.length > 1) segs.shift();
+    if (segs.some((k) => DANGEROUS_PROTO_KEYS.has(k) || k === '')) continue;
+
+    let val = stripDangerousKeys(cloneJsonSafe(op.value));
+    if (kind === 'copy' || kind === 'move') {
+      const fromRes = getPointer(target, op.from);
+      if (!fromRes.found) continue;
+      val = stripDangerousKeys(cloneJsonSafe(fromRes.value));
+      if (kind === 'move') {
+        const rm = applyJsonPatchSafe(target, [{ op: 'remove', path: op.from }]);
+        Object.keys(target).forEach((k) => { if (!(k in rm.root)) delete target[k]; });
+        Object.assign(target, rm.root);
+      }
+    }
+
+    let cur = target;
+    let valid = true;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const k = segs[i];
+      if (cur[k] == null || typeof cur[k] !== 'object') {
+        if (kind === 'add' || kind === 'replace' || kind === 'copy' || kind === 'move') {
+          cur[k] = /^\d+$/.test(segs[i + 1]) ? [] : {};
+        } else {
+          valid = false;
+          break;
+        }
+      }
+      cur = cur[k];
+    }
+    if (!valid || !cur || typeof cur !== 'object') continue;
+    const leaf = segs[segs.length - 1];
+
+    if (kind === 'add' || kind === 'replace' || kind === 'copy' || kind === 'move') {
+      if (Array.isArray(cur)) {
+        if (leaf === '-') {
+          cur.push(val);
+          applied++;
+        } else {
+          const idx = Number(leaf);
+          if (Number.isInteger(idx) && idx >= 0 && idx <= 500) {
+            if (kind === 'add' && idx <= cur.length) cur.splice(idx, 0, val);
+            else cur[idx] = val;
+            applied++;
+          }
+        }
+      } else {
+        cur[leaf] = val;
+        applied++;
+      }
+    } else if (kind === 'remove') {
+      if (Array.isArray(cur)) {
+        const idx = Number(leaf);
+        if (Number.isInteger(idx) && idx >= 0 && idx < cur.length) {
+          cur.splice(idx, 1);
+          applied++;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(cur, leaf)) {
+        delete cur[leaf];
+        applied++;
+      }
+    }
+  }
+  return { root: target, applied };
 }
