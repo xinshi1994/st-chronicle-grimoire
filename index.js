@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v1.3.4（全量修复 + 极简模板 + 自动服饰补全 + 结算模拟器）
+// index.js — 星辉典籍 · MVU 通用记录册 v1.3.5（禁用正文/人设乱提取变量 + 严格物品/技能分类）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -523,7 +523,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v1.3.4</b>
+        <b>星辉典籍 · MVU通用记录册 v1.3.5</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -2039,6 +2039,15 @@ class ChronicleGrimoireApp {
             </div>
             `;
           })() : ''}
+
+          ${!isEquipCat ? `
+            <div class="cg-inv-toggle-hint">
+              <span>${activeCat === 'skills'
+                ? '仅收录明确技能 / 功法法术 / 专业技艺 / 天赋（体质、性格、习惯与弱点不入库）'
+                : '仅从宿主 MVU 变量同步或手动添加（已禁用正文与人设自动抓取）'}</span>
+              <span>共 ${filtered.length} 项</span>
+            </div>
+          ` : ''}
 
           ${clothWarnHtml}
 
@@ -4347,7 +4356,7 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
                     <div class="cg-legacy-prompt-tip">
-                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「自动生成服饰 / 漏记补录 / 名分≠高好感」铁律）。</span>
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「物品/技能严苛准入 / 自动生成服饰 / 漏记补录 / 名分≠高好感」铁律）。</span>
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
@@ -4461,7 +4470,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v1.3.4</span>
+                <span class="cg-fold-summary">v1.3.5</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -5689,8 +5698,8 @@ class ChronicleGrimoireApp {
             </select>
           </div>
           <div class="cg-field"><label>数量</label><input class="cg-input" type="number" name="qty" min="1" value="1"/></div>
-          <div class="cg-field"><label>名称 *</label><input class="cg-input" name="name" placeholder="如：蕾丝文胸 / 过膝袜 / 小皮鞋 / 长剑"/></div>
-          <div class="cg-field"><label>标签</label><input class="cg-input" name="tag" value="${esc(defaultTag)}" placeholder="穿戴中 / 贴身内衣 / 贴身内裤 / 袜类 / 鞋履 / 武器"/></div>
+          <div class="cg-field"><label>名称 *</label><input class="cg-input" name="name" placeholder="${defaultCat === 'skills' ? '如：霜辉屏障 / 圣辉剑术 / 外科急救' : defaultCat === 'items' ? '如：鎏金怀表 / 通行徽章 / 急救绷带' : defaultCat === 'props' ? '如：银月星盘 / 暗号火漆印' : '如：蕾丝文胸 / 过膝袜 / 小皮鞋 / 长剑'}"/></div>
+          <div class="cg-field"><label>标签</label><input class="cg-input" name="tag" value="${esc(defaultTag)}" placeholder="${defaultCat === 'skills' ? '主动技能 / 被动技能 / 功法法术 / 专业技艺 / 天赋' : defaultCat === 'items' ? '随身 / 常用 / 珍贵 / 消耗品' : defaultCat === 'props' ? '特殊道具 / 信物 / 法器 / 任务关键' : '穿戴中 / 贴身内衣 / 贴身内裤 / 袜类 / 鞋履 / 武器'}"/></div>
           <div class="cg-field is-full"><label>说明</label><textarea class="cg-textarea" name="desc" rows="3"></textarea></div>
           <div class="cg-field is-full" id="cg-add-item-slot-row" style="${(defaultCat === 'clothing' || defaultCat === 'equipment') ? '' : 'display:none;'}">
             <label>部位 / 类型（同部位自动互斥替换）</label>
@@ -5743,6 +5752,23 @@ class ChronicleGrimoireApp {
       if (isEq && slotSel) {
         const opts = catSel.value === 'equipment' ? EQUIPMENT_SLOT_OPTIONS : CLOTHING_SLOT_OPTIONS;
         slotSel.innerHTML = opts.map(o => `<option value="${o.id}">${esc(o.label)}</option>`).join('');
+      }
+      const nameInp = this.subModal?.querySelector?.('[name="name"]');
+      const tagInp = this.subModal?.querySelector?.('[name="tag"]');
+      if (nameInp && tagInp) {
+        if (catSel.value === 'skills') {
+          nameInp.placeholder = '如：霜辉屏障 / 圣辉剑术 / 外科急救';
+          tagInp.placeholder = '主动技能 / 被动技能 / 功法法术 / 专业技艺 / 天赋';
+        } else if (catSel.value === 'items') {
+          nameInp.placeholder = '如：鎏金怀表 / 通行徽章 / 急救绷带';
+          tagInp.placeholder = '随身 / 常用 / 珍贵 / 消耗品';
+        } else if (catSel.value === 'props') {
+          nameInp.placeholder = '如：银月星盘 / 暗号火漆印';
+          tagInp.placeholder = '特殊道具 / 信物 / 法器 / 任务关键';
+        } else {
+          nameInp.placeholder = '如：蕾丝文胸 / 过膝袜 / 小皮鞋 / 长剑';
+          tagInp.placeholder = '穿戴中 / 贴身内衣 / 贴身内裤 / 袜类 / 鞋履 / 武器';
+        }
       }
     });
   }

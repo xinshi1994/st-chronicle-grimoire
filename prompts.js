@@ -1,4 +1,4 @@
-// prompts.js — v1.3.4 提示词模板（两阶段防污染读取 + 人设主角优先 + 正面重构 + 背面私密档案）
+// prompts.js — v1.3.5 提示词模板（严格物品/技能准入 + 禁用正文乱入库 + 两阶段防污染读取）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.3.4]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.3.5]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -67,6 +67,10 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
      * 男：nakedFull(裸体全身), penis(阳具), scrotum(阴囊)
 6. **随身名录五分类与穿着服饰铁律（严禁偷懒省略）**：
    - inventory 严格分为 5 个独立栏目：clothing（穿着服饰）/ equipment（武器装备：刀剑枪械、铠甲护具、法杖暗器等）/ items（随身物品）/ props（特殊道具）/ skills（持有技能）。
+   - **物品 / 道具 / 技能严苛准入铁律（严禁从正文随意抓词入库）**：
+     * 严禁仅因正文顺口提及、环境摆设、他人持有物或动作描写就把物件写进 \`items\`/\`props\`；仅当【实时状态栏变量】明确存在，或角色明确**获得/持有/随身携带**且具留存意义时才登记（无则留空 \`[]\`）。
+     * \`skills\` **仅收录明确的战斗/超凡技能、功法法术、异能或成体系的专业技艺**（名称须精简为 2–14 字短语，禁写完整句子；\`tag\` 必须区分 \`主动技能\` / \`被动技能\` / \`功法法术\` / \`专业技艺\` / \`天赋\`，严禁笼统标“特长”）。
+     * **严禁把以下内容写入 \`skills\`**：体质/体能描述（如“体力与心肺耐力极佳”“核心力量堪比体育生”→ 归入 \`appearance\`/\`background\`）、性格/处事特点（如“口风严密”→ 归入 \`personality\`）、日常习惯/生活小动作/普通运动（如“长跑”“单手剥鸡蛋极快”→ 归入 \`personality\`/\`background\`）、弱点/痛点/缺点（如“弱点：身高是绝对痛点”→ 归入 \`background\`/\`privateProfile.weaknesses\`）。
    - outfit（当前着装概览）与 inventory.clothing（穿着服饰）**必须逐件独立拆分每一件穿戴衣物**（外套/披肩、上衣、下装/裙装、饰品），**并且强制单独记录「贴身内衣/内裤」「鞋」「袜」**：
      * **女性角色**：必须登记上身内衣（文胸/抹胸/裹胸/肚兜/运动内衣等，tag 填 "贴身内衣"）与下身内裤（三角裤/蕾丝内裤/平角裤/亵裤等，tag 填 "贴身内裤"）；若明确未穿，必须写入「未穿内衣（真空）」「未穿内裤（真空）」。
      * **男性角色**：必须登记内裤（平角裤/三角裤/四角裤/亵裤等，tag 填 "贴身内裤"；若有贴身背心/汗衫一并记为 "贴身内衣"）；明确未穿须标注「未穿内裤（真空）」。
@@ -139,7 +143,7 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
         "equipment": [{"name": "", "qty": 1, "tag": "武器/护甲", "desc": "武器、防具、法杖、暗器等装备"}],
         "items": [{"name": "", "qty": 1, "tag": "随身", "desc": ""}],
         "props": [{"name": "", "qty": 1, "tag": "道具", "desc": ""}],
-        "skills": [{"name": "", "qty": 1, "tag": "技能", "desc": ""}]
+        "skills": [{"name": "", "qty": 1, "tag": "主动技能|被动技能|功法法术|专业技艺|天赋", "desc": "仅填明确技能/功法/专业技艺，禁填性格、体能、习惯与弱点"}]
       },
       "bonds": [{ "targetName": "{{user}}", "relation": "关系", "category": "neutral", "affinity": 0, "hostility": 0, "isBaseline": false, "unlockLocks": [], "comment": "第一人称评价" }]
     }
@@ -193,6 +197,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
      * 扶她/其他：按实际填写
 8. **思维链优先**：若含 <思维链>，优先用于提取 innerThoughts、mentalState、bonds[].comment 与 privateProfile.partners[].psychology / abilityRoast。
 9. **随身名录五分类与穿着服饰铁律（严禁偷懒）**：user_only 仅填 user 的 inventory；all 填所有目标角色的 inventory（五个独立栏目：clothing 穿着服饰 / equipment 武器装备 / items 随身物品 / props 特殊道具 / skills 持有技能；刀剑枪械铠甲护具暗器请归入 equipment）。
+   - **物品 / 道具 / 技能严苛准入铁律（严禁从正文或人设纯文本抓取入库）**：\`items\` / \`props\` / \`skills\` 仅以【实时状态栏变量】为准（本引擎已自动拦截正文侧写入 \`items\`/\`props\`/\`skills\`），**绝不可**把正文顺口提及的物件、场景摆设塞进物品栏，也**绝不可**把体质体能、性格特点（如“口风严密”）、生活小动作/普通运动（如“长跑”“单手剥鸡蛋极快”）或弱点痛点（如“弱点：身高是绝对痛点”）当成技能写入 \`skills\`！这些描述请正确归入 \`appearance\`、\`personality\`、\`background\` 或 \`privateProfile.weaknesses\`。
    - **自动生成穿戴服饰铁律（未特别标注时必须自动补全）**：只要正文/角色卡**没有明确写明**角色处于全裸/赤裸/未着寸缕/刚脱光状态，且未特别标注穿着细节，**必须自动为该角色生成一整套符合世界观、时代、性别、年龄、身份与性格的合理穿戴服饰（全部 \`equipped: true\`）**，严禁把 \`inventory.clothing\` 留空！
    - **逐件拆分（强制包含贴身内衣/内裤、鞋与袜）**：外套/上衣/下装（或连身裙/袍）逐件拆分；女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。若正文明确未穿才写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
 10. **羁绊星图与初始好感防误判**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
@@ -453,7 +458,7 @@ export function buildCompactGrimoireRulePrompt({
   if (tokenPreset === 'ultra') {
     return [
       `[星辉典籍·极简增量协议] 正文彻底结束后，在最末尾输出纯 JSON：<grimoire_update>{"characters":[{"name":"名",...仅变动字段}]}</grimoire_update>`,
-      `规则：${deltaHint}禁录路人/标题/系统；id:"user"固定为${userName}；未知性别留""；武器单手(weapon_1h)最多双持2把，双手/成对(weapon_2h)独占双手；服饰拆分含贴身内衣/内裤/袜/鞋(equipped:true/false)；${includePrivate ? 'privateProfile.partners仅记发生过性关系者，count须为精确正整数如"3次"；' : ''}勿输出注释与尾逗号。`,
+      `规则：${deltaHint}禁录路人/标题/系统；id:"user"固定为${userName}；未知性别留""；武器单手(weapon_1h)最多双持2把，双手/成对(weapon_2h)独占双手；服饰拆分含贴身内衣/内裤/袜/鞋(equipped:true/false)；禁把正文提及物/体能/性格/习惯/弱点乱塞入items或skills（skills仅记明确技能/功法/专业技艺/天赋）；${includePrivate ? 'privateProfile.partners仅记发生过性关系者，count须为精确正整数如"3次"；' : ''}勿输出注释与尾逗号。`,
       `支持字段：id,name,title,gender,age,height,race,personality,innerThoughts,mentalState,appearance,outfit,outfitComment,background,powerSystem{mode,currentLevel,summary,milestones},inventory{clothing,equipment,items,props,skills},bonds[{targetName,relation,category,affinity,hostility,isBaseline?,lateRegistered?,unlockLocks?,comment}]${includePrivate ? ',privateProfile{partners,preferences,weaknesses,scent,body}' : ''}。`,
       extra ? `补充：${extra}` : '',
     ].filter(Boolean).join('\n');
@@ -464,7 +469,7 @@ export function buildCompactGrimoireRulePrompt({
     `<grimoire_update>{"characters":[{"name":"真实人名","title":"身份","mentalState":"心理","innerThoughts":"心里话","outfit":"流畅着装段","inventory":{"clothing":[{"name":"","tag":"穿戴中|贴身内衣|贴身内裤|袜类|鞋履","equipped":true,"desc":""}],"equipment":[{"name":"","slot":"weapon_1h|weapon_2h|offhand|armor_body|ammo_hidden","equipped":true,"desc":""}]},"bonds":[{"targetName":"${userName}","relation":"关系","category":"love|friend|neutral|enemy|complex","affinity":0,"hostility":0,"comment":"第一人称评价"}]}]}</grimoire_update>`,
     `铁律：`,
     `1. ${deltaHint}严禁录卡名/版本号/旁白/载具/组织/无名路人；id:"user"固定为「${userName}」，未知性别填""勿猜。`,
-    `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持。`,
+    `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持；items/props/skills 严禁从正文随口抓取，skills 仅录明确技能/功法/专业技艺/天赋（体能/性格/习惯/弱点分别归入外形、性格、背景或私密弱点）。`,
     `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
     includePrivate
       ? `4. privateProfile.partners 仅录实际发生过性关系者（relationType: 夫妻|情侣|炮友|强迫），count 必须为精确正整数（如"6次"，严禁约/数次）。`

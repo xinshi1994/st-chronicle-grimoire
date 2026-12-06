@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v1.3.4
+# 星辉典籍 · MVU 通用记录册 v1.3.5
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，提供高色差堆叠纸卡、3D 双面翻转私密档案、交互式 3D 羁绊星图、人物日记与评论、独立情感规则外挂世界书、双通道省 Token 注入，以及「观测者 v5.4」悬浮收纳适配。
 
@@ -9,7 +9,18 @@
 2. 重启或刷新酒馆页面即可生效；升级时直接覆盖同名文件。
 3. 也可直接用浏览器双击打开 `chronicle-grimoire-preview-v1.3.4.html` 离线预览全部界面与情感结算模拟器。
 
-## 核心特性（v1.3.4）
+## 更新日志（v1.3.5）
+
+- **彻底禁用正文与人设纯文本乱抓变量入库**：
+  - 移除 `extractMVUUpdateFromST` 对聊天正文 `m.mes` 的 `<UpdateVariable>` / `<grimoire_update>` 扫描，MVU 同步仅读取宿主结构化变量（`stat_data` / `m.variables` / `TavernHelper`）。
+  - 移除人设预设 `parseStructuredPersona` / `splitAppearanceSentences` 的正则切分入库与 `applyParsedPersonaToUser` 的自动回写循环，防止误抓与手动删除后复活。
+  - 副 API / 主 API 正文提取通道默认拦截写入 `items` / `props` / `skills`（服饰 `clothing` 与自动补全不受影响）。
+- **物品与技能严格区分与入库校验（`sanitizeInventoryEntry`）**：
+  - 技能栏仅收录明确技能、功法法术、异能、专业技艺与天赋，拆分子标签（`主动技能` / `被动技能` / `功法法术` / `专业技艺` / `天赋`），剔除模糊的 `能力` / `特长` 字段。
+  - 自动拦截体质体能、性格特点（如“口风严密”）、日常动作/生活习惯（如“长跑”“单手剥鸡蛋极快”）、弱点痛点（如“弱点：身高是绝对痛点”）以及场景噪音词/完整陈述句。
+- **旧存档自动迁移清理（v13）**：刷新页面加载旧存档时，自动清除此前 `提取自人设预设` 及不符合规范的脏条目。
+
+## 核心特性（v1.3.4 基础）
 
 1. **双通道底层注入与省 Token 引擎**
    - 通过 `TavernHelper.eventMakeLast` / `SillyTavern.eventSource.makeLast` 拦截 `CHAT_COMPLETION_PROMPT_READY` 与 `GENERATE_AFTER_COMBINE_PROMPTS`（保留 `setExtensionPrompt` 兜底）。

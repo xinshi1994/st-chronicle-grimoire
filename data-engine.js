@@ -1,4 +1,4 @@
-// data-engine.js — v1.3.4 精简防污染读取引擎（全量修复 + 极简模板 + 自动服饰补全 + 补录/名分规则）
+// data-engine.js — v1.3.5 精简防污染读取引擎（禁用正文/人设乱提取变量 + 严格物品/技能分类过滤）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -23,7 +23,7 @@ import {
 } from './prompts.js';
 
 export const EXT_KEY = 'chronicle_grimoire_mvu';
-export const CHAT_DATA_VERSION = 12;
+export const CHAT_DATA_VERSION = 13;
 
 let _storageQuotaWarnHandler = null;
 let _lastQuotaWarnAt = 0;
@@ -391,9 +391,10 @@ export function parseStructuredPersona(rawText, fallbackName = '') {
     if (/(性格|底线|三观|脾气|处事|心理|习惯|喜好|偏好|特点)/.test(t)) { persParts.push(b); continue; }
     if (/(背景|经历|身世|生平|过去|过往|家庭|成长|故事|履历)/.test(t)) { bgParts.push(b); continue; }
     if (/(关系|人际|社交|羁绊|亲友)/.test(t)) { out.relationsSummary = out.relationsSummary ? `${out.relationsSummary}\n${b}` : b; continue; }
-    if (/(武器|装备|兵器|护甲|防具|法宝)/.test(t)) { extractItemsFromText(b, out.equipment, '装备'); continue; }
-    if (/(物品|背包|行囊|随身|道具)/.test(t)) { extractItemsFromText(b, out.items, '随身'); continue; }
-    if (/(技能|能力|天赋|特长|专长|功法)/.test(t)) { extractItemsFromText(b, out.skills, '特长'); continue; }
+    if (/(武器|装备|兵器|护甲|防具|法宝)/.test(t)) { bgParts.push(`【${t}】${b}`); continue; }
+    if (/(物品|背包|行囊|随身|道具)/.test(t)) { bgParts.push(`【${t}】${b}`); continue; }
+    if (/(技能|能力|天赋|特长|专长|功法)/.test(t)) { persParts.push(`【${t}】${b}`); continue; }
+    if (/(弱点|缺点|短板|痛点|软肋|雷点|禁忌)/.test(t)) { persParts.push(`【${t}】${b}`); continue; }
     if (/(规则|注意|提示|文风|要求|指令|ooc|system|prompt)/i.test(t)) continue;
     bgParts.push(`【${t}】${b}`);
   }
@@ -431,9 +432,8 @@ function splitAppearanceSentences(block, faceParts, phyParts, out) {
   for (const raw of sents) {
     const s = raw.trim();
     if (!s) continue;
-    const bagMatch = s.match(/(?:随身)?(?:背包|包|口袋|兜)里?(?:永远|总是|常年|里面)?(?:装着|放着|带着|塞着|有)([^。！？!]+)/);
-    if (bagMatch) {
-      extractItemsFromText(bagMatch[1], out.items, '随身');
+    // 禁止从外貌/正文自然语言描写中正则抠取物品入库
+    if (/(?:随身)?(?:背包|包|口袋|兜)里?(?:永远|总是|常年|里面)?(?:装着|放着|带着|塞着|有)/.test(s)) {
       continue;
     }
     const hasFace = /(五官|脸|面容|容貌|眉|眼|眸|瞳|鼻|唇|嘴|发|头发|婴儿肥|耳|酒窝|泪痣|雀斑|胡|下巴|长相|清秀|俊|美|眼窝)/.test(s);
@@ -446,17 +446,81 @@ function splitAppearanceSentences(block, faceParts, phyParts, out) {
   }
 }
 
-function extractItemsFromText(str, targetArr, defaultTag = '随身') {
-  const cleaned = String(str || '').replace(/[。！？!]+$/g, '').trim();
-  if (!cleaned) return;
-  const parts = cleaned.split(/[、,，;；\n]+|(?:以及|还有|和)(?=[\u4e00-\u9fa5a-zA-Z])/).map(x => x.trim()).filter(Boolean);
-  const existing = new Set(targetArr.map(x => x.name));
-  for (const rawItem of parts) {
-    const nm = rawItem.replace(/^[\-*•·\d.)、\s]+/, '').trim();
-    if (!nm || nm.length < 1 || nm.length > 24 || existing.has(nm)) continue;
-    existing.add(nm);
-    targetArr.push({ id: `it_p_${slugifyId(nm)}_${targetArr.length}`, name: nm, qty: 1, tag: defaultTag, desc: '提取自人设预设' });
+const INV_EMPTY_RE = /^(无|空|暂无|暂无记录|没有|未提及|未知|待定|无变化|none|null|n\/a|-+|—+)$/i;
+const INV_REJECT_PREFIX_RE = /^(弱点|缺点|短板|痛点|软肋|缺陷|雷点|禁忌|性格|脾气|习惯|癖好|喜好|爱好|厌恶|讨厌|害怕|恐惧|外貌|容貌|身材|体型|身高|体重|年龄|身份|背景|家庭|关系|评价|备注|说明|特长|特点|优势|长处|体质|体能|日常|趣闻)\s*[:：]/;
+const SKILL_REJECT_CONTENT_RE = /(弱点|缺点|短板|痛点|软肋|缺陷|雷点|禁忌|绝对|堪比|极佳|极快|极强|极好|极差|非常|十分|特别|总是|永远|容易|经常|喜欢|爱好|讨厌|厌恶|害怕|恐惧|不擅长|不会|怕黑|怕高|怕虫|洁癖|路痴|社恐|嘴硬|心软|爱哭|口风严密|剥鸡蛋|身高是|心肺耐力|核心力量|体力与|体质|脾气|性格|习惯|熬夜|早起|赖床|挑食|酒量|饭量)/;
+const SKILL_DAILY_ACT_RE = /^(长跑|短跑|跑步|慢跑|散步|走路|睡觉|午睡|吃饭|干饭|喝水|喝酒|抽烟|熬夜|早起|做梦|发呆|聊天|看书|追剧|听歌|唱歌|跳舞|游泳|做饭|炒菜|洗碗|扫地|打扫|开车|骑车|打游戏|刷手机|剥鸡蛋|系鞋带|叠被子|整理房间|写字|画画)$/;
+const INV_SCENE_NOISE_RE = /^(正在|看着|望着|盯着|拿着|握着|放在|留在|摆在|挂在|躺在|坐在|站在|地上|桌上|桌角|床上|墙上|窗边|房间|屋里|四周|空气|氛围|气氛|眼神|目光|声音|语气|微笑|笑容|表情|动作|情绪|沉默|叹气|呼吸|心跳|温度|阳光|月光|雨水|雪花)/;
+const INV_ABSTRACT_EXACT_RE = /^(空气|气氛|氛围|沉默|微笑|眼神|目光|声音|叹气|泪水|汗水|情绪|心跳|温度|记忆|回忆|想法|念头|秘密|谎言|承诺|时间|天气)$/;
+const INV_SENTENCE_TAIL_RE = /(?:着呢|的模样|的样子|的感觉)$/;
+
+export function sanitizeInventoryEntry(cat, rawItem, defaultTag = '') {
+  if (!rawItem) return null;
+  const obj = typeof rawItem === 'string' ? { name: rawItem } : rawItem;
+  if (typeof obj !== 'object' || Array.isArray(obj)) return null;
+
+  const desc = String(obj.desc || '').trim();
+  if (desc === '提取自人设预设') return null;
+
+  let nm = String(obj.name || '').trim()
+    .replace(/^[\-*•·\d.)、\s]+/, '')
+    .replace(/[。！？!；;，,]+$/g, '')
+    .trim();
+  if (!nm || INV_EMPTY_RE.test(nm)) return null;
+
+  if (cat === 'clothing') {
+    if (nm.length > 36) return null;
+    return {
+      ...obj,
+      name: nm,
+      qty: Math.max(1, Number(obj.qty) || 1),
+      tag: String(obj.tag || defaultTag || '').trim(),
+      desc,
+    };
   }
+
+  // 拒绝明显属于描述/弱点/性格/特长叙述的前缀条目
+  if (INV_REJECT_PREFIX_RE.test(nm)) return null;
+
+  // 仅当是明确分类标签前缀时剥离前缀
+  nm = nm.replace(/^(主动技能|被动技能|专业技艺|技能|功法|法术|武学|天赋|异能|特殊道具|随身物品|物品|道具|武器装备|装备|武器)\s*[:：]\s*/, '').trim();
+  if (!nm || INV_EMPTY_RE.test(nm)) return null;
+
+  const hasCjk = /[\u4e00-\u9fa5]/.test(nm);
+
+  if (cat === 'skills') {
+    // 技能名必须短小明确，严禁完整陈述句、体质/性格/生活习惯/日常动作/弱点描述
+    if (hasCjk ? (nm.length < 2 || nm.length > 14) : (nm.length < 2 || nm.length > 30)) return null;
+    if (/[，,。！？!：:；;]/.test(nm)) return null;
+    if (SKILL_REJECT_CONTENT_RE.test(nm)) return null;
+    if (SKILL_DAILY_ACT_RE.test(nm)) return null;
+  } else if (cat === 'items' || cat === 'props') {
+    if (hasCjk ? (nm.length < 1 || nm.length > 18) : (nm.length < 1 || nm.length > 36)) return null;
+    if (/[，,。！？!；;：:]/.test(nm)) return null;
+    if (INV_SCENE_NOISE_RE.test(nm) || INV_ABSTRACT_EXACT_RE.test(nm) || INV_SENTENCE_TAIL_RE.test(nm)) return null;
+  } else if (cat === 'equipment') {
+    if (hasCjk ? (nm.length < 1 || nm.length > 28) : (nm.length < 1 || nm.length > 44)) return null;
+    if (/[。！？!；;]/.test(nm)) return null;
+    if (INV_SCENE_NOISE_RE.test(nm) || INV_ABSTRACT_EXACT_RE.test(nm)) return null;
+  }
+
+  let tag = String(obj.tag || defaultTag || '').trim();
+  if (cat === 'skills' && (!tag || /^(特长|天赋\/技能|能力|特点)$/.test(tag))) {
+    tag = '技能';
+  }
+
+  return {
+    ...obj,
+    name: nm,
+    qty: Math.max(1, Number(obj.qty) || 1),
+    tag,
+    desc,
+  };
+}
+
+// 兼容保留空实现：禁止从人设/正文纯文本自动切分入库
+function extractItemsFromText() {
+  return;
 }
 
 // =========================================================================
@@ -2462,7 +2526,7 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
@@ -2672,15 +2736,7 @@ export function applyParsedPersonaToUser(userChar, personaRaw, { overwrite = fal
   if (combinedApp) setIf(userChar, 'appearance', combinedApp);
   setIf(userChar.body, 'physiology', p.body.physiology);
 
-  for (const [cat, list] of [['clothing', p.clothing], ['equipment', p.equipment], ['items', p.items], ['skills', p.skills]]) {
-    if (!list.length) continue;
-    const curList = userChar.inventory[cat] || [];
-    const byName = new Set(curList.map(x => x.name));
-    for (const it of list) {
-      if (!byName.has(it.name)) { curList.push(it); byName.add(it.name); changed = true; }
-    }
-    userChar.inventory[cat] = curList;
-  }
+  // v1.3.5：禁止从人设纯文本自动向随身名录（服饰/装备/物品/技能）灌入条目，避免误抓与删后复活
   return changed;
 }
 
@@ -2697,7 +2753,7 @@ export function initEmptyChatDataFromST(ctx) {
   });
   if (userPersona) applyParsedPersonaToUser(userChar, userPersona, { overwrite: true });
   return {
-    version: 10,
+    version: CHAT_DATA_VERSION,
     lastSyncAt: 0,
     lastSyncSource: 'init',
     ignoredNames: {},
@@ -2974,6 +3030,32 @@ function sanitizeLegacyChatData(data, ctx) {
     if (user.title === '主角 · {{user}}') { user.title = ''; dirty = true; }
   }
 
+  // 3. v13 迁移：自动清理旧版「提取自人设预设」及误入库的弱点/性格/体能/描述句脏条目
+  if ((data.version || 1) < 13) {
+    for (const c of data.characters || []) {
+      if (!c?.inventory || typeof c.inventory !== 'object') continue;
+      for (const cat of ['clothing', 'equipment', 'items', 'props', 'skills']) {
+        const before = Array.isArray(c.inventory[cat]) ? c.inventory[cat] : [];
+        if (!before.length) continue;
+        const cleaned = [];
+        for (const it of before) {
+          if (!it) { dirty = true; continue; }
+          if (String(it.desc || '').trim() === '提取自人设预设') { dirty = true; continue; }
+          const safe = cat === 'clothing' ? it : sanitizeInventoryEntry(cat, it, it.tag || '');
+          if (!safe) { dirty = true; continue; }
+          if (safe.name !== it.name || safe.tag !== it.tag) dirty = true;
+          cleaned.push(safe);
+        }
+        if (cleaned.length !== before.length) {
+          c.inventory[cat] = cleaned;
+          dirty = true;
+        }
+      }
+    }
+    data.version = CHAT_DATA_VERSION;
+    dirty = true;
+  }
+
   return dirty;
 }
 
@@ -3234,17 +3316,28 @@ function countCharMarks(obj) {
 
 function extractMvuInventory(src) {
   const inv = { clothing: [], equipment: [], items: [], props: [], skills: [] };
-  const pushAny = (bucket, rawVal, defaultTag) => {
+  const pushAny = (bucket, rawVal, defaultTag, cat) => {
     if (!rawVal) return;
     const seen = new Set(bucket.map(x => x.name));
     const addOne = (name, qty = 1, tag = defaultTag, desc = '') => {
-      const nm = String(name || '').trim();
-      if (!nm || /^(无|空|暂无)$/.test(nm) || nm.length > 32 || seen.has(nm)) return;
-      seen.add(nm);
-      bucket.push({ id: `it_m_${slugifyId(nm)}_${bucket.length}`, name: nm, qty: Number(qty) || 1, tag: String(tag || defaultTag), desc: String(desc || '').trim() });
+      const safe = sanitizeInventoryEntry(cat, { name, qty, tag, desc }, defaultTag);
+      if (!safe || seen.has(safe.name)) return;
+      seen.add(safe.name);
+      bucket.push({
+        id: `it_m_${slugifyId(safe.name)}_${bucket.length}`,
+        name: safe.name,
+        qty: safe.qty,
+        tag: safe.tag,
+        desc: safe.desc,
+      });
     };
-    if (typeof rawVal === 'string') rawVal.split(/[、,，;；\n]+/).forEach(s => addOne(s));
-    else if (Array.isArray(rawVal)) {
+    if (typeof rawVal === 'string') {
+      const sRaw = rawVal.trim();
+      if (!sRaw || INV_EMPTY_RE.test(sRaw)) return;
+      // 拒绝长段自然语言叙述直接切分入库（仅接受明确的分隔清单）
+      if (cat !== 'clothing' && sRaw.length > 90 && /[。！？!]/.test(sRaw) && !/[、;；\n]/.test(sRaw)) return;
+      sRaw.split(/[、,，;；\n]+/).forEach(s => addOne(s));
+    } else if (Array.isArray(rawVal)) {
       for (const it of rawVal) {
         if (!it) continue;
         if (typeof it === 'string') addOne(it);
@@ -3256,7 +3349,8 @@ function extractMvuInventory(src) {
     } else if (typeof rawVal === 'object') {
       for (const [k, v] of Object.entries(rawVal)) {
         if (k.startsWith('$') || k.startsWith('_') || v == null || v === '' || v === '无' || v === '空') continue;
-        if (typeof v === 'string') addOne(v.length <= 20 ? v : k, 1, v.length <= 20 ? k : defaultTag, v.length > 20 ? v : '');
+        if (INV_REJECT_PREFIX_RE.test(`${k}：`)) continue;
+        if (typeof v === 'string') addOne(v.length <= 20 ? v : k, 1, v.length <= 20 ? defaultTag : defaultTag, v.length > 20 ? v : (k !== v ? k : ''));
         else if (typeof v === 'number' && v > 0) addOne(k, v, defaultTag, '');
         else if (typeof v === 'object') {
           const nm = v.名称 || v.名字 || v.name || k;
@@ -3267,21 +3361,30 @@ function extractMvuInventory(src) {
   };
   const r = src.inventory && typeof src.inventory === 'object' ? src.inventory : null;
   if (r) {
-    pushAny(inv.clothing, r.clothing || r.服饰 || r.衣物, '穿戴中');
-    pushAny(inv.equipment, r.equipment || r.武器装备 || r.武器 || r.装备 || r.护甲, '装备');
-    pushAny(inv.items, r.items || r.物品, '随身');
-    pushAny(inv.props, r.props || r.道具, '道具');
-    pushAny(inv.skills, r.skills || r.技能, '技能');
+    pushAny(inv.clothing, r.clothing || r.服饰 || r.衣物, '穿戴中', 'clothing');
+    pushAny(inv.equipment, r.equipment || r.武器装备 || r.武器 || r.装备 || r.护甲, '装备', 'equipment');
+    pushAny(inv.items, r.items || r.物品, '随身', 'items');
+    pushAny(inv.props, r.props || r.道具, '道具', 'props');
+    pushAny(inv.skills, r.skills || r.技能 || r.主动技能, '主动技能', 'skills');
+    pushAny(inv.skills, r.被动技能 || r.passive_skills, '被动技能', 'skills');
+    pushAny(inv.skills, r.功法 || r.法术 || r.武学 || r.spells, '功法法术', 'skills');
+    pushAny(inv.skills, r.专业技艺 || r.技艺, '专业技艺', 'skills');
+    pushAny(inv.skills, r.天赋 || r.talents, '天赋', 'skills');
   }
-  pushAny(inv.clothing, src.服饰 || src.衣物 || src.穿戴 || src.服装, '穿戴中');
-  pushAny(inv.clothing, src.贴身衣物 || src.内衣 || src.文胸 || src.胸罩 || src.抹胸 || src.肚兜 || src.underwear || src.lingerie || src.bra, '贴身内衣');
-  pushAny(inv.clothing, src.内裤 || src.胖次 || src.亵裤 || src.panties || src.briefs || src.boxers, '贴身内裤');
-  pushAny(inv.clothing, src.袜 || src.袜子 || src.丝袜 || src.长袜 || src.短袜 || src.socks || src.stockings, '袜类');
-  pushAny(inv.clothing, src.鞋 || src.鞋子 || src.靴子 || src.鞋履 || src.shoes || src.boots, '鞋履');
-  pushAny(inv.equipment, src.武器装备 || src.武器 || src.兵器 || src.装备 || src.已穿装备 || src.护甲 || src.防具 || src.equipment || src.weapons || src.armor, '装备');
-  pushAny(inv.items, src.背包 || src.物品 || src.随身物品 || src.行李 || src.items || src.bag, '随身');
-  pushAny(inv.props, src.道具 || src.特殊道具 || src.法器 || src.props, '道具');
-  pushAny(inv.skills, src.技能 || src.天赋 || src.第一天赋 || src.第二天赋 || src.能力 || src.功法 || src.skills || src.talents, '天赋/技能');
+  pushAny(inv.clothing, src.服饰 || src.衣物 || src.穿戴 || src.服装, '穿戴中', 'clothing');
+  pushAny(inv.clothing, src.贴身衣物 || src.内衣 || src.文胸 || src.胸罩 || src.抹胸 || src.肚兜 || src.underwear || src.lingerie || src.bra, '贴身内衣', 'clothing');
+  pushAny(inv.clothing, src.内裤 || src.胖次 || src.亵裤 || src.panties || src.briefs || src.boxers, '贴身内裤', 'clothing');
+  pushAny(inv.clothing, src.袜 || src.袜子 || src.丝袜 || src.长袜 || src.短袜 || src.socks || src.stockings, '袜类', 'clothing');
+  pushAny(inv.clothing, src.鞋 || src.鞋子 || src.靴子 || src.鞋履 || src.shoes || src.boots, '鞋履', 'clothing');
+  pushAny(inv.equipment, src.武器装备 || src.武器 || src.兵器 || src.装备 || src.已穿装备 || src.护甲 || src.防具 || src.equipment || src.weapons || src.armor, '装备', 'equipment');
+  pushAny(inv.items, src.背包 || src.物品 || src.随身物品 || src.行李 || src.items || src.bag, '随身', 'items');
+  pushAny(inv.props, src.道具 || src.特殊道具 || src.法器 || src.props, '道具', 'props');
+  // 严格区分技能子类别，不再收录模糊的「能力 / 特长」整段叙述
+  pushAny(inv.skills, src.技能 || src.主动技能 || src.skills, '主动技能', 'skills');
+  pushAny(inv.skills, src.被动技能 || src.passive_skills, '被动技能', 'skills');
+  pushAny(inv.skills, src.功法 || src.法术 || src.武学 || src.spells, '功法法术', 'skills');
+  pushAny(inv.skills, src.专业技艺 || src.技艺, '专业技艺', 'skills');
+  pushAny(inv.skills, src.天赋 || src.第一天赋 || src.第二天赋 || src.talents, '天赋', 'skills');
   return (inv.clothing.length || inv.equipment.length || inv.items.length || inv.props.length || inv.skills.length) ? inv : null;
 }
 
@@ -3425,7 +3528,7 @@ export function extractMvuDataDeep(root, settings, ctx = getSTContext()) {
   const userName = resolvePlayerName(ctx);
 
   const dedicated = getByPath(root, settings?.mvuPath?.replace(/^stat_data\./, '')) || root.grimoire;
-  if (dedicated && dedicated._cgMirror !== true && dedicated.version !== '1.3.4' && dedicated.version !== '1.3.3' && dedicated.version !== '1.3.2' && dedicated.version !== '1.3.1' && dedicated.version !== '1.3.0' && dedicated.version !== '1.2.9' && Array.isArray(dedicated.characters) && dedicated.characters.length) {
+  if (dedicated && dedicated._cgMirror !== true && dedicated.version !== '1.3.5' && dedicated.version !== '1.3.4' && dedicated.version !== '1.3.3' && dedicated.version !== '1.3.2' && dedicated.version !== '1.3.1' && dedicated.version !== '1.3.0' && dedicated.version !== '1.2.9' && Array.isArray(dedicated.characters) && dedicated.characters.length) {
     const clean = [];
     for (const rawC of dedicated.characters) {
       if (!rawC || typeof rawC !== 'object') continue;
@@ -3732,53 +3835,10 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
   const hasHostStat = !!(statRoot && Object.keys(statRoot).length);
   if (hasHostStat) sources.push('stat_data');
 
-  // 扩大回溯到最近 8 层，防止上一楼漏记；同时按消息哈希去重，避免重复同步反复触发 3:1 破冰！
-  const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+  // v1.3.5：彻底禁止从聊天正文 m.mes 扫取变量（仅读取宿主结构化 stat_data / m.variables / TavernHelper 变量）
   const grimoireBatches = [];
-  let hasNewUv = false;
-  let sawAnyGrimoireTag = false;
-  const lookbackStart = Math.max(0, chat.length - 8);
-
-  for (let i = lookbackStart; i < chat.length; i++) {
-    const m = chat[i];
-    if (!m || m.is_user || !m.mes) continue;
-    const gRe = /<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/gi;
-    let gm;
-    let lastInner = '';
-    let lastCharsInMsg = null;
-    while ((gm = gRe.exec(m.mes)) !== null) {
-      if (!gm[1]) continue;
-      sawAnyGrimoireTag = true;
-      const chars = parseGrimoireUpdatePayload(gm[1]);
-      if (chars && chars.length) {
-        lastInner = gm[1];
-        lastCharsInMsg = chars;
-      }
-    }
-    if (lastCharsInMsg && lastInner) {
-      const hKey = computeMvuTagHash(i, 'gu', lastInner);
-      if (!processedSet.has(hKey)) {
-        grimoireBatches.push({ msgIdx: i, chars: lastCharsInMsg, hKey });
-        newHashes.push(hKey);
-        sources.push(`grimoire#${i + 1}`);
-      }
-    }
-    const uvRe = /<UpdateVariable\b[^>]*>([\s\S]*?)<\/UpdateVariable>/gi;
-    let uvm;
-    while ((uvm = uvRe.exec(m.mes)) !== null) {
-      if (!uvm[1]) continue;
-      sawAnyGrimoireTag = true;
-      const uvKey = computeMvuTagHash(i, 'uv', uvm[1]);
-      if (processedSet.has(uvKey)) continue;
-      const uvObj = parseUpdateVariableBlock(uvm[1]);
-      if (uvObj) {
-        hasNewUv = true;
-        newHashes.push(uvKey);
-        deepMergePlain(statRoot, uvObj.stat_data || uvObj);
-        sources.push(`UV#${i + 1}`);
-      }
-    }
-  }
+  const hasNewUv = false;
+  const sawAnyGrimoireTag = false;
 
   let statHash = '';
   if (hasHostStat || hasNewUv) {
@@ -6107,7 +6167,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '1.3.4',
+    version: '1.3.5',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -6660,7 +6720,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     working,
     { characters: filtered },
     settings.inventoryScope,
-    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion }
+    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: false }
   );
 
   // 副 API 模式下：若开启「未特别标注自动生成穿戴服饰」，对仍完全缺失穿戴服饰的角色自动补全一次（最多 4 人，跳过明确全裸）
@@ -6901,7 +6961,7 @@ export function mergePatchIntoData(
   currentData,
   patch,
   inventoryScope = 'all',
-  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null } = {}
+  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null, allowBodyInventory = true } = {}
 ) {
   let guardIntercepts = 0;
   const next = structuredCloneSafe(currentData);
@@ -7107,11 +7167,14 @@ export function mergePatchIntoData(
 
     if (inc.inventory && typeof inc.inventory === 'object' && (inventoryScope === 'all' || target.isUser)) {
       for (const cat of ['clothing', 'equipment', 'items', 'props', 'skills']) {
+        // 正文/LLM 提取通道禁止直接写入随身物品、特殊道具与持有技能（仅允许宿主结构化 MVU 变量或用户手动添加）
+        if (allowBodyInventory === false && (cat === 'items' || cat === 'props' || cat === 'skills')) continue;
         if (!Array.isArray(inc.inventory[cat]) || !inc.inventory[cat].length) continue;
         const byName = new Map((target.inventory[cat] || []).map(it => [it.name, it]));
-        for (const item of inc.inventory[cat]) {
+        for (const rawItem of inc.inventory[cat]) {
+          const item = sanitizeInventoryEntry(cat, rawItem);
           if (!item || !isValidVal(item.name)) continue;
-          const iname = String(item.name).trim();
+          const iname = item.name;
           const prev = byName.get(iname);
           if (prev) {
             const nq = item.qty !== undefined ? (Number(item.qty) || 1) : prev.qty;
@@ -7144,7 +7207,10 @@ export function mergePatchIntoData(
         if (cat === 'clothing' || cat === 'equipment') {
           // 若本轮增量有新穿戴的条目，优先保留本轮最新穿戴项，自动卸下同部位旧项
           const newlyEquippedNames = new Set(
-            inc.inventory[cat].filter(x => x && isValidVal(x.name) && isItemEquipped(x)).map(x => String(x.name).trim())
+            inc.inventory[cat]
+              .map(x => sanitizeInventoryEntry(cat, x))
+              .filter(x => x && isValidVal(x.name) && isItemEquipped(x))
+              .map(x => x.name)
           );
           for (let mi = 0; mi < mergedList.length; mi++) {
             if (newlyEquippedNames.has(mergedList[mi].name) && isItemEquipped(mergedList[mi])) {
