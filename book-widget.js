@@ -1,10 +1,13 @@
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.7
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.3.4
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
 function createVintageCoverSVG(customCoverUrl = '', p = 'cg-vb') {
-  const customImg = customCoverUrl
-    ? `<image href="${customCoverUrl}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);"/>`
+  const safeCoverUrl = customCoverUrl
+    ? String(customCoverUrl).trim().replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    : '';
+  const customImg = safeCoverUrl && /^(?:https?:|data:image\/|blob:|\/|\.)/i.test(String(customCoverUrl).trim())
+    ? `<image href="${safeCoverUrl}" x="14" y="13" width="68" height="98" preserveAspectRatio="xMidYMid slice" clip-path="url(#${p}-inner-clip)" opacity="0.88" style="filter:sepia(0.22) contrast(0.92) brightness(0.9);"/>`
     : '';
 
   const topTeeth = Array.from({ length: 24 }, (_, i) => {
@@ -212,6 +215,7 @@ function createVintageCoverSVG(customCoverUrl = '', p = 'cg-vb') {
 
 function createClosedBookMarkup(customCoverUrl = '') {
   return `
+  <svg class="cg-obs-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M12 7v4"/><path d="M10 9h4"/></svg>
   <div class="cg-book-scene" aria-hidden="true">
     <div class="cg-book-aura"></div>
     <div class="cg-book-sparkles">
@@ -963,7 +967,8 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   btn.className = 'cg-floating-book';
   btn.setAttribute('role', 'button');
   btn.setAttribute('tabindex', '0');
-  btn.setAttribute('aria-label', '打开星辉典籍记录册');
+  btn.setAttribute('aria-label', '星辉典籍');
+  btn.setAttribute('data-title', '星辉典籍');
   btn.dataset.coverUrl = settings.customCoverUrl || '';
   btn.innerHTML = createClosedBookMarkup(settings.customCoverUrl || '');
 
@@ -982,6 +987,13 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   let origLeft = 0;
   let origTop = 0;
   let edgeSnapSide = null;
+  let suppressClickUntil = 0;
+
+  const isExternallyCollected = () => (
+    btn.classList.contains('st-obs-hidden-orb') ||
+    btn.classList.contains('st-obs-click-pass') ||
+    !!btn.closest?.('.st-obs-hidden-orb')
+  );
 
   const stopAnim = () => {
     if (cancelFlip) { cancelFlip(); cancelFlip = null; }
@@ -1013,11 +1025,12 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     onStowChange?.({ stowed: true, side, stowY, source: 'widget' });
   };
 
-  const triggerOpenWithUnfold = () => {
+  const triggerOpenWithUnfold = ({ external = false } = {}) => {
     if (opening) return;
-    // 贴边收纳或完全隐藏状态下，或关闭动画开关时：直接平滑打开主窗
-    if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
-      onOpen?.();
+    const ext = !!external || isExternallyCollected();
+    // 外部收纳盒触发、贴边收纳、隐藏状态或关闭动画开关时：跳过空位 3D 翻书，直接响应开关
+    if (ext || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
+      onOpen?.({ external: ext });
       return;
     }
     opening = true;
@@ -1029,7 +1042,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       customCoverUrl: latestSettings.customCoverUrl || '',
       onComplete: () => {
         cancelFlip = null;
-        onOpen?.();
+        onOpen?.({ external: false });
         win.setTimeout(() => { opening = false; }, 120);
       },
     });
@@ -1068,19 +1081,22 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   const onPointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0) return;
     if (e.target.closest?.('[data-cg-stow-btn]')) return;
-    if (opening || latestSettings.bookHidden) return;
+    const ext = isExternallyCollected() || e.isTrusted === false;
+    if (opening || (latestSettings.bookHidden && !ext)) return;
     dragging = true;
-    dragWasStowed = !!latestSettings.bookStowed;
+    dragWasStowed = !!latestSettings.bookStowed && !ext;
     moved = false;
     edgeSnapSide = null;
-    activePointerId = e.pointerId;
+    activePointerId = e.isTrusted ? e.pointerId : null;
     const rect = btn.getBoundingClientRect();
     startX = e.clientX;
     startY = e.clientY;
     origLeft = rect.left;
     origTop = rect.top;
-    btn.classList.add('is-dragging');
-    try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+    if (!ext) btn.classList.add('is-dragging');
+    if (e.isTrusted && e.pointerId != null) {
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+    }
   };
 
   const onPointerMove = (e) => {
@@ -1130,8 +1146,9 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     resetDragState();
     btn.style.transform = '';
 
+    suppressClickUntil = Date.now() + 360;
     if (!wasMoved) {
-      triggerOpenWithUnfold();
+      triggerOpenWithUnfold({ external: isExternallyCollected() || e.isTrusted === false });
       return;
     }
 
@@ -1175,6 +1192,15 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       applyBookStyle(btn, latestSettings);
     }
   });
+  // 原生 click 兜底：确保观测者收纳盒或第三方插件仅调用 el.click() 时也 100% 可打开
+  btn.addEventListener('click', (e) => {
+    if (e.target.closest?.('[data-cg-stow-btn]')) return;
+    if (Date.now() < suppressClickUntil) return;
+    const ext = isExternallyCollected() || e.isTrusted === false;
+    if (latestSettings.bookHidden && !ext) return;
+    suppressClickUntil = Date.now() + 260;
+    triggerOpenWithUnfold({ external: ext });
+  });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -1189,6 +1215,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   return {
     el: btn,
     stopAnim,
+    isExternallyCollected,
     update(newSettings) {
       latestSettings = newSettings;
       const nextCover = newSettings.customCoverUrl || '';
@@ -1215,7 +1242,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     },
     triggerCloseShut(onDone) {
       stopAnim();
-      if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
+      if (isExternallyCollected() || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
         btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
         onDone?.();
         return;
@@ -1253,7 +1280,7 @@ function updateStowCornerDirection(el, centerX, viewW) {
 function applyBookStyle(el, settings) {
   const win = el?.ownerDocument?.defaultView || window;
   const isMobile = win.innerWidth <= 720;
-  const size = Number(settings.bookSize) || 84;
+  const size = Math.min(114, Math.max(48, Number(settings.bookSize) || 84));
   const isHidden = !!settings.bookHidden;
   const isStowed = !isHidden && !!settings.bookStowed;
   const side = settings.bookStowSide === 'left' ? 'left' : 'right';
@@ -1278,7 +1305,7 @@ function applyBookStyle(el, settings) {
   if (isStowed) {
     el.style.width = '';
     el.style.height = '';
-    el.title = '星辉典籍（已收纳）· 点击打开｜上下拖动调高度｜向内拖出恢复悬浮书';
+    el.title = '星辉典籍（已贴边收纳，点击打开｜上下拖调高度｜向内拖出恢复）';
     const maxT = Math.max(36, win.innerHeight - 76 - 24);
     const defaultY = Math.round(win.innerHeight * (isMobile ? 0.58 : 0.62));
     const y = (typeof settings.bookStowY === 'number' && Number.isFinite(settings.bookStowY))
@@ -1296,7 +1323,7 @@ function applyBookStyle(el, settings) {
     return;
   }
 
-  el.title = '点击打开星辉典籍（可拖拽移动，拖至屏幕边缘或点角标可贴边收纳）';
+  el.title = '星辉典籍（点击打开记录册，可拖拽移动）';
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.setProperty('--cg-book-size', `${size}px`);

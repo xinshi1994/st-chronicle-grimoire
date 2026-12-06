@@ -1,18 +1,41 @@
-// data-engine.js — v1.2.7 精简防污染读取引擎（人设预设主角优先，冲突直接剔除角色卡主角）
+// data-engine.js — v1.3.4 精简防污染读取引擎（全量修复 + 极简模板 + 自动服饰补全 + 补录/名分规则）
 
 import {
+  AFFINITY_LOCK_STAGES,
+  DEFAULT_AFFINITY_LOCK_CONDITIONS,
   DEFAULT_DISCOVER_SYSTEM_PROMPT,
   DEFAULT_MVU_RULE_PROMPT,
   DEFAULT_SUB_API_SYSTEM_PROMPT,
   DEFAULT_WORD_LIMITS,
+  EMOTION_RULE_MARKER,
+  EMOTION_RULE_TEMPLATES,
+  GRIMOIRE_INJECT_MARKER,
+  TOKEN_INJECT_PRESETS,
   applyWordLimitsToMvuPrompt,
+  buildAutoClothingPrompt,
+  buildCompactGrimoireRulePrompt,
   buildDiaryCommentsPrompt,
   buildDiaryPrompt,
+  buildEmotionWorldbookExport,
   buildOutfitCommentPrompt,
   formatWordLimitRules,
+  renderEmotionRuleTemplateText,
 } from './prompts.js';
 
 export const EXT_KEY = 'chronicle_grimoire_mvu';
+export const CHAT_DATA_VERSION = 12;
+
+let _storageQuotaWarnHandler = null;
+let _lastQuotaWarnAt = 0;
+export function setStorageQuotaWarningHandler(fn) {
+  _storageQuotaWarnHandler = typeof fn === 'function' ? fn : null;
+}
+
+function numOr(v, fallback) {
+  if (v === '' || v === null || v === undefined) return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
 const MODEL_LIST_KEY = 'chronicle_grimoire_models_v1';
 
 export const KNOWN_MODELS = [
@@ -24,11 +47,12 @@ export const KNOWN_MODELS = [
 ];
 
 export const DEFAULT_SETTINGS = {
-  recordMode: 'hybrid',      // 'mvu' | 'sub_api' | 'hybrid'
+  recordMode: 'hybrid',      // 'mvu' | 'sub_api' | 'hybrid' | 'main_api'
   archiveDetail: 'detailed', // 'compact'(精简) | 'detailed'(详细)
   showImmoralMark: true,     // 非主角复数私密对象显示紫色「背德」艺术字（主角永远豁免）
   inventoryScope: 'all',     // 'user_only' | 'all'
   autoRecord: true,
+  autoRollbackOnSwipe: true,
   historyDepth: 14,
   sources: {
     charCard: true,
@@ -39,11 +63,98 @@ export const DEFAULT_SETTINGS = {
   },
   // 记录要求字数（0 = 不限）
   wordLimits: { ...DEFAULT_WORD_LIMITS },
-  // MVU 规则
+  // MVU 规则（旧版路径与完整模板，自动与下方专属注入引擎协同）
   mvuPath: 'stat_data.grimoire',
   mvuAutoInject: false,
   mvuInjectDepth: 2,
   mvuRulePrompt: DEFAULT_MVU_RULE_PROMPT,
+  // 典籍专属注入引擎与节省 Token（观测者同款双通道 makeLast 底层拦截）
+  inject: {
+    enabled: true,
+    channel: 'hook',           // 'hook'（底层 makeLast 双通道拦截）| 'extension_prompt'（原生扩展槽兜底）
+    outputMode: 'auto_adapt',  // 'auto_adapt' | 'state_and_rule' | 'state_only' | 'rule_only'
+    position: 'tail',          // 'tail'（末尾锚点·Prefill前）| 'top'（顶部系统）| 'depth'（倒数第 N 层）
+    depth: 2,
+    cotPrefillAnchor: true,    // 预设末尾含未闭合 <thinking>/<thought>/<cot> 时追加极短校准
+    observerCompat: true,      // 观测者 v5.4 防误清洗白名单兼容标记
+    hideInChat: true,          // 自动隐藏聊天气泡内的 <grimoire_update> 裸文本
+    showChatChip: true,        // 隐藏后在气泡底部展示极简「✦ 典籍已同步」单行微条
+    syncToHostVars: false,     // 同步镜像写入宿主 stat_data.grimoire（不覆盖角色卡原有变量）
+    tokenPreset: 'balanced',   // 'ultra' | 'balanced' | 'full' | 'custom'
+    stripHistoryBlocks: true,  // 自动剥离历史 AI 回复中的 <grimoire_update>（零上下文膨胀）
+    stripHistoryUV: false,     // 剥离较早楼层的 <UpdateVariable>（始终保留最新 1 条）
+    onlyActiveChars: true,     // 仅注在场 / 近期提及角色（永远保留主角与当前 {{char}}）
+    activeLookback: 6,         // 扫描最近 N 层聊天判定在场
+    maxCharsCount: 6,          // 最多注入角色数
+    maxCharBudget: 1200,       // 快照字数预算上限（0 = 不限）
+    ruleInterval: 1,           // 规则注入频率（1=每轮，2=每2轮，3=每3轮）
+    compactSchema: true,       // 紧凑单行协议（替代完整长示例 JSON）
+    onlyDeltaOutput: true,     // 要求 AI 仅在有变化时才输出 <grimoire_update>
+    privateAutoWake: false,    // 私密档案关闭时，近期正文出现亲密词按需临时唤醒
+    fields: {
+      basic: true,
+      personality: true,
+      power: true,
+      outfit: true,
+      equipment: true,
+      inventory: false,
+      bonds: true,
+      encounters: false,
+      privateProfile: false,
+      diary: false,
+    },
+    customNote: '',
+  },
+  // 酒馆主 API 简易模式（严禁自动关联/自动后台调用，必须由用户手动开启授权并手动点同步）
+  mainApi: {
+    enabled: false,
+    twoStageDiscover: false,
+  },
+  // 情感规则（独立外挂世界书模式，与上方 inject 完全解耦，默认关闭零 Token 消耗）
+  emotion: {
+    enabled: false,
+    templateId: 'strict_compact', // 'strict_compact' | 'deep_psych' | 'custom'
+    ruleText: EMOTION_RULE_TEMPLATES.strict_compact.content,
+    customNote: '',
+    // 独立注入通道设置（和 settings.inject 完全分开）
+    injectMainApi: true,          // 总开关开启时注入酒馆主 API（生成正文前像世界书一样读取）
+    mainChannel: 'hook',          // 'hook'（底层 makeLast 双通道）| 'extension_prompt'（独立原生槽）
+    mainPosition: 'depth',        // 'depth'（默认 depth:1）| 'tail' | 'top'
+    mainDepth: 1,
+    cotPrefillAnchor: true,       // 末尾未闭合 <thinking>/<thought>/<cot>/<liwe> 轻校准
+    includeBondState: true,       // 附带极简在场角色好感/恶感/锁位/破冰进度行
+    observerCompat: true,         // 观测者 v5.4 防误清洗保护头 + 折叠 \n\n[
+    injectSubApi: true,           // 总开关开启时同步注入副 API / 主 API 静默检索
+    // 覆写角色卡变量 & 代码层数学硬校验
+    overrideCardRule: true,       // Tier-0 提示词最高优先级覆写角色卡/预设/外部世界书规则
+    forceDefaultZero: true,       // 新建/新收录羁绊默认好感归 0、恶感归 0
+    overrideHostVars: false,      // 同步后反向覆写宿主 stat_data 对应角色的好感/恶感键
+    enforceMathGuard: true,       // 代码层硬校验（恶感>20封锁至归0 + 3:1 破冰换算累计）
+    hostilityLockThreshold: 20,   // 恶感封锁阈值（恶感超过此值锁死好感，直至恶感归 0）
+    strictZeroLock: false,        // 勾选后只要恶感 > 0 即锁死好感增长
+    icebreakRatio: 3,             // 好感 +3 仅抵消恶感 -1
+    // v1.3.1 六道好感锁 + 好感封锁阈值 + 崩塌/告白/双90病态98死锁/同性上限
+    enableAffinityLocks: true,    // 启用 50-60-70-80-90-100 六道好感锁
+    affinityLockAutoCap: true,    // 代码层硬卡未破好感锁（需 AI 声明 unlockLocks 或手动解锁）
+    affinityLockThreshold: 50,    // 好感封锁阈值（默认 50：好感先破此锁后封锁恶感上限）
+    affinityLockConditions: { ...DEFAULT_AFFINITY_LOCK_CONDITIONS },
+    hostilityCapAfter50: 50,      // 好感先破 50 锁后，恶感封锁于 50（直至好感归 0 解锁）
+    hostilityCapAfter80: 90,      // 好感先破 80 锁后，恶感封锁于 90
+    collapseBelowAffinity: 50,    // 好感破 80 后若跌破 50
+    collapseDiffThreshold: 30,    // 且 (恶感 - 好感) >= 30 触发好感加速崩塌
+    collapseMultiplier: 2,        // 崩塌加速倍率（默认 2x，直至归 0）
+    enableProactiveConfess: true, // 好感 > 80 破锁且恶感 < 30，依性格有概率主动表露好感
+    requireHos100After90: true,   // 好感 >= 90 且破 90 锁，恶感必须到 100 才会掉好感
+    enablePathological98: true,   // 双 90 病态癫狂（好感>90且恶感>90）：AB双方好恶卡在98，直至任一方与其他异性破80锁才降好感至0
+    sameSexCapEnabled: true,      // 同性之间好感上限开关（默认开）
+    sameSexCapValue: 80,          // 同性之间好感最高不超过 80
+    // v1.3.2 细粒度控制
+    pathologicalTriggerMode: 'mutual', // 'mutual'(双向防误锁·推荐) | 'single'(单向连锁双方)
+    onDemandLockHint: true,            // 极简模板按需仅注在场角色下一道待破锁契机
+    autoSeedBaselineLocks: true,       // 首次建档既有亲友/补录角色自动继承低于初始好感的锁
+    strictEarlyIcebreak: false,        // 恶感 1~阈值期间代码层也强制按 N:1 优先消恶感
+    maxHosDropPerTurn: 0,              // 单轮允许恶感最大直降值（0 = 不强截）
+  },
   // 副 API（默认留空 baseUrl，避免 TauriTavern 误弹自定义端点授权框）
   subApi: {
     baseUrl: '',
@@ -51,7 +162,9 @@ export const DEFAULT_SETTINGS = {
     model: '',
     temperature: 0.25,
     maxTokens: 3200,
+    timeoutSec: 60,
     twoStageDiscover: true,
+    autoGenOutfit: true,               // 填入 API 且未特别标注服饰时自动生成合理穿戴服饰
     customSystemPrompt: DEFAULT_SUB_API_SYSTEM_PROMPT,
   },
   // 外观与字体
@@ -1788,7 +1901,7 @@ export function createEmptyCharacter(overrides = {}) {
 
 export function createDemoData(userName = '林澈') {
   return {
-    version: 10,
+    version: CHAT_DATA_VERSION,
     lastSyncAt: Date.now(),
     lastSyncSource: 'demo',
     ignoredNames: {},
@@ -1889,10 +2002,10 @@ export function createDemoData(userName = '林澈') {
           ],
         },
         bonds: [
-          { targetId: 'char_sheryl', targetName: '雪莉尔', relation: '青梅竹马 / 恋人', category: 'love', affinity: 88, hostility: 6, comment: '明明嘴硬得要命，每次熬夜查资料时桌角都会多出一杯温热的可可。' },
-          { targetId: 'char_feiye', targetName: '绯夜', relation: '酒馆情报商 / 试探', category: 'complex', affinity: 62, hostility: 24, comment: '每句玩笑里大概都藏着三分真心和七分算计。' },
+          { targetId: 'char_sheryl', targetName: '雪莉尔', relation: '青梅竹马 / 恋人', category: 'love', affinity: 88, hostility: 6, brokenAffinityLocks: [50, 60, 70, 80], affinityShieldTier: 80, comment: '明明嘴硬得要命，每次熬夜查资料时桌角都会多出一杯温热的可可。' },
+          { targetId: 'char_feiye', targetName: '绯夜', relation: '酒馆情报商 / 试探', category: 'complex', affinity: 62, hostility: 24, brokenAffinityLocks: [50, 60], affinityShieldTier: 50, hostilityLocked: true, comment: '每句玩笑里大概都藏着三分真心和七分算计。' },
           { targetId: 'char_reinhard', targetName: '莱因哈特', relation: '边境骑士长 / 对峙', category: 'enemy', affinity: 22, hostility: 68, comment: '固执得像块花岗岩，总盯着我的典籍不放。' },
-          { targetId: 'char_mira', targetName: '米拉', relation: '药草学徒 / 后辈', category: 'friend', affinity: 71, hostility: 0, comment: '很让人安心的小姑娘，虽然偶尔会拿错药草瓶。' },
+          { targetId: 'char_mira', targetName: '米拉', relation: '药草学徒 / 后辈', category: 'friend', affinity: 71, hostility: 0, brokenAffinityLocks: [50, 60, 70], affinityShieldTier: 50, comment: '很让人安心的小姑娘，虽然偶尔会拿错药草瓶。' },
         ],
       }),
       createEmptyCharacter({
@@ -1976,9 +2089,9 @@ export function createDemoData(userName = '林澈') {
           skills: [{ id: 'ss1', name: '霜辉屏障', qty: 1, tag: '精通', desc: '瞬发寒冰护盾' }],
         },
         bonds: [
-          { targetId: 'user', targetName: userName, relation: '青梅竹马 / 恋人', category: 'love', affinity: 91, hostility: 8, comment: '一走五年连封正经信都不写，偏偏我还是拿你一点办法都没有。' },
+          { targetId: 'user', targetName: userName, relation: '青梅竹马 / 恋人', category: 'love', affinity: 91, hostility: 8, brokenAffinityLocks: [50, 60, 70, 80, 90], affinityShieldTier: 90, comment: '一走五年连封正经信都不写，偏偏我还是拿你一点办法都没有。' },
           { targetId: 'char_feiye', targetName: '绯夜', relation: '情敌预警 / 试探', category: 'enemy', affinity: 18, hostility: 74, comment: '那只狐狸每次说话都要靠那么近。' },
-          { targetId: 'char_mira', targetName: '米拉', relation: '邻居妹妹', category: 'friend', affinity: 76, hostility: 0, comment: '很乖的孩子，热可可确实煮得很好喝。' },
+          { targetId: 'char_mira', targetName: '米拉', relation: '邻居妹妹', category: 'friend', affinity: 76, hostility: 0, brokenAffinityLocks: [50, 60, 70], affinityShieldTier: 50, comment: '很乖的孩子，热可可确实煮得很好喝。' },
         ],
         diaries: [{
           id: 'demo_diary_1', title: '雪松、热可可与没送出去的伞', dateLabel: '星历402年 · 霜降夜 · 小雪',
@@ -2094,7 +2207,7 @@ export function createDemoData(userName = '林澈') {
           skills: [{ id: 'fs1', name: '察言观色', qty: 1, tag: '大师', desc: '能从细微停顿判断谎言' }],
         },
         bonds: [
-          { targetId: 'user', targetName: userName, relation: '有趣客人 / 交易', category: 'love', affinity: 68, hostility: 15, comment: '耳朵后面还是红了哦。' },
+          { targetId: 'user', targetName: userName, relation: '有趣客人 / 交易', category: 'love', affinity: 68, hostility: 15, brokenAffinityLocks: [50, 60], affinityShieldTier: 50, comment: '耳朵后面还是红了哦。' },
           { targetId: 'char_sheryl', targetName: '雪莉尔', relation: '爱逗弄的小冰山', category: 'complex', affinity: 42, hostility: 36, comment: '护食护得像只炸毛的白猫。' },
           { targetId: 'char_reinhard', targetName: '莱因哈特', relation: '旧日仇敌', category: 'enemy', affinity: 10, hostility: 85, comment: '别踏进我酒馆后院半步。' },
         ],
@@ -2253,8 +2366,8 @@ export function createDemoData(userName = '林澈') {
           skills: [{ id: 'ms1', name: '草药辨识', qty: 1, tag: '熟练', desc: '能闻出常见草药年份' }],
         },
         bonds: [
-          { targetId: 'user', targetName: userName, relation: '憧憬的前辈', category: 'friend', affinity: 79, hostility: 0, comment: '说话好温柔呀！' },
-          { targetId: 'char_sheryl', targetName: '雪莉尔', relation: '最喜欢的姐姐', category: 'friend', affinity: 88, hostility: 0, comment: '装凶的时候耳朵都红红的！' },
+          { targetId: 'user', targetName: userName, relation: '憧憬的前辈', category: 'friend', affinity: 79, hostility: 0, brokenAffinityLocks: [50, 60, 70], affinityShieldTier: 50, comment: '说话好温柔呀！' },
+          { targetId: 'char_sheryl', targetName: '雪莉尔', relation: '最喜欢的姐姐', category: 'friend', affinity: 80, hostility: 0, brokenAffinityLocks: [50, 60, 70], affinityShieldTier: 50, comment: '装凶的时候耳朵都红红的！' },
         ],
       }),
     ],
@@ -2345,6 +2458,23 @@ export function saveModelList(list) {
   } catch (_) {}
 }
 
+
+export function isLegacySubApiPrompt(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律'));
+}
+
+function isUnmodifiedLegacySubApiPrompt(text) {
+  const s = String(text || '').trim();
+  if (!isLegacySubApiPrompt(s)) return false;
+  return (
+    s.includes('10. **羁绊星图**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。') &&
+    s.includes('输出顶层结构：{"characters":[...]}') &&
+    s.length <= 2600
+  );
+}
+
 export function loadSettings() {
   const ctx = getSTContext();
   let saved = null;
@@ -2373,6 +2503,95 @@ export function loadSettings() {
   if (merged.bookStowSide !== 'left' && merged.bookStowSide !== 'right') merged.bookStowSide = 'right';
   if (typeof merged.bookEdgeAutoStow !== 'boolean') merged.bookEdgeAutoStow = true;
   if (typeof merged.bookHidden !== 'boolean') merged.bookHidden = false;
+  const rawBookSize = Number(merged.bookSize);
+  merged.bookSize = Number.isFinite(rawBookSize) ? Math.min(114, Math.max(48, Math.round(rawBookSize))) : 84;
+  // 规范化专属注入设置
+  const inj = merged.inject || {};
+  if (!['hook', 'extension_prompt'].includes(inj.channel)) inj.channel = 'hook';
+  if (!['auto_adapt', 'state_and_rule', 'state_only', 'rule_only'].includes(inj.outputMode)) inj.outputMode = 'auto_adapt';
+  if (!['tail', 'top', 'depth'].includes(inj.position)) inj.position = 'tail';
+  if (!['ultra', 'balanced', 'full', 'custom'].includes(inj.tokenPreset)) inj.tokenPreset = 'balanced';
+  inj.depth = Math.max(0, Math.min(20, Math.round(numOr(inj.depth, 2))));
+  inj.activeLookback = Math.max(2, Math.min(24, Math.round(Number(inj.activeLookback) || 6)));
+  inj.maxCharsCount = Math.max(1, Math.min(24, Math.round(Number(inj.maxCharsCount) || 6)));
+  inj.maxCharBudget = Math.max(0, Math.min(8000, Math.round(Number(inj.maxCharBudget) || 0)));
+  inj.ruleInterval = Math.max(1, Math.min(5, Math.round(Number(inj.ruleInterval) || 1)));
+  inj.fields = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
+  merged.inject = inj;
+
+  // 规范化记录模式与主 API 简易手动模式（绝不自动解锁）
+  if (!['hybrid', 'mvu', 'sub_api', 'main_api'].includes(merged.recordMode)) merged.recordMode = 'hybrid';
+  const ma = merged.mainApi && typeof merged.mainApi === 'object' ? merged.mainApi : {};
+  merged.mainApi = {
+    enabled: ma.enabled === true,
+    twoStageDiscover: ma.twoStageDiscover === true,
+  };
+
+  // 规范化情感规则（独立外挂世界书）
+  const emo = { ...DEFAULT_SETTINGS.emotion, ...(merged.emotion || {}) };
+  emo.enabled = emo.enabled === true;
+  if (!['ultra_lite', 'strict_compact', 'deep_psych', 'custom'].includes(emo.templateId)) emo.templateId = 'strict_compact';
+  if (typeof emo.ruleText !== 'string' || !emo.ruleText.trim()) {
+    emo.ruleText = (EMOTION_RULE_TEMPLATES[emo.templateId] || EMOTION_RULE_TEMPLATES.strict_compact).content;
+  }
+  emo.customNote = String(emo.customNote || '');
+  emo.injectMainApi = emo.injectMainApi !== false;
+  if (!['hook', 'extension_prompt'].includes(emo.mainChannel)) emo.mainChannel = 'hook';
+  if (!['depth', 'tail', 'top'].includes(emo.mainPosition)) emo.mainPosition = 'depth';
+  emo.mainDepth = Math.max(0, Math.min(20, Math.round(Number(emo.mainDepth ?? 1))));
+  emo.cotPrefillAnchor = emo.cotPrefillAnchor !== false;
+  emo.includeBondState = emo.includeBondState !== false;
+  emo.observerCompat = emo.observerCompat !== false;
+  emo.injectSubApi = emo.injectSubApi !== false;
+  emo.overrideCardRule = emo.overrideCardRule !== false;
+  emo.forceDefaultZero = emo.forceDefaultZero !== false;
+  emo.overrideHostVars = emo.overrideHostVars === true;
+  emo.enforceMathGuard = emo.enforceMathGuard !== false;
+  emo.hostilityLockThreshold = Math.max(0, Math.min(99, Math.round(Number(emo.hostilityLockThreshold ?? 20))));
+  emo.strictZeroLock = emo.strictZeroLock === true;
+  emo.icebreakRatio = Math.max(1, Math.min(6, Math.round(Number(emo.icebreakRatio ?? 3))));
+  emo.enableAffinityLocks = emo.enableAffinityLocks !== false;
+  emo.affinityLockAutoCap = emo.affinityLockAutoCap !== false;
+  emo.affinityLockThreshold = Math.max(20, Math.min(90, Math.round(Number(emo.affinityLockThreshold ?? 50))));
+  const rawConds = (emo.affinityLockConditions && typeof emo.affinityLockConditions === 'object') ? emo.affinityLockConditions : {};
+  emo.affinityLockConditions = {};
+  for (const st of AFFINITY_LOCK_STAGES) {
+    const k = String(st);
+    const v = typeof rawConds[k] === 'string' && rawConds[k].trim() ? rawConds[k].trim() : DEFAULT_AFFINITY_LOCK_CONDITIONS[k];
+    emo.affinityLockConditions[k] = v;
+  }
+  emo.hostilityCapAfter50 = Math.max(10, Math.min(95, Math.round(Number(emo.hostilityCapAfter50 ?? 50))));
+  emo.hostilityCapAfter80 = Math.max(50, Math.min(99, Math.round(Number(emo.hostilityCapAfter80 ?? 90))));
+  emo.collapseBelowAffinity = Math.max(10, Math.min(75, Math.round(Number(emo.collapseBelowAffinity ?? 50))));
+  emo.collapseDiffThreshold = Math.max(10, Math.min(80, Math.round(Number(emo.collapseDiffThreshold ?? 30))));
+  emo.collapseMultiplier = Math.max(1.5, Math.min(5, Math.round((Number(emo.collapseMultiplier ?? 2)) * 2) / 2));
+  emo.enableProactiveConfess = emo.enableProactiveConfess !== false;
+  emo.requireHos100After90 = emo.requireHos100After90 !== false;
+  emo.enablePathological98 = emo.enablePathological98 !== false;
+  emo.sameSexCapEnabled = emo.sameSexCapEnabled !== false;
+  emo.sameSexCapValue = Math.max(50, Math.min(99, Math.round(numOr(emo.sameSexCapValue, 80))));
+  emo.pathologicalTriggerMode = emo.pathologicalTriggerMode === 'single' ? 'single' : 'mutual';
+  emo.onDemandLockHint = emo.onDemandLockHint !== false;
+  emo.autoSeedBaselineLocks = emo.autoSeedBaselineLocks !== false;
+  emo.strictEarlyIcebreak = emo.strictEarlyIcebreak === true;
+  emo.maxHosDropPerTurn = Math.max(0, Math.min(30, Math.round(numOr(emo.maxHosDropPerTurn, 0))));
+  // 若用户仍在使用未自定义的旧版内置模板，平滑升级到 v1.3.2（含防漏记补录 + 名分≠高好感）
+  if (emo.templateId !== 'custom' && EMOTION_RULE_TEMPLATES[emo.templateId] && !emo.ruleText.includes('lateRegistered')) {
+    emo.ruleText = EMOTION_RULE_TEMPLATES[emo.templateId].content;
+  }
+  merged.emotion = emo;
+
+  // 规范化副 API 超时与自动服饰补全
+  merged.subApi = { ...DEFAULT_SETTINGS.subApi, ...(merged.subApi || {}) };
+  merged.subApi.temperature = Math.max(0, Math.min(2, numOr(merged.subApi.temperature, 0.25)));
+  merged.subApi.timeoutSec = Math.max(15, Math.min(180, Math.round(numOr(merged.subApi.timeoutSec, 60))));
+  merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
+  merged.autoRollbackOnSwipe = merged.autoRollbackOnSwipe !== false;
+
+  if (typeof merged.subApi.customSystemPrompt === 'string' && isUnmodifiedLegacySubApiPrompt(merged.subApi.customSystemPrompt)) {
+    merged.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
+  }
+
   return merged;
 }
 
@@ -2514,7 +2733,7 @@ export function loadChatData() {
   if (ctx && !isPreviewMode()) {
     const dirty = sanitizeLegacyChatData(data, ctx);
     if (dirty) {
-      data.version = 10;
+      data.version = CHAT_DATA_VERSION;
       saveChatData(data);
     }
   }
@@ -2524,19 +2743,166 @@ export function loadChatData() {
 export function saveChatData(data) {
   const ctx = getSTContext();
   const clean = structuredCloneSafe(data);
-  clean.version = 10;
+  clean.version = CHAT_DATA_VERSION;
   delete clean.deletedNames;
   delete clean._lastMigrationReport;
   if (!clean.ignoredNames || typeof clean.ignoredNames !== 'object') clean.ignoredNames = {};
+  if (Array.isArray(clean._processedMvuHashes) && clean._processedMvuHashes.length > 60) {
+    clean._processedMvuHashes = clean._processedMvuHashes.slice(-60);
+  }
+  if (Array.isArray(clean._snapshots) && clean._snapshots.length > 8) {
+    clean._snapshots = clean._snapshots.slice(-8);
+  }
 
+  let savedToMeta = false;
   if (ctx?.chatMetadata) {
     ctx.chatMetadata[EXT_KEY] = clean;
-    try { ctx.saveMetadata?.(); } catch (_) { try { ctx.saveChatDebounced?.(); } catch (__) {} }
+    try { ctx.saveMetadata?.(); savedToMeta = true; } catch (_) { try { ctx.saveChatDebounced?.(); savedToMeta = true; } catch (__) {} }
   }
+  let quotaExceeded = false;
   try {
     const ls = getHostStorage();
     if (ls) ls.setItem(getChatStorageKey(ctx), JSON.stringify(clean));
+  } catch (err) {
+    const name = String(err?.name || '');
+    const msg = String(err?.message || '');
+    quotaExceeded = name === 'QuotaExceededError' || /quota|storage|exceed/i.test(msg);
+    if (quotaExceeded && _storageQuotaWarnHandler && Date.now() - _lastQuotaWarnAt > 8000) {
+      _lastQuotaWarnAt = Date.now();
+      try { _storageQuotaWarnHandler(savedToMeta); } catch (_) {}
+    }
+    console.warn('[ChronicleGrimoire] localStorage 写入失败:', err);
+  }
+  return { ok: !quotaExceeded || savedToMeta, quotaExceeded, savedToMeta };
+}
+
+
+// =========================================================================
+// 轻量化楼层快照与 Swipe / 删楼回滚（剔除 base64 大图头像，恢复时自动回填）
+// =========================================================================
+
+const MAX_CHAT_SNAPSHOTS = 8;
+
+function getLastAiMsgSignature(ctx = getSTContext()) {
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const m = chat[i];
+    if (m && !m.is_user && typeof m.mes === 'string') {
+      return `${i}:${m.swipe_id ?? 0}:${m.mes.length}:${hashTextSeed(m.mes.slice(0, 120) + m.mes.slice(-120))}`;
+    }
+  }
+  return '';
+}
+
+function stripHeavyAvatarsForSnapshot(chars) {
+  return (Array.isArray(chars) ? chars : []).map(c => {
+    const copy = structuredCloneSafe(c);
+    if (typeof copy.avatar === 'string' && copy.avatar.startsWith('data:image/')) {
+      copy.avatar = '__CG_AVATAR_REF__';
+    }
+    return copy;
+  });
+}
+
+export function pushChatSnapshot(data, reason = '同步前', ctx = getSTContext(), { force = false } = {}) {
+  if (!data || !Array.isArray(data.characters)) return null;
+  const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+  const msgSig = getLastAiMsgSignature(ctx);
+  const slimChars = stripHeavyAvatarsForSnapshot(data.characters);
+  let digest = '';
+  try {
+    digest = `${slimChars.length}:${hashTextSeed(JSON.stringify(slimChars))}`;
   } catch (_) {}
+
+  if (!Array.isArray(data._snapshots)) data._snapshots = [];
+  const last = data._snapshots[data._snapshots.length - 1];
+  if (!force && last && last.digest === digest && last.chatLen === chatLen && last.msgSig === msgSig) {
+    return last;
+  }
+
+  const snap = {
+    id: `snap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    at: Date.now(),
+    reason: String(reason || '同步前').slice(0, 28),
+    chatLen,
+    msgSig,
+    charCount: slimChars.length,
+    digest,
+    characters: slimChars,
+    ignoredNames: structuredCloneSafe(data.ignoredNames || {}),
+    starPositions: structuredCloneSafe(data.starPositions || {}),
+    processedHashes: Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes.slice(-60) : [],
+    lastSyncSource: String(data.lastSyncSource || ''),
+  };
+  data._snapshots.push(snap);
+  if (data._snapshots.length > MAX_CHAT_SNAPSHOTS) {
+    data._snapshots = data._snapshots.slice(-MAX_CHAT_SNAPSHOTS);
+  }
+  return snap;
+}
+
+export function getChatSnapshots(data) {
+  return Array.isArray(data?._snapshots) ? data._snapshots.slice().reverse() : [];
+}
+
+export function restoreChatSnapshot(data, snapId, { keepBackup = true, backupReason = '回滚前备份', ctx = getSTContext() } = {}) {
+  if (!data || !Array.isArray(data._snapshots)) return { ok: false, reason: '暂无可用快照' };
+  const target = data._snapshots.find(s => s && s.id === snapId);
+  if (!target || !Array.isArray(target.characters)) return { ok: false, reason: '未找到指定快照' };
+
+  const liveAvatarById = new Map();
+  const liveAvatarByName = new Map();
+  for (const c of (data.characters || [])) {
+    if (c?.avatar && c.avatar !== '__CG_AVATAR_REF__') {
+      if (c.id) liveAvatarById.set(c.id, c.avatar);
+      if (c.name) liveAvatarByName.set(c.name, c.avatar);
+    }
+  }
+
+  const next = structuredCloneSafe(data);
+  if (keepBackup) {
+    pushChatSnapshot(next, backupReason, ctx, { force: false });
+  }
+  next.characters = target.characters.map(c => {
+    const cc = structuredCloneSafe(c);
+    if (cc.avatar === '__CG_AVATAR_REF__') {
+      cc.avatar = liveAvatarById.get(cc.id) || liveAvatarByName.get(cc.name) || '';
+    }
+    return createEmptyCharacter(cc);
+  });
+  next.ignoredNames = structuredCloneSafe(target.ignoredNames || {});
+  if (target.starPositions && typeof target.starPositions === 'object') {
+    next.starPositions = structuredCloneSafe(target.starPositions);
+  }
+  next._processedMvuHashes = Array.isArray(target.processedHashes) ? target.processedHashes.slice(-60) : [];
+  next.lastSyncAt = Date.now();
+  next.lastSyncSource = `已回滚（${target.reason}）`;
+  ensureUserFirstAndNormalized(next, ctx);
+  return { ok: true, data: next, snapshot: target };
+}
+
+export function findRollbackSnapshotForEvent(data, { kind = 'swipe', ctx = getSTContext() } = {}) {
+  if (!data || !Array.isArray(data._snapshots) || !data._snapshots.length) return null;
+  const curLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+  const curSig = getLastAiMsgSignature(ctx);
+  for (let i = data._snapshots.length - 1; i >= 0; i--) {
+    const s = data._snapshots[i];
+    if (!s || !s.reason || s.reason.startsWith('回滚')) continue;
+    if (kind === 'swipe') {
+      if (s.chatLen === curLen && s.msgSig && curSig && s.msgSig !== curSig) {
+        return s;
+      }
+    } else if (kind === 'delete') {
+      if (s.chatLen > curLen) {
+        return s;
+      }
+    }
+  }
+  return null;
+}
+
+export function clearChatSnapshots(data) {
+  if (data && typeof data === 'object') data._snapshots = [];
 }
 
 function sanitizeLegacyChatData(data, ctx) {
@@ -2971,15 +3337,22 @@ function mapRawMvuNodeToChar(name, src, { isUser = false, userName = '', cardNam
       const aff = mvuNum(r, ['affinity', '好感度', '好感', '亲密度', 'affection']);
       const hos = mvuNum(r, ['hostility', '恶感度', '恶感', '敌意']);
       const rel = String(r.relation || r.类型 || r.关系 || r.type || '相识').trim();
-      bonds.push({
+      const bondObj = {
         targetId: tName === userName ? 'user' : (r.targetId || ''),
         targetName: tName,
         relation: rel,
-        category: inferBondCategory(rel, aff ?? 50, hos ?? 0, r.category),
-        affinity: clamp0100(aff !== null ? (aff < 0 ? 0 : aff) : 50),
-        hostility: clamp0100(hos !== null ? hos : (aff !== null && aff < 0 ? Math.abs(aff) : 0)),
+        category: inferBondCategory(rel, aff ?? 0, hos ?? 0, r.category),
+        affinity: aff !== null ? clamp0100(aff < 0 ? 0 : aff) : undefined,
+        hostility: hos !== null ? clamp0100(hos) : (aff !== null && aff < 0 ? clamp0100(Math.abs(aff)) : undefined),
         comment: String(r.comment || r.描述 || r.评价 || r.吐槽 || r.desc || '').trim(),
-      });
+      };
+      if (Array.isArray(r.unlockLocks)) bondObj.unlockLocks = r.unlockLocks;
+      if (Array.isArray(r.brokenAffinityLocks)) bondObj.brokenAffinityLocks = r.brokenAffinityLocks;
+      if (r.unlockLock != null) bondObj.unlockLock = r.unlockLock;
+      if (r.brokeLock != null) bondObj.brokeLock = r.brokeLock;
+      if (r.isBaseline || r.baseline || r.initialBaseline) bondObj.isBaseline = true;
+      if (r.lateRegistered) bondObj.lateRegistered = true;
+      bonds.push(bondObj);
     }
   }
 
@@ -2988,15 +3361,15 @@ function mapRawMvuNodeToChar(name, src, { isUser = false, userName = '', cardNam
     const hosSingle = mvuNum(src, ['恶感度', '恶感', '敌意', 'hostility']);
     if ((affSingle !== null || hosSingle !== null) && !bonds.some(b => b.targetName === userName)) {
       const rel = mvuVal(src, ['关系状态', '关系', '当前关系', 'relationship']) || '同行/相识';
-      const affVal = affSingle !== null ? (affSingle < 0 ? 0 : affSingle) : 30;
-      const hosVal = hosSingle !== null ? hosSingle : (affSingle !== null && affSingle < 0 ? Math.abs(affSingle) : 0);
+      const affVal = affSingle !== null ? clamp0100(affSingle < 0 ? 0 : affSingle) : undefined;
+      const hosVal = hosSingle !== null ? clamp0100(hosSingle) : (affSingle !== null && affSingle < 0 ? clamp0100(Math.abs(affSingle)) : undefined);
       bonds.push({
         targetId: 'user',
         targetName: userName,
         relation: rel,
-        category: inferBondCategory(rel, affVal, hosVal),
-        affinity: clamp0100(affVal),
-        hostility: clamp0100(hosVal),
+        category: inferBondCategory(rel, affVal ?? 0, hosVal ?? 0),
+        affinity: affVal,
+        hostility: hosVal,
         comment: mvuVal(src, ['对主角评价', '评价', '印象', '吐槽']),
       });
     }
@@ -3052,7 +3425,7 @@ export function extractMvuDataDeep(root, settings, ctx = getSTContext()) {
   const userName = resolvePlayerName(ctx);
 
   const dedicated = getByPath(root, settings?.mvuPath?.replace(/^stat_data\./, '')) || root.grimoire;
-  if (dedicated && Array.isArray(dedicated.characters) && dedicated.characters.length) {
+  if (dedicated && dedicated._cgMirror !== true && dedicated.version !== '1.3.4' && dedicated.version !== '1.3.3' && dedicated.version !== '1.3.2' && dedicated.version !== '1.3.1' && dedicated.version !== '1.3.0' && dedicated.version !== '1.2.9' && Array.isArray(dedicated.characters) && dedicated.characters.length) {
     const clean = [];
     for (const rawC of dedicated.characters) {
       if (!rawC || typeof rawC !== 'object') continue;
@@ -3142,7 +3515,7 @@ export function extractMvuDataDeep(root, settings, ctx = getSTContext()) {
   const seen = new Set();
   let budget = 1600;
   const walk = (node, depth, insideCharBox) => {
-    if (!node || typeof node !== 'object' || depth > 5 || budget <= 0 || seen.has(node) || node === heroNodeRef) return;
+    if (!node || typeof node !== 'object' || node._cgMirror === true || depth > 5 || budget <= 0 || seen.has(node) || node === heroNodeRef) return;
     seen.add(node);
     budget--;
     if (Array.isArray(node)) {
@@ -3173,23 +3546,127 @@ export function extractMvuDataDeep(root, settings, ctx = getSTContext()) {
 }
 
 function stripJsComments(str) {
-  return String(str || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const s = String(str || '');
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  let quote = '';
+  while (i < n) {
+    const c = s[i];
+    const nx = i + 1 < n ? s[i + 1] : '';
+    if (quote) {
+      out += c;
+      if (c === '\\' && i + 1 < n) {
+        out += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === '/' && nx === '/') {
+      i += 2;
+      while (i < n && s[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && nx === '*') {
+      i += 2;
+      while (i < n && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      i = i < n ? i + 2 : n;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+function splitBalancedTopArgs(raw) {
+  const args = [];
+  let cur = '';
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBrack = 0;
+  let quote = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quote) {
+      cur += c;
+      if (c === '\\' && i + 1 < raw.length) {
+        cur += raw[++i];
+        continue;
+      }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      cur += c;
+      continue;
+    }
+    if (c === '(') depthParen++;
+    else if (c === ')') depthParen--;
+    else if (c === '{') depthBrace++;
+    else if (c === '}') depthBrace--;
+    else if (c === '[') depthBrack++;
+    else if (c === ']') depthBrack--;
+    else if (c === ',' && depthParen === 0 && depthBrace === 0 && depthBrack === 0) {
+      args.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) args.push(cur.trim());
+  return args;
 }
 
 export function parseUpdateVariableBlock(text) {
   if (!text) return null;
   const cleaned = stripJsComments(text);
   const asJson = safeParseJSON(cleaned);
-  if (asJson && typeof asJson === 'object') return asJson;
+  if (asJson && typeof asJson === 'object') return stripDangerousKeys(asJson);
 
   const obj = {};
   let hit = false;
-  const callRe = /_\.(set|assign|merge|insert|add)\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]*?)\s*\)\s*;?/g;
-  let m;
-  while ((m = callRe.exec(cleaned)) !== null) {
-    const op = m[1];
-    const path = m[2].replace(/^stat_data\./, '').replace(/^grimoire\./, '');
-    const val = parseLooseJsValue(m[3].trim());
+  const headRe = /_\.(set|assign|merge|insert|add)\s*\(/g;
+  let hm;
+  while ((hm = headRe.exec(cleaned)) !== null) {
+    const op = hm[1];
+    let i = hm.index + hm[0].length;
+    let depth = 1;
+    let quote = '';
+    while (i < cleaned.length && depth > 0) {
+      const c = cleaned[i];
+      if (quote) {
+        if (c === '\\') { i += 2; continue; }
+        if (c === quote) quote = '';
+      } else {
+        if (c === '"' || c === "'") quote = c;
+        else if (c === '(') depth++;
+        else if (c === ')') depth--;
+      }
+      i++;
+    }
+    if (depth !== 0) continue;
+    const inner = cleaned.slice(hm.index + hm[0].length, i - 1);
+    headRe.lastIndex = i;
+    const args = splitBalancedTopArgs(inner);
+    if (args.length < 2) continue;
+
+    const rawPath = String(parseLooseJsValue(args[0]) || '').trim();
+    if (!rawPath) continue;
+    const path = rawPath.replace(/^stat_data\./, '').replace(/^grimoire\./, '');
+    const valRaw = (op === 'set' && args.length >= 3) ? args[args.length - 1] : args[1];
+    const val = stripDangerousKeys(parseLooseJsValue(valRaw));
+
     if (op === 'set' || op === 'assign' || op === 'merge') {
       const existing = getByPath(obj, path);
       if ((op === 'assign' || op === 'merge') && existing && typeof existing === 'object' && val && typeof val === 'object') deepMergePlain(existing, val);
@@ -3200,6 +3677,19 @@ export function parseUpdateVariableBlock(text) {
       if (Array.isArray(existing)) existing.push(val);
       else setByPath(obj, path, [val]);
       hit = true;
+    } else if (op === 'add') {
+      const existing = getByPath(obj, path);
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const base = (typeof existing === 'number' && Number.isFinite(existing)) ? existing : 0;
+        setByPath(obj, path, base + val);
+        hit = true;
+      } else if (Array.isArray(existing)) {
+        existing.push(val);
+        hit = true;
+      } else if (val !== undefined && val !== '') {
+        setByPath(obj, path, val);
+        hit = true;
+      }
     }
   }
   return hit ? obj : null;
@@ -3222,50 +3712,110 @@ function parseLooseJsValue(raw) {
   return s.replace(/^['"]|['"]$/g, '');
 }
 
-export async function extractMVUUpdateFromST(settings, currentData) {
+function computeMvuTagHash(msgIdx, kind, rawInner) {
+  const s = String(rawInner || '').trim();
+  return `${kind}:${msgIdx}:${s.length}:${hashTextSeed(s)}`;
+}
+
+export async function extractMVUUpdateFromST(settings, currentData, { forceReprocess = false } = {}) {
   const ctx = getSTContext();
-  if (!ctx || isPreviewMode()) return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '' };
+  if (!ctx || isPreviewMode()) return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0 };
+
+  const working = structuredCloneSafe(currentData);
+  const processedList = Array.isArray(working._processedMvuHashes) ? working._processedMvuHashes.slice(-60) : [];
+  const processedSet = forceReprocess ? new Set() : new Set(processedList);
+  const newHashes = [];
 
   const sources = [];
   const hostVars = await readAllHostVariables(ctx);
   const statRoot = structuredCloneSafe(getStatRoot(hostVars));
-  if (statRoot && Object.keys(statRoot).length) sources.push('stat_data');
+  const hasHostStat = !!(statRoot && Object.keys(statRoot).length);
+  if (hasHostStat) sources.push('stat_data');
 
+  // 扩大回溯到最近 8 层，防止上一楼漏记；同时按消息哈希去重，避免重复同步反复触发 3:1 破冰！
   const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-  let directGrimoirePatch = null;
-  for (let i = Math.max(0, chat.length - 6); i < chat.length; i++) {
+  const grimoireBatches = [];
+  let hasNewUv = false;
+  let sawAnyGrimoireTag = false;
+  const lookbackStart = Math.max(0, chat.length - 8);
+
+  for (let i = lookbackStart; i < chat.length; i++) {
     const m = chat[i];
     if (!m || m.is_user || !m.mes) continue;
-    const gMatch = m.mes.match(/<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/i);
-    if (gMatch?.[1]) {
-      const parsed = safeParseJSON(stripJsComments(gMatch[1]));
-      if (parsed && Array.isArray(parsed.characters)) {
-        directGrimoirePatch = parsed;
+    const gRe = /<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/gi;
+    let gm;
+    let lastInner = '';
+    let lastCharsInMsg = null;
+    while ((gm = gRe.exec(m.mes)) !== null) {
+      if (!gm[1]) continue;
+      sawAnyGrimoireTag = true;
+      const chars = parseGrimoireUpdatePayload(gm[1]);
+      if (chars && chars.length) {
+        lastInner = gm[1];
+        lastCharsInMsg = chars;
+      }
+    }
+    if (lastCharsInMsg && lastInner) {
+      const hKey = computeMvuTagHash(i, 'gu', lastInner);
+      if (!processedSet.has(hKey)) {
+        grimoireBatches.push({ msgIdx: i, chars: lastCharsInMsg, hKey });
+        newHashes.push(hKey);
         sources.push(`grimoire#${i + 1}`);
       }
     }
-    const uvMatch = m.mes.match(/<UpdateVariable\b[^>]*>([\s\S]*?)<\/UpdateVariable>/i);
-    if (uvMatch?.[1]) {
-      const uvObj = parseUpdateVariableBlock(uvMatch[1]);
+    const uvRe = /<UpdateVariable\b[^>]*>([\s\S]*?)<\/UpdateVariable>/gi;
+    let uvm;
+    while ((uvm = uvRe.exec(m.mes)) !== null) {
+      if (!uvm[1]) continue;
+      sawAnyGrimoireTag = true;
+      const uvKey = computeMvuTagHash(i, 'uv', uvm[1]);
+      if (processedSet.has(uvKey)) continue;
+      const uvObj = parseUpdateVariableBlock(uvm[1]);
       if (uvObj) {
+        hasNewUv = true;
+        newHashes.push(uvKey);
         deepMergePlain(statRoot, uvObj.stat_data || uvObj);
         sources.push(`UV#${i + 1}`);
       }
     }
   }
 
-  let patchChars = [];
-  let discardedHeroName = '';
-  if (directGrimoirePatch) patchChars = patchChars.concat(directGrimoirePatch.characters);
+  let statHash = '';
+  if (hasHostStat || hasNewUv) {
+    try {
+      // 剥离扩展自身写入的 _cgMirror 镜像（含 updatedAt），防止开启 syncToHostVars 后哈希每次变动导致去重失效
+      const statStr = JSON.stringify(statRoot, (k, v) => (v && typeof v === 'object' && v._cgMirror === true ? undefined : v));
+      if (statStr && statStr !== '{}') {
+        statHash = `sd:${statStr.length}:${hashTextSeed(statStr)}`;
+      }
+    } catch (_) {}
+  }
+  const hasNewStat = !!(statHash && !processedSet.has(statHash));
 
-  if (statRoot && Object.keys(statRoot).length) {
-    const ext = extractMvuDataDeep(statRoot, settings, ctx);
-    if (ext.sameNameHero) patchChars.push(ext.sameNameHero);
-    if (ext.discardedHeroName) discardedHeroName = ext.discardedHeroName;
-    patchChars = patchChars.concat(ext.characters);
+  // 若本轮既无新的 <grimoire_update> 也无变化的 stat_data / <UpdateVariable>，跳过重复结算
+  if (!grimoireBatches.length && !hasNewStat && !hasNewUv) {
+    return {
+      found: false,
+      skippedDuplicate: sawAnyGrimoireTag || hasHostStat,
+      data: currentData,
+      source: sources.slice(-2).join(' + '),
+      added: 0,
+      updated: 0,
+      discardedHeroName: '',
+      guardIntercepts: 0,
+    };
   }
 
-  const working = structuredCloneSafe(currentData);
+  let discardedHeroName = '';
+  let statPatchChars = [];
+  if ((hasNewStat || hasNewUv) && statRoot && Object.keys(statRoot).length) {
+    const ext = extractMvuDataDeep(statRoot, settings, ctx);
+    if (ext.sameNameHero) statPatchChars.push(ext.sameNameHero);
+    if (ext.discardedHeroName) discardedHeroName = ext.discardedHeroName;
+    statPatchChars = statPatchChars.concat(ext.characters);
+    if (statHash) newHashes.push(statHash);
+  }
+
   let removedHero = false;
   if (discardedHeroName) {
     working.ignoredNames = working.ignoredNames || {};
@@ -3276,24 +3826,83 @@ export async function extractMVUUpdateFromST(settings, currentData) {
     redirectBondsToUser(working, discardedHeroName, resolvePlayerName(ctx));
   }
 
-  if (!patchChars.length && !removedHero) {
-    return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '' };
+  if (!grimoireBatches.length && !statPatchChars.length && !removedHero) {
+    return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0 };
   }
 
-  const { data: nextData, added, updated } = mergePatchIntoData(
-    working,
-    { characters: patchChars },
-    settings.inventoryScope,
-    { ctx, preserveUserPersona: true }
-  );
+  // 按时间顺序逐条合入未处理的 <grimoire_update>（避免前楼层角色 A 被后楼层角色 B 覆盖丢失）
+  let accData = working;
+  let totalAdded = 0;
+  let totalUpdated = 0;
+  let totalGuards = 0;
 
-  if (added === 0 && updated === 0 && !removedHero) {
-    return { found: false, data: currentData, source: sources.join(' + '), added: 0, updated: 0, discardedHeroName };
+  if (statPatchChars.length) {
+    const rStat = mergePatchIntoData(
+      accData,
+      { characters: statPatchChars },
+      settings.inventoryScope,
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion }
+    );
+    accData = rStat.data;
+    totalAdded += rStat.added;
+    totalUpdated += rStat.updated;
+    totalGuards += (rStat.guardIntercepts || 0);
   }
 
-  nextData.lastSyncAt = Date.now();
-  nextData.lastSyncSource = `MVU (${sources.slice(-2).join(' + ') || 'stat_data'})`;
-  return { found: true, data: nextData, source: sources.slice(-2).join(' + '), added, updated, discardedHeroName };
+  for (const batch of grimoireBatches) {
+    const rBat = mergePatchIntoData(
+      accData,
+      { characters: batch.chars },
+      settings.inventoryScope,
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion }
+    );
+    accData = rBat.data;
+    totalAdded += rBat.added;
+    totalUpdated += rBat.updated;
+    totalGuards += (rBat.guardIntercepts || 0);
+  }
+
+  // 记录已处理哈希（即使数值被硬校验拦住未变，也要记录以防再次重复触发 3:1 破冰！）
+  const mergedHashes = Array.from(new Set([...processedList, ...newHashes])).slice(-60);
+  accData._processedMvuHashes = mergedHashes;
+
+  if (totalAdded === 0 && totalUpdated === 0 && !removedHero) {
+    if (totalGuards > 0) {
+      // 虽然净字段未变，但发生过硬校验拦截，仍保存去重哈希并返回提示
+      return {
+        found: true,
+        data: accData,
+        source: sources.slice(-2).join(' + ') || 'stat_data',
+        added: 0,
+        updated: 0,
+        discardedHeroName,
+        guardIntercepts: totalGuards,
+      };
+    }
+    return {
+      found: false,
+      hashesUpdated: newHashes.length > 0,
+      skippedDuplicate: sawAnyGrimoireTag || hasHostStat,
+      data: accData,
+      source: sources.join(' + '),
+      added: 0,
+      updated: 0,
+      discardedHeroName,
+      guardIntercepts: 0,
+    };
+  }
+
+  accData.lastSyncAt = Date.now();
+  accData.lastSyncSource = `MVU (${sources.slice(-2).join(' + ') || 'stat_data'})`;
+  return {
+    found: true,
+    data: accData,
+    source: sources.slice(-2).join(' + '),
+    added: totalAdded,
+    updated: totalUpdated,
+    discardedHeroName,
+    guardIntercepts: totalGuards,
+  };
 }
 
 // =========================================================================
@@ -3522,19 +4131,2079 @@ export function getEffectiveMvuRulePrompt(settings) {
   return applyWordLimitsToMvuPrompt(settings.mvuRulePrompt || DEFAULT_MVU_RULE_PROMPT, settings.wordLimits, settings.archiveDetail);
 }
 
-export function syncMVUPromptInjection(settings) {
+export function normalizeCompactCharPatch(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = { ...raw };
+  const alias = (shortKey, fullKey) => {
+    if (o[shortKey] !== undefined && o[fullKey] === undefined) {
+      o[fullKey] = o[shortKey];
+      delete o[shortKey];
+    }
+  };
+  alias('n', 'name');
+  alias('t', 'title');
+  alias('g', 'gender');
+  alias('a', 'age');
+  alias('h', 'height');
+  alias('r', 'race');
+  alias('p', 'personality');
+  alias('it', 'innerThoughts');
+  alias('mt', 'mentalState');
+  alias('app', 'appearance');
+  alias('o', 'outfit');
+  alias('oc', 'outfitComment');
+  alias('bg', 'background');
+  alias('rel', 'relationsSummary');
+  alias('inv', 'inventory');
+  alias('b', 'bonds');
+  alias('ps', 'powerSystem');
+  alias('fe', 'fatefulEncounters');
+  alias('priv', 'privateProfile');
+  if (typeof o.lv === 'string' && o.lv.trim() && !o.powerSystem) {
+    o.powerSystem = { currentLevel: o.lv.trim() };
+    delete o.lv;
+  }
+  if (o.bonds && Array.isArray(o.bonds)) {
+    o.bonds = o.bonds.map(x => {
+      if (!x || typeof x !== 'object') return x;
+      const nb = {
+        targetId: x.targetId || '',
+        targetName: x.targetName || x.to || x.n || x.name || x.对象 || '',
+        relation: x.relation || x.r || x.关系 || '',
+        category: x.category || x.cat || '',
+        affinity: x.affinity ?? x.aff ?? x.好感 ?? x.好感度,
+        hostility: x.hostility ?? x.hos ?? x.恶感 ?? x.恶感度,
+        comment: x.comment || x.c || x.评价 || '',
+      };
+      if (Array.isArray(x.unlockLocks)) nb.unlockLocks = x.unlockLocks;
+      else if (Array.isArray(x.unlock)) nb.unlockLocks = x.unlock;
+      if (Array.isArray(x.brokenAffinityLocks)) nb.brokenAffinityLocks = x.brokenAffinityLocks;
+      if (x.unlockLock != null) nb.unlockLock = x.unlockLock;
+      if (x.brokeLock != null) nb.brokeLock = x.brokeLock;
+      if (x.isBaseline || x.baseline || x.initialBaseline) nb.isBaseline = true;
+      if (x.lateRegistered || x.backfill) nb.lateRegistered = true;
+      return nb;
+    });
+  }
+  return o;
+}
+
+export function parseGrimoireUpdatePayload(rawInner) {
+  const cleaned = stripJsComments(String(rawInner || '').trim());
+  if (!cleaned) return [];
+  const parsed = safeParseJSON(cleaned);
+  if (parsed && typeof parsed === 'object') {
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : (Array.isArray(parsed.characters) ? parsed.characters
+        : (Array.isArray(parsed.c) ? parsed.c
+          : ((parsed.name || parsed.n || parsed.姓名) ? [parsed] : [])));
+    return arr.map(normalizeCompactCharPatch).filter(Boolean);
+  }
+  // 兜底兼容模型混写的 _.set(...) 语法
+  const uv = parseUpdateVariableBlock(cleaned);
+  if (uv && typeof uv === 'object') {
+    const src = uv.characters || uv.c;
+    if (Array.isArray(src)) return src.map(normalizeCompactCharPatch).filter(Boolean);
+  }
+  return [];
+}
+
+export function estimateTextTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  const cjk = (s.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) || []).length;
+  const rest = s.length - cjk;
+  return Math.max(1, Math.round(cjk * 0.72 + rest * 0.32));
+}
+
+export function stripGrimoireUpdateTags(text) {
+  if (!text || typeof text !== 'string') return text || '';
+  return text.replace(/\n*<grimoire_update\b[^>]*>[\s\S]*?<\/grimoire_update>\s*/gi, '\n').trim();
+}
+
+export function stripUpdateVariableTags(text) {
+  if (!text || typeof text !== 'string') return text || '';
+  return text.replace(/\n*<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>\s*/gi, '\n').trim();
+}
+
+const INJECT_RUNTIME_STATS = {
+  channelBound: '',
+  interceptCount: 0,
+  turnCounter: 0,
+  lastInjectTokens: 0,
+  lastStateTokens: 0,
+  lastRuleTokens: 0,
+  lastSavedTokens: 0,
+  totalSavedTokens: 0,
+  lastCharsIncluded: 0,
+  lastCharsTotal: 0,
+  lastActiveNames: [],
+  lastModeLabel: '待命中',
+  lastNativeVarSummary: '未探测',
+  lastSkippedRule: false,
+  lastBudgetTrimmed: false,
+  lastPrivateWoken: false,
+  lastAt: 0,
+};
+
+export function getInjectRuntimeStats() {
+  return { ...INJECT_RUNTIME_STATS };
+}
+
+export function detectCardVariableState(ctx = getSTContext(), settings = null) {
+  if (!ctx || isPreviewMode()) {
+    return { hasNativeVars: false, kind: 'none', summary: '预览模式（模拟纯文字卡 → 外挂状态栏）', keyCount: 0 };
+  }
+  const ownSubKey = String(settings?.mvuPath || 'stat_data.grimoire').replace(/^stat_data\./, '').split('.')[0] || 'grimoire';
+  const ignoreKey = (k) => !k || k === ownSubKey || k === 'grimoire' || k.startsWith('$') || k.startsWith('_') || k === 'stat_data_meta';
+
+  // 1. 检查 chatMetadata.variables / 最近消息 variables 中的 stat_data
+  const inspectVarObj = (obj) => {
+    if (!obj || typeof obj !== 'object') return 0;
+    const root = (obj.stat_data && typeof obj.stat_data === 'object') ? obj.stat_data : obj;
+    return Object.keys(root).filter(k => !ignoreKey(k) && root[k] !== undefined && root[k] !== null).length;
+  };
+  let varKeys = inspectVarObj(ctx?.chatMetadata?.variables);
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  for (let i = chat.length - 1; i >= Math.max(0, chat.length - 6); i--) {
+    const m = chat[i];
+    if (!m || m.is_system) continue;
+    const sid = m.swipe_id ?? 0;
+    const cnt = inspectVarObj(m.variables?.[sid] || m.variables?.[0]);
+    if (cnt > varKeys) varKeys = cnt;
+  }
+  if (varKeys > 0) {
+    return { hasNativeVars: true, kind: 'mvu_stat_data', summary: `检测到原生 MVU 变量（${varKeys} 组）→ 仅注状态防重复`, keyCount: varKeys };
+  }
+
+  // 2. 检查最近 6 条 AI 消息是否含 <UpdateVariable> 或 _.set(
+  for (let i = chat.length - 1; i >= Math.max(0, chat.length - 6); i--) {
+    const m = chat[i];
+    if (!m || m.is_user || !m.mes) continue;
+    if (/<UpdateVariable\b/i.test(m.mes)) {
+      return { hasNativeVars: true, kind: 'update_variable', summary: '检测到消息含 <UpdateVariable> → 仅注状态防重复', keyCount: 1 };
+    }
+  }
+
+  // 3. 检查角色卡内嵌世界书是否含 MVU InitVar / UpdateVariable 规范
+  const activeCard = ctx?.characters?.[ctx?.characterId];
+  const entries = activeCard?.data?.character_book?.entries;
+  const list = Array.isArray(entries) ? entries : (entries && typeof entries === 'object' ? Object.values(entries) : []);
+  for (const e of list) {
+    if (!e || e.enabled === false || e.disable) continue;
+    const tag = `${e.comment || ''} ${e.name || ''}`;
+    if (/\[?\s*InitVar\s*\]?|变量初始化|变量更新规则/i.test(tag) || /<UpdateVariable\b/i.test(String(e.content || '').slice(0, 600))) {
+      return { hasNativeVars: true, kind: 'card_initvar', summary: '检测到角色卡内嵌 MVU 初始化 → 仅注状态防重复', keyCount: 1 };
+    }
+  }
+
+  return { hasNativeVars: false, kind: 'none', summary: '纯文字卡（无自带变量）→ 自动启用外挂状态栏', keyCount: 0 };
+}
+
+const INTIMATE_WAKE_RE = /(亲吻|拥吻|舌吻|抚摸|爱抚|褪去|脱衣|解开|裸体|乳头|胸部|蜜穴|私处|阳具|肉棒|呻吟|喘息|情动|温存|床笫|行房|做爱|欢爱|占有|强迫|亲热|缠绵|娇喘|高潮|湿润)/;
+
+function getRecentChatCorpus(ctx, lookback = 6) {
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const parts = [];
+  for (let i = Math.max(0, chat.length - lookback); i < chat.length; i++) {
+    const m = chat[i];
+    if (!m || m.is_system || !m.mes) continue;
+    parts.push(stripGrimoireUpdateTags(String(m.mes)).slice(0, 1200));
+  }
+  return parts.join('\n');
+}
+
+function selectCharsForInjection(data, inj, ctx) {
+  const all = Array.isArray(data?.characters) ? data.characters.filter(c => c && c.name) : [];
+  if (!all.length) return { selected: [], total: 0 };
+  const maxN = Math.max(1, Math.min(24, Number(inj.maxCharsCount) || 6));
+
+  if (!inj.onlyActiveChars) {
+    return { selected: all.slice(0, maxN), total: all.length };
+  }
+
+  const corpus = getRecentChatCorpus(ctx, Math.max(2, Number(inj.activeLookback) || 6));
+  const charCardName = String(ctx?.name2 || '').trim();
+  const scored = all.map((c, idx) => {
+    let score = 0;
+    if (c.isUser || c.id === 'user') score += 10000;
+    if (charCardName && c.name === charCardName) score += 5000;
+    if (corpus) {
+      const lastPos = corpus.lastIndexOf(c.name);
+      if (lastPos !== -1) score += 1000 + Math.round((lastPos / Math.max(1, corpus.length)) * 500);
+    } else if (idx < maxN) {
+      // 预览模式或新开局无历史消息时，保留前若干核心角色
+      score += 500 - idx * 10;
+    }
+    return { c, idx, score };
+  });
+
+  const active = scored.filter(x => x.score > 0).sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+  const picked = (active.length ? active : scored.slice(0, Math.min(2, scored.length))).slice(0, maxN);
+  // 保持主角在第一位，其余按原序排列更稳定易读
+  picked.sort((a, b) => a.idx - b.idx);
+  return { selected: picked.map(x => x.c), total: all.length };
+}
+
+function truncStr(s, maxLen) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  if (!maxLen || t.length <= maxLen) return t;
+  return t.slice(0, Math.max(4, maxLen - 1)) + '…';
+}
+
+function formatSingleCharSnapshot(c, fields, { ultra = false, includePrivate = false, compactLevel = 0, icebreakRatio = 3 } = {}) {
+  const f = fields || DEFAULT_SETTINGS.inject.fields;
+  const inv = c.inventory || {};
+  const wornCloth = (inv.clothing || []).filter(isItemEquipped);
+  const wornEquip = (inv.equipment || []).filter(isItemEquipped);
+  const headBits = [];
+  if (c.isUser || c.id === 'user') headBits.push('主');
+  if (f.basic) {
+    if (c.gender) headBits.push(c.gender);
+    if (c.age) headBits.push(c.age);
+    if (!ultra && c.height) headBits.push(c.height);
+    if (!ultra && c.race) headBits.push(truncStr(c.race, 12));
+    if (c.title) headBits.push(truncStr(c.title, ultra ? 10 : 18));
+  }
+  if (f.power && c.powerSystem?.currentLevel) {
+    const tag = c.powerSystem.mode === 'wealth' ? '财:' : '';
+    headBits.push(`${tag}${truncStr(c.powerSystem.currentLevel, ultra ? 12 : 22)}`);
+  }
+
+  const head = `- ${c.name}${headBits.length ? `[${headBits.join('|')}]` : ''}`;
+  const segs = [];
+
+  if (f.personality && compactLevel < 2) {
+    if (c.personality) segs.push(`性:${truncStr(c.personality, ultra ? 18 : (compactLevel ? 22 : 42))}`);
+    if (c.mentalState) segs.push(`心境:${truncStr(c.mentalState, ultra ? 16 : (compactLevel ? 20 : 36))}`);
+    if (!ultra && compactLevel === 0 && c.innerThoughts) segs.push(`心声:"${truncStr(c.innerThoughts, 34)}"`);
+  }
+
+  if (f.power && !ultra && compactLevel === 0 && c.powerSystem?.summary) {
+    segs.push(`${c.powerSystem.mode === 'wealth' ? '资产' : (c.powerSystem.systemName || '力量')}:${truncStr(c.powerSystem.summary, 36)}`);
+  }
+
+  if (f.outfit) {
+    if (wornCloth.length) {
+      const clothNames = wornCloth.map(x => x.name).join('/');
+      segs.push(`穿(${wornCloth.length}):${truncStr(clothNames, ultra ? 48 : (compactLevel ? 60 : 110))}`);
+    } else if (Array.isArray(inv.clothing) && inv.clothing.length > 0) {
+      segs.push('穿:全裸(已卸下全部服饰)');
+    } else if (c.outfit) {
+      segs.push(`穿:${truncStr(c.outfit, ultra ? 36 : 75)}`);
+    }
+    if (!ultra && compactLevel === 0 && c.appearance) {
+      segs.push(`貌:${truncStr(c.appearance, 48)}`);
+    }
+  }
+
+  if (f.equipment) {
+    if (wornEquip.length) {
+      const hs = getHandSlotSummary(inv.equipment || []);
+      const eqNames = wornEquip.map(x => x.name).join('/');
+      const hNote = hs.used > 0 ? `(${hs.mode === 'dual_1h' ? '双持' : hs.mode === 'two_hand' ? '占双手' : `${hs.used}/2手`})` : '';
+      segs.push(`装:${truncStr(eqNames, ultra ? 36 : 68)}${hNote}`);
+    } else if (Array.isArray(inv.equipment) && inv.equipment.length > 0 && !ultra) {
+      segs.push('装:轻装未持械');
+    }
+  }
+
+  if (f.inventory && compactLevel === 0) {
+    const itm = (inv.items || []).slice(0, 8).map(x => x.qty > 1 ? `${x.name}×${x.qty}` : x.name).join('/');
+    const prp = (inv.props || []).slice(0, 6).map(x => x.name).join('/');
+    const skl = (inv.skills || []).slice(0, 6).map(x => x.name).join('/');
+    if (itm) segs.push(`物:${truncStr(itm, 48)}`);
+    if (prp) segs.push(`具:${truncStr(prp, 40)}`);
+    if (skl) segs.push(`技:${truncStr(skl, 40)}`);
+  }
+
+  if (f.bonds && Array.isArray(c.bonds) && c.bonds.length) {
+    const maxB = ultra ? 3 : (compactLevel ? 4 : 6);
+    const bs = c.bonds.slice(0, maxB).map(b => {
+      const r = b.relation ? b.relation.split(/[\/／]/)[0].slice(0, 6) : '';
+      const ratio = Math.max(1, Math.min(6, Math.round(Number(icebreakRatio) || 3)));
+      const mParts = [];
+      if (b.pathologicalLock) mParts.push('🩸98');
+      else if (b.collapsing) mParts.push('💔崩');
+      if (b.hostilityLocked) mParts.push(`🔒${b.icebreakProgress ? `${b.icebreakProgress}/${ratio}` : ''}`);
+      else if (b.icebreakProgress && (b.hostility || 0) > 0) mParts.push(`破${b.icebreakProgress}/${ratio}`);
+      if (b.affinityShieldTier >= 50) mParts.push(`🛡${b.affinityShieldTier}`);
+      const lockMark = mParts.length ? `[${mParts.join('·')}]` : '';
+      return `${b.targetName}(${r ? r + ' ' : ''}好${b.affinity ?? 0}/恶${b.hostility ?? 0}${lockMark})`;
+    }).join(',');
+    segs.push(`羁:${bs}`);
+  }
+
+  if (f.encounters && !ultra && compactLevel === 0 && Array.isArray(c.fatefulEncounters) && c.fatefulEncounters.length) {
+    const e0 = c.fatefulEncounters[0];
+    if (e0 && e0.scene) segs.push(`初遇[${e0.targetName || ''}]:${truncStr(e0.scene, 32)}`);
+  }
+
+  if (includePrivate && c.privateProfile) {
+    const pp = c.privateProfile;
+    const pBits = [];
+    const pts = (pp.partners || []).filter(p => p && p.name);
+    if (pts.length) {
+      pBits.push(`对象:${pts.map(p => `${p.name}(${p.relationType || ''}${p.count ? ' ' + p.count : ''})`).join(',')}`);
+    } else {
+      pBits.push('对象:无');
+    }
+    if (!ultra && pp.preferences) pBits.push(`偏好:${truncStr(pp.preferences, 24)}`);
+    if (!ultra && pp.weaknesses) pBits.push(`弱点:${truncStr(pp.weaknesses, 22)}`);
+    if (!ultra && pp.scent) pBits.push(`香:${truncStr(pp.scent, 18)}`);
+    segs.push(`私{${pBits.join(';')}}`);
+  }
+
+  if (f.diary && !ultra && compactLevel === 0 && Array.isArray(c.diaries) && c.diaries.length) {
+    const d0 = c.diaries[0];
+    if (d0) segs.push(`日记《${truncStr(d0.title || '无题', 12)}》:${truncStr(d0.content || '', 30)}`);
+  }
+
+  return segs.length ? `${head} ${segs.join(' | ')}` : head;
+}
+
+export function buildGrimoireInjectionPayload({
+  data,
+  settings,
+  ctx = getSTContext(),
+  turnNumber = 1,
+  forceFullCompare = false,
+} = {}) {
+  const inj = forceFullCompare
+    ? {
+        ...DEFAULT_SETTINGS.inject,
+        ...(settings?.inject || {}),
+        ...TOKEN_INJECT_PRESETS.full,
+        outputMode: 'state_and_rule',
+        fields: { ...TOKEN_INJECT_PRESETS.full.fields, privateProfile: !!settings?.inject?.fields?.privateProfile },
+      }
+    : { ...DEFAULT_SETTINGS.inject, ...(settings?.inject || {}) };
+
+  const fields = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
+  const userName = data?.characters?.[0]?.name || resolvePlayerName(ctx);
+  const varState = detectCardVariableState(ctx, settings);
+
+  // 决定实际注入状态还是规则
+  let wantState = false;
+  let wantRule = false;
+  let modeLabel = '未启用';
+  if (inj.outputMode === 'auto_adapt') {
+    wantState = true;
+    wantRule = !varState.hasNativeVars;
+    modeLabel = varState.hasNativeVars ? '智能适配·仅注状态' : '智能适配·外挂状态栏';
+  } else if (inj.outputMode === 'state_and_rule') {
+    wantState = true;
+    wantRule = true;
+    modeLabel = '状态 + 更新规则';
+  } else if (inj.outputMode === 'state_only') {
+    wantState = true;
+    wantRule = false;
+    modeLabel = '仅注状态（零输出）';
+  } else if (inj.outputMode === 'rule_only') {
+    wantState = false;
+    wantRule = true;
+    modeLabel = '仅注更新规则';
+  }
+
+  // 规则注入频率省 Token（仅在非第 1 轮且 interval > 1 时跳过规则块）
+  const interval = Math.max(1, Number(inj.ruleInterval) || 1);
+  let skippedRuleByInterval = false;
+  if (wantRule && !forceFullCompare && interval > 1 && ((Math.max(1, turnNumber) - 1) % interval !== 0)) {
+    wantRule = false;
+    skippedRuleByInterval = true;
+    modeLabel += `（本轮省流跳过规则）`;
+  }
+
+  // 私密档案按需唤醒
+  let includePrivate = !!fields.privateProfile;
+  let privateWoken = false;
+  if (!includePrivate && inj.privateAutoWake && !forceFullCompare) {
+    const recent = getRecentChatCorpus(ctx, 3);
+    if (recent && INTIMATE_WAKE_RE.test(recent)) {
+      includePrivate = true;
+      privateWoken = true;
+    }
+  }
+
+  const ultra = inj.tokenPreset === 'ultra';
+  const { selected, total } = selectCharsForInjection(data, inj, ctx);
+  const activeNames = selected.map(c => c.name);
+  let budgetTrimmed = false;
+
+  // 构建状态快照
+  let stateBlock = '';
+  if (wantState && selected.length) {
+    const budget = Math.max(0, Number(inj.maxCharBudget) || 0);
+    const buildLines = (compactLevel) => selected.map(c =>
+      formatSingleCharSnapshot(c, fields, { ultra, includePrivate, compactLevel, icebreakRatio: settings?.emotion?.icebreakRatio ?? 3 })
+    );
+
+    let lines = buildLines(0);
+    let body = lines.join('\n');
+    if (budget > 0 && body.length > budget) {
+      budgetTrimmed = true;
+      lines = buildLines(1);
+      body = lines.join('\n');
+    }
+    if (budget > 0 && body.length > budget) {
+      lines = buildLines(2);
+      body = lines.join('\n');
+    }
+    if (budget > 0 && body.length > budget) {
+      const kept = [];
+      let used = 0;
+      for (const ln of lines) {
+        if (kept.length === 0 || used + ln.length + 1 <= budget) {
+          kept.push(ln.slice(0, Math.max(80, budget - used)));
+          used += ln.length + 1;
+        } else break;
+      }
+      body = kept.join('\n');
+    }
+
+    const scopeNote = selected.length < total ? `在场 ${selected.length}/${total} 人` : `共 ${total} 人`;
+    stateBlock = `<grimoire_state note="当前权威实时状态（以实际穿戴/装备为准，严禁吃设定）" scope="${scopeNote}">\n${body}\n</grimoire_state>`;
+  }
+
+  // 构建更新规则
+  let ruleBlock = '';
+  if (wantRule) {
+    if (inj.compactSchema) {
+      ruleBlock = buildCompactGrimoireRulePrompt({
+        userName,
+        inventoryScope: settings?.inventoryScope || 'all',
+        tokenPreset: inj.tokenPreset || 'balanced',
+        onlyDeltaOutput: inj.onlyDeltaOutput !== false,
+        includePrivate,
+        emotionEnabled: !!settings?.emotion?.enabled,
+        customNote: inj.customNote || '',
+      });
+    } else {
+      ruleBlock = getEffectiveMvuRulePrompt(settings || DEFAULT_SETTINGS);
+      if (inj.customNote && String(inj.customNote).trim()) {
+        ruleBlock += `\n补充状态栏要求：${String(inj.customNote).trim()}`;
+      }
+    }
+  }
+
+  const sections = [];
+  if (stateBlock || ruleBlock) {
+    // 观测者 v5.4 防误清洗保护：利用其内置白名单前缀 [档案阁· 避免预设清洗/SFW 正则破坏 JSON 协议
+    const guardHead = inj.observerCompat
+      ? `[档案阁·星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`
+      : `[星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`;
+    sections.push(guardHead);
+    if (stateBlock) sections.push(stateBlock);
+    if (ruleBlock) sections.push(ruleBlock);
+  }
+
+  let fullBlock = sections.join('\n');
+  if (inj.observerCompat && fullBlock) {
+    // 兼容观测者 v5.4 Text Completion 的 [档案阁·...] 保护区正则（遇 \n\n[ 会提前截断）
+    fullBlock = fullBlock.replace(/\n{2,}\[/g, '\n[');
+  }
+  const prefillLine = (wantState || wantRule)
+    ? `\n[星辉典籍核对：严格承接上方 <grimoire_state> 中的实际穿戴、手持武器与好感；${wantRule ? '正文彻底结束后按需在最末尾输出 <grimoire_update> JSON 增量。' : '本轮无需输出 <grimoire_update>。'}]\n`
+    : '';
+
+  const stateTokens = estimateTextTokens(stateBlock);
+  const ruleTokens = estimateTextTokens(ruleBlock);
+  const estTokens = estimateTextTokens(fullBlock);
+
+  return {
+    stateBlock,
+    ruleBlock,
+    fullBlock,
+    prefillLine,
+    wantState,
+    wantRule,
+    varState,
+    stats: {
+      charsIncluded: selected.length,
+      charsTotal: total,
+      activeNames,
+      estTokens,
+      stateTokens,
+      ruleTokens,
+      modeLabel,
+      nativeVarKind: varState.kind,
+      nativeVarSummary: varState.summary,
+      skippedRuleByInterval,
+      budgetTrimmed,
+      privateWoken,
+    },
+  };
+}
+
+function getPromptMsgText(msg) {
+  if (!msg) return '';
+  if (typeof msg.content === 'string') return msg.content;
+  if (Array.isArray(msg.content)) {
+    return msg.content.filter(p => p && p.type === 'text').map(p => p.text || '').join('\n');
+  }
+  return '';
+}
+
+function mapPromptMsgText(msg, fn, { mode = 'all' } = {}) {
+  if (!msg) return;
+  if (typeof msg.content === 'string') {
+    msg.content = fn(msg.content);
+  } else if (Array.isArray(msg.content)) {
+    if (mode === 'last') {
+      for (let i = msg.content.length - 1; i >= 0; i--) {
+        const p = msg.content[i];
+        if (p && p.type === 'text') {
+          msg.content[i] = { ...p, text: fn(p.text || '') };
+          return;
+        }
+      }
+    } else {
+      for (let i = 0; i < msg.content.length; i++) {
+        const p = msg.content[i];
+        if (p && p.type === 'text') {
+          msg.content[i] = { ...p, text: fn(p.text || '') };
+        }
+      }
+    }
+  }
+}
+
+// =========================================================================
+// 独立情感规则注入引擎（外挂世界书模式 · v1.3.2 全量状态机修复）
+// =========================================================================
+
+const EMOTION_RUNTIME_STATS = {
+  mainInterceptCount: 0,
+  subInjectCount: 0,
+  lastMainTokens: 0,
+  lastBondCount: 0,
+  lastLockedCount: 0,
+  lastPathoCount: 0,
+  lastAt: 0,
+  lastHostOverrideCount: 0,
+  lastGuardIntercepts: 0,
+};
+
+export function getEmotionRuntimeStats() {
+  return { ...EMOTION_RUNTIME_STATS };
+}
+
+export function normalizeBrokenLocks(raw) {
+  const arr = Array.isArray(raw) ? raw : [];
+  const valid = new Set(AFFINITY_LOCK_STAGES);
+  const out = [];
+  for (const x of arr) {
+    const n = Math.round(Number(x));
+    if (valid.has(n) && !out.includes(n)) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+export function hasBrokenAffThresholdLock(brokenSet, affBase, useAffLocks = true) {
+  if (!useAffLocks || affBase < 50) return true;
+  // 找到 >= affBase 的最低好感锁档位（50/60/70/80/90），避免调高阈值后被旧 50 锁绕过！
+  const reqStage = AFFINITY_LOCK_STAGES.find(st => st >= affBase) || 50;
+  return brokenSet.has(reqStage);
+}
+
+export function areSameSexChars(charA, charB) {
+  const gA = normalizeGender(charA?.gender);
+  const gB = normalizeGender(charB?.gender);
+  return !!gA && !!gB && gA === gB && (gA === '男' || gA === '女');
+}
+
+export function areOppositeSexChars(charA, charB) {
+  const gA = normalizeGender(charA?.gender);
+  const gB = normalizeGender(charB?.gender);
+  return (gA === '男' && gB === '女') || (gA === '女' && gB === '男');
+}
+
+export function isBondHostilityLocked(bond, emotionCfg = null) {
+  if (!bond) return false;
+  const hos = Number(bond.hostility) || 0;
+  if (hos <= 0) return false;
+  const threshold = Math.max(0, Math.min(99, Math.round(numOr(emotionCfg?.hostilityLockThreshold, 20))));
+  if (emotionCfg?.strictZeroLock) return hos > 0;
+  return !!bond.hostilityLocked || hos > threshold;
+}
+
+export function getBondShieldTier(bond, emotionCfg = null) {
+  if (!bond) return 0;
+  const aff = Number(bond.affinity) || 0;
+  if (aff <= 0) return 0;
+  const broken = new Set(normalizeBrokenLocks(bond.brokenAffinityLocks));
+  const useAffLocks = emotionCfg?.enableAffinityLocks !== false;
+  const saved = Number(bond.affinityShieldTier) || 0;
+  const affBase = Math.max(20, Math.min(90, Math.round(numOr(emotionCfg?.affinityLockThreshold, 50))));
+  let tier = saved;
+  if (aff >= 90 && (!useAffLocks || broken.has(90))) tier = Math.max(tier, 90);
+  else if (aff >= 80 && (!useAffLocks || broken.has(80))) tier = Math.max(tier, 80);
+  else if (aff >= affBase && hasBrokenAffThresholdLock(broken, affBase, useAffLocks)) tier = Math.max(tier, 50);
+  return tier;
+}
+
+export function computeFreshShieldTier(aff, brokenLocks, emotionCfg = null) {
+  const a = clamp0100(aff);
+  if (a <= 0) return 0;
+  const broken = new Set(normalizeBrokenLocks(brokenLocks));
+  const useAffLocks = emotionCfg?.enableAffinityLocks !== false;
+  const affBase = Math.max(20, Math.min(90, Math.round(numOr(emotionCfg?.affinityLockThreshold, 50))));
+  if (a >= 90 && (!useAffLocks || broken.has(90))) return 90;
+  if (a >= 80 && (!useAffLocks || broken.has(80))) return 80;
+  if (a >= affBase && hasBrokenAffThresholdLock(broken, affBase, useAffLocks)) return 50;
+  return 0;
+}
+
+export function getNextUnbrokenAffinityLock(bond, emotionCfg = null) {
+  if (!bond || emotionCfg?.enableAffinityLocks === false) return null;
+  const broken = new Set(normalizeBrokenLocks(bond.brokenAffinityLocks));
+  for (const st of AFFINITY_LOCK_STAGES) {
+    if (!broken.has(st)) return st;
+  }
+  return null;
+}
+
+export function isProactiveConfessReady(bond, sourceChar = null, targetChar = null, emotionCfg = null) {
+  if (!bond || emotionCfg?.enableProactiveConfess === false) return false;
+  if (bond.collapsing || bond.pathologicalLock || bond.pathologicalBroken) return false;
+  const aff = Number(bond.affinity) || 0;
+  const hos = Number(bond.hostility) || 0;
+  const broken = new Set(normalizeBrokenLocks(bond.brokenAffinityLocks));
+  if (emotionCfg?.sameSexCapEnabled !== false && sourceChar && targetChar && areSameSexChars(sourceChar, targetChar)) {
+    const cap = Math.max(50, Math.min(99, Math.round(numOr(emotionCfg?.sameSexCapValue, 80))));
+    if (cap <= 80) return false;
+  }
+  return aff > 80 && hos < 30 && (emotionCfg?.enableAffinityLocks === false || broken.has(80));
+}
+
+export function getBondEmotionBadges(bond, sourceChar = null, targetChar = null, emotionCfg = null) {
+  if (!bond) return [];
+  const emo = emotionCfg || DEFAULT_SETTINGS.emotion;
+  const chips = [];
+  const aff = Number(bond.affinity) || 0;
+  const hos = Number(bond.hostility) || 0;
+  const ratio = Math.max(1, Math.min(6, Math.round(numOr(emo.icebreakRatio, 3))));
+  const prog = hos > 0 ? Math.max(0, Math.round(Number(bond.icebreakProgress) || 0)) : 0;
+  const broken = normalizeBrokenLocks(bond.brokenAffinityLocks);
+  const brokenSet = new Set(broken);
+  const sameSex = emo.sameSexCapEnabled !== false && sourceChar && targetChar && areSameSexChars(sourceChar, targetChar);
+  const ssCap = Math.max(50, Math.min(99, Math.round(numOr(emo.sameSexCapValue, 80))));
+
+  if ((bond.pathologicalLock && aff > 0 && hos > 0) || (emo.enablePathological98 !== false && aff > 90 && hos > 90 && !bond.pathologicalBroken)) {
+    chips.push({
+      cls: 'is-patho',
+      text: '🩸 病态癫狂 · 双98死锁',
+      title: '好感与恶感均超过 90，好恶卡死在 98；唯有任一方与其他异性突破 80 好感锁方可解除并坠落至 0',
+    });
+  } else if (bond.pathologicalBroken && aff > 0) {
+    chips.push({
+      cls: 'is-collapse',
+      text: `💔 98死锁已破${bond.pathologicalBreakerName ? `(${bond.pathologicalBreakerName})` : ''} · 好感坠落至0`,
+      title: '因移情其他异性破 80 好感锁，病态死锁已碎，好感持续下降直至归 0',
+    });
+  } else if (bond.collapsing && aff > 0) {
+    const mult = numOr(emo.collapseMultiplier, 2);
+    chips.push({
+      cls: 'is-collapse',
+      text: `💔 好感崩塌加速 ×${mult}`,
+      title: `破 80 锁后好感跌破 ${numOr(emo.collapseBelowAffinity, 50)} 且恶感-好感 ≥ ${numOr(emo.collapseDiffThreshold, 30)}，加速掉落直至归 0`,
+    });
+  }
+
+  if (isProactiveConfessReady(bond, sourceChar, targetChar, emo)) {
+    chips.push({
+      cls: 'is-confess',
+      text: '💘 主动表露期',
+      title: '好感 > 80 且已破 80 锁、恶感 < 30，角色依性格有概率主动表露好感',
+    });
+  }
+
+  if (isBondHostilityLocked(bond, emo)) {
+    chips.push({
+      cls: '',
+      text: `🔒 恶感封锁 · 破冰 ${prog}/${ratio}`,
+      title: `恶感未彻底归 0 前禁止提升好感，每 +${ratio} 有效好感仅降 1 点恶感`,
+    });
+  } else if (prog > 0) {
+    chips.push({
+      cls: 'is-ice',
+      text: `❄ 破冰累计 ${prog}/${ratio}`,
+      title: `再累计 ${Math.max(1, ratio - prog)} 点有效正向分可抵消 1 点恶感`,
+    });
+  }
+
+  const shield = getBondShieldTier(bond, emo);
+  if (shield >= 90 && emo.requireHos100After90 !== false && !bond.pathologicalLock && !bond.pathologicalBroken) {
+    chips.push({
+      cls: 'is-shield',
+      text: '🛡 90锁护盾 · 恶感100才掉好感',
+      title: '好感突破 90 锁后，恶感必须达到 100 才会扣除好感（双>90将进入98病态死锁）',
+    });
+  } else if (shield >= 80 && !bond.pathologicalLock) {
+    const c80 = Math.round(numOr(emo.hostilityCapAfter80, 90));
+    chips.push({
+      cls: 'is-shield',
+      text: `🛡 80锁护盾 · 恶感锁${c80}${hos >= c80 ? '(已顶)' : ''}`,
+      title: `好感先破 80 锁，恶感最高锁在 ${c80}；若好感跌破 ${numOr(emo.collapseBelowAffinity, 50)} 且差值 ≥ ${numOr(emo.collapseDiffThreshold, 30)} 将加速崩塌`,
+    });
+  } else if (shield >= 50) {
+    const c50 = Math.round(numOr(emo.hostilityCapAfter50, 50));
+    const baseLbl = Math.round(numOr(emo.affinityLockThreshold, 50));
+    chips.push({
+      cls: 'is-shield',
+      text: `🛡 ${baseLbl}锁护盾 · 恶感锁${c50}${hos >= c50 ? '(已顶)' : ''}`,
+      title: `好感先破 ${baseLbl} 锁，恶感最高锁在 ${c50}，直至好感归 0 才继续涨恶感`,
+    });
+  }
+
+  if (sameSex && aff >= ssCap) {
+    chips.push({
+      cls: 'is-samesex',
+      text: `🤝 同性上限 ${ssCap}`,
+      title: `同性角色好感最高不超过 ${ssCap}（后续为更进一步的阶段；可在情感规则页调整或关闭）`,
+    });
+  }
+
+  if (emo.enableAffinityLocks !== false && !(sameSex && aff >= ssCap)) {
+    const nextLock = getNextUnbrokenAffinityLock(bond, emo);
+    if (nextLock && ((nextLock < 100 && aff >= nextLock) || (nextLock === 100 && aff >= 99))) {
+      chips.push({
+        cls: 'is-aff-gate',
+        text: `🔑 待破好感锁 ${nextLock}`,
+        title: `好感卡在 ${nextLock === 100 ? '99→100' : nextLock}，需要触发对应契机后方可继续突破（可在编辑弹窗中手动解锁）`,
+      });
+    } else if (brokenSet.size > 0 && shield === 0) {
+      chips.push({
+        cls: 'is-aff-gate',
+        text: `🔓 已破锁 ${broken.join('/')}`,
+        title: '已突破的好感锁阶段',
+      });
+    }
+  }
+
+  return chips;
+}
+
+export function countLockedBonds(data, emotionCfg = null) {
+  let total = 0;
+  let locked = 0;
+  let shieldCount = 0;
+  let pathoCount = 0;
+  let gateWaiting = 0;
+  for (const c of (data?.characters || [])) {
+    for (const b of (c?.bonds || [])) {
+      total++;
+      if (isBondHostilityLocked(b, emotionCfg)) locked++;
+      if (getBondShieldTier(b, emotionCfg) >= 50) shieldCount++;
+      if ((b.pathologicalLock && (b.affinity || 0) > 0 && (b.hostility || 0) > 0) || ((b.affinity || 0) > 90 && (b.hostility || 0) > 90 && emotionCfg?.enablePathological98 !== false && !b.pathologicalBroken)) {
+        pathoCount++;
+      }
+      const nl = getNextUnbrokenAffinityLock(b, emotionCfg);
+      if (nl && ((nl < 100 && (b.affinity || 0) >= nl) || (nl === 100 && (b.affinity || 0) >= 99))) gateWaiting++;
+    }
+  }
+  return { total, locked, shieldCount, pathoCount, gateWaiting };
+}
+
+export function hasOppositeSexBreak80(data, charObj, excludeCharId = '', excludeCharName = '', emotionCfg = null) {
+  if (!data || !charObj) return null;
+  const gSelf = normalizeGender(charObj.gender);
+  if (gSelf !== '男' && gSelf !== '女') return null;
+  const chars = Array.isArray(data.characters) ? data.characters : [];
+  const byId = new Map(chars.map(x => [x.id, x]));
+  const byName = new Map(chars.map(x => [x.name, x]));
+  const needLock = emotionCfg?.enableAffinityLocks !== false;
+
+  for (const b of (charObj.bonds || [])) {
+    if (!b) continue;
+    const other = byId.get(b.targetId) || byName.get(b.targetName) || null;
+    if (!other) continue;
+    if ((excludeCharId && other.id === excludeCharId) || (excludeCharName && other.name === excludeCharName)) continue;
+    if (other.id === charObj.id) continue;
+    if (!areOppositeSexChars(charObj, other)) continue;
+    const aff = Number(b.affinity) || 0;
+    const broken = normalizeBrokenLocks(b.brokenAffinityLocks);
+    if (aff > 80 && (!needLock || broken.includes(80))) {
+      return other.name;
+    }
+  }
+  return null;
+}
+
+export function applyEmotionMathGuard(existBond, incomingAff, incomingHos, emotionCfg, ctxInfo = {}) {
+  const newAffRaw = clamp0100(incomingAff);
+  const newHosRaw = clamp0100(incomingHos);
+  const sourceChar = ctxInfo?.sourceChar || null;
+  const targetChar = ctxInfo?.targetChar || null;
+  const rawBond = ctxInfo?.rawBond || null;
+  const reasons = [];
+
+  const existLocks = new Set(normalizeBrokenLocks(existBond?.brokenAffinityLocks));
+  const rawUnlocks = [];
+  if (rawBond && typeof rawBond === 'object') {
+    if (Array.isArray(rawBond.brokenAffinityLocks)) rawUnlocks.push(...rawBond.brokenAffinityLocks);
+    if (Array.isArray(rawBond.unlockLocks)) rawUnlocks.push(...rawBond.unlockLocks);
+    if (Array.isArray(rawBond.unlock)) rawUnlocks.push(...rawBond.unlock);
+    if (rawBond.unlockLock != null) rawUnlocks.push(rawBond.unlockLock);
+    if (rawBond.brokeLock != null) rawUnlocks.push(rawBond.brokeLock);
+  }
+  const normalizedUnlocks = normalizeBrokenLocks(rawUnlocks);
+
+  if (!emotionCfg?.enabled || !emotionCfg?.enforceMathGuard) {
+    for (const st of normalizedUnlocks) existLocks.add(st);
+    return {
+      affinity: newAffRaw,
+      hostility: newHosRaw,
+      hostilityLocked: !!existBond?.hostilityLocked && newHosRaw > 0,
+      icebreakProgress: newHosRaw > 0 ? Math.max(0, Math.round(Number(existBond?.icebreakProgress) || 0)) : 0,
+      brokenAffinityLocks: Array.from(existLocks).sort((a, b) => a - b),
+      affinityShieldTier: newAffRaw > 0 ? (Number(existBond?.affinityShieldTier) || 0) : 0,
+      hostilityCappedByAffinity: !!existBond?.hostilityCappedByAffinity && newAffRaw > 0,
+      collapsing: !!existBond?.collapsing && newAffRaw > 0,
+      pathologicalLock: !!existBond?.pathologicalLock && newAffRaw > 0 && newHosRaw > 0,
+      pathologicalBroken: !!existBond?.pathologicalBroken && newAffRaw > 0,
+      pathologicalBreakerName: newAffRaw > 0 ? String(existBond?.pathologicalBreakerName || '') : '',
+      guarded: false,
+      reasons: ['硬校验未开启，按原值通过'],
+    };
+  }
+
+  const threshold = Math.max(0, Math.min(99, Math.round(numOr(emotionCfg.hostilityLockThreshold, 20))));
+  const ratio = Math.max(1, Math.min(6, Math.round(numOr(emotionCfg.icebreakRatio, 3))));
+  const strictZero = !!emotionCfg.strictZeroLock;
+  const strictEarlyIce = !!emotionCfg.strictEarlyIcebreak;
+  const maxHosDrop = Math.max(0, Math.min(30, Math.round(numOr(emotionCfg.maxHosDropPerTurn, 0))));
+  const affBase = Math.max(20, Math.min(90, Math.round(numOr(emotionCfg.affinityLockThreshold, 50))));
+  const cap50 = Math.max(10, Math.min(95, Math.round(numOr(emotionCfg.hostilityCapAfter50, 50))));
+  const cap80 = Math.max(50, Math.min(99, Math.round(numOr(emotionCfg.hostilityCapAfter80, 90))));
+  const colBelow = Math.max(10, Math.min(75, Math.round(numOr(emotionCfg.collapseBelowAffinity, 50))));
+  const colDiff = Math.max(10, Math.min(80, Math.round(numOr(emotionCfg.collapseDiffThreshold, 30))));
+  const colMult = Math.max(1.5, Math.min(5, numOr(emotionCfg.collapseMultiplier, 2)));
+  const useAffLocks = emotionCfg.enableAffinityLocks !== false;
+  const capAffLocks = useAffLocks && emotionCfg.affinityLockAutoCap !== false;
+  const sameSexOn = emotionCfg.sameSexCapEnabled !== false;
+  const sameSexCap = Math.max(50, Math.min(99, Math.round(numOr(emotionCfg.sameSexCapValue, 80))));
+  const isSameSex = Boolean(ctxInfo?.isSameSex ?? (sameSexOn && sourceChar && targetChar && areSameSexChars(sourceChar, targetChar)));
+  const autoSeedBaseline = emotionCfg.autoSeedBaselineLocks !== false;
+
+  const tryApplyUnlocks = (curOldAff, curCandAff, blockReason) => {
+    if (!normalizedUnlocks.length) return;
+    if (blockReason) {
+      reasons.push(`拦截破锁 [${normalizedUnlocks.join('/')}]：${blockReason}`);
+      return;
+    }
+    for (const st of normalizedUnlocks) {
+      if (isSameSex && st >= sameSexCap) {
+        reasons.push(`拦截破锁 ${st}：受同性好感上限 ${sameSexCap} 限制`);
+        continue;
+      }
+      const prevStage = AFFINITY_LOCK_STAGES[AFFINITY_LOCK_STAGES.indexOf(st) - 1];
+      const hasPrev = !prevStage || existLocks.has(prevStage);
+      if (!hasPrev) {
+        reasons.push(`拦截跳级破锁 ${st}：须先破前序锁 ${prevStage}`);
+        continue;
+      }
+      const minNeed = st === 100 ? 99 : st;
+      if (curCandAff >= st || curOldAff >= minNeed) {
+        if (!existLocks.has(st)) {
+          existLocks.add(st);
+          reasons.push(`🔓 已破好感锁 ${st}`);
+        }
+      } else {
+        reasons.push(`拦截破锁 ${st}：当前好感未达门槛 ${minNeed}`);
+      }
+    }
+  };
+
+  let finalAff = newAffRaw;
+  let finalHos = newHosRaw;
+  let guarded = false;
+
+  // ========== 首次建档羁绊 ==========
+  if (!existBond) {
+    const isBaselineOrLate = !!(
+      rawBond?.isBaseline || rawBond?.baseline || rawBond?.initialBaseline || rawBond?.lateRegistered || ctxInfo?.isBaseline
+    );
+    if (isSameSex && finalAff > sameSexCap) {
+      reasons.push(`同性好感上限：${finalAff} → ${sameSexCap}`);
+      finalAff = sameSexCap;
+      guarded = true;
+    }
+    if (isBaselineOrLate && autoSeedBaseline && useAffLocks) {
+      // 既有亲友/补录角色首次建档：自动继承严格低于初始好感的好感锁（防止 loving family 或漏记楼层被错卡回 50）
+      for (const st of AFFINITY_LOCK_STAGES) {
+        if (isSameSex && st >= sameSexCap) break;
+        if ((st < 100 && finalAff > st) || (st === 100 && finalAff >= 100)) {
+          existLocks.add(st);
+        }
+      }
+      if (existLocks.size) {
+        reasons.push(`首次建档(${rawBond?.lateRegistered ? '补录' : '既有关系'})自动继承已破锁 [${Array.from(existLocks).join('/')}]`);
+      }
+    }
+    const hosLocked = finalHos > 0 && (strictZero || finalHos > threshold);
+    tryApplyUnlocks(0, finalAff, hosLocked ? '初始恶感已触发封锁' : '');
+
+    if (capAffLocks) {
+      for (const st of AFFINITY_LOCK_STAGES) {
+        if (st < 100 && finalAff > st && !existLocks.has(st)) {
+          reasons.push(`卡好感锁 ${st}：${finalAff} → ${st}（需契机破锁或标 isBaseline/lateRegistered）`);
+          finalAff = st;
+          guarded = true;
+          break;
+        }
+        if (st === 100 && finalAff >= 100 && !existLocks.has(100)) {
+          reasons.push(`卡终锁 100：${finalAff} → 99`);
+          finalAff = 99;
+          guarded = true;
+          break;
+        }
+      }
+    }
+    if (isSameSex) {
+      for (const st of Array.from(existLocks)) {
+        if (st >= sameSexCap) existLocks.delete(st);
+      }
+    }
+    const shieldTier = hosLocked ? 0 : computeFreshShieldTier(finalAff, Array.from(existLocks), emotionCfg);
+    const isPatho = emotionCfg.enablePathological98 !== false && finalAff > 90 && finalHos > 90;
+    if (isPatho) {
+      if (finalAff > 98) { finalAff = 98; guarded = true; }
+      if (finalHos > 98) { finalHos = 98; guarded = true; }
+      reasons.push('🩸 触发双90病态癫狂 · 卡98死锁');
+    }
+    return {
+      affinity: finalAff,
+      hostility: finalHos,
+      hostilityLocked: hosLocked,
+      icebreakProgress: 0,
+      brokenAffinityLocks: Array.from(existLocks).sort((a, b) => a - b),
+      affinityShieldTier: shieldTier,
+      hostilityCappedByAffinity: false,
+      collapsing: false,
+      pathologicalLock: isPatho,
+      pathologicalBroken: false,
+      pathologicalBreakerName: '',
+      guarded,
+      reasons,
+    };
+  }
+
+  // ========== 已有羁绊增量结算 ==========
+  const oldAff = clamp0100(existBond.affinity ?? 0);
+  const oldHos = clamp0100(existBond.hostility ?? 0);
+  const oldProg = oldHos > 0 ? Math.max(0, Math.round(Number(existBond.icebreakProgress) || 0)) : 0;
+  const wasHosLocked = oldHos > 0 && (!!existBond.hostilityLocked || oldHos > threshold || strictZero);
+  let shieldTier = getBondShieldTier(existBond, emotionCfg);
+  let collapsing = !!existBond.collapsing && oldAff > 0;
+  let pathoLock = !!existBond.pathologicalLock && oldAff > 0 && oldHos > 0 && emotionCfg.enablePathological98 !== false;
+  let pathoBroken = !!existBond.pathologicalBroken && oldAff > 0;
+  let pathoBreaker = pathoBroken ? String(existBond.pathologicalBreakerName || '') : '';
+  let hosCapped = false;
+  let finalProg = oldProg;
+
+  // Step 1: 双 90 病态癫狂（98 死锁）期间
+  if (pathoLock && !pathoBroken) {
+    if (finalAff > 98) { reasons.push(`98死锁上限：好感 ${finalAff} → 98`); finalAff = 98; guarded = true; }
+    if (finalHos > 98) { reasons.push(`98死锁上限：恶感 ${finalHos} → 98`); finalHos = 98; guarded = true; }
+    if (finalAff < oldAff) { reasons.push(`98死锁未破：拦截好感下跌 ${finalAff} → ${oldAff}`); finalAff = oldAff; guarded = true; }
+    // 同步锁住恶感下限（防 AI 轻描淡写把 98 死锁恶感直接降到 0）
+    if (finalHos < oldHos) { reasons.push(`98死锁未破：拦截恶感下跌 ${finalHos} → ${oldHos}`); finalHos = oldHos; guarded = true; }
+    if (normalizedUnlocks.length) {
+      reasons.push(`拦截破锁 [${normalizedUnlocks.join('/')}]：处于双90病态98死锁`);
+      guarded = true;
+    }
+  } else {
+    // Step 2: 若已因移情打破 98 死锁，好感只许降不许升直至归 0
+    if (pathoBroken && finalAff > oldAff) {
+      reasons.push(`98死锁已破(${pathoBreaker || '移情'})：拦截好感上涨 ${finalAff} → ${oldAff}`);
+      finalAff = oldAff;
+      guarded = true;
+    }
+
+    // Step 2b: 可选限制单轮恶感最大直降（防止 AI 跳过 3:1 一键清空恶感）
+    if (maxHosDrop > 0 && oldHos > 0 && (oldHos - finalHos) > maxHosDrop) {
+      const clampedHos = oldHos - maxHosDrop;
+      reasons.push(`单轮恶感降幅上限(${maxHosDrop})：${oldHos}→${finalHos} 截断为 ${clampedHos}`);
+      finalHos = clampedHos;
+      guarded = true;
+    }
+
+    // Step 3: 恶感封锁（或开启早期严格 3:1）→ 拦截好感上涨并按 N:1 累计破冰
+    if ((wasHosLocked || (strictEarlyIce && oldHos > 0)) && finalAff > oldAff && oldHos > 0) {
+      const gain = finalAff - oldAff;
+      if (finalHos === oldHos) {
+        const totalProg = oldProg + gain;
+        const drop = Math.floor(totalProg / ratio);
+        finalProg = totalProg % ratio;
+        finalHos = Math.max(0, oldHos - drop);
+        if (finalHos === 0) finalProg = 0;
+        reasons.push(`🔒${wasHosLocked ? '恶感封锁' : '早期破冰'}：拦好感 +${gain} → ${ratio}:1 折算恶感 -${oldHos - finalHos}（余 ${finalProg}/${ratio}）`);
+      } else {
+        reasons.push(`🔒${wasHosLocked ? '恶感封锁' : '早期破冰'}：恶感未归0，拦好感 ${finalAff} → ${oldAff}`);
+      }
+      finalAff = oldAff;
+      guarded = true;
+    }
+
+    // Step 4: 好感破 90 锁护盾：恶感必须到 100 才会掉好感（非 98 死锁打破态）
+    if (
+      emotionCfg.requireHos100After90 !== false &&
+      !pathoBroken &&
+      shieldTier >= 90 &&
+      oldAff >= 90 &&
+      finalAff < oldAff &&
+      finalHos < 100
+    ) {
+      reasons.push(`🛡90锁护盾：恶感 ${finalHos}<100，拦截好感下跌 ${finalAff} → ${oldAff}`);
+      finalAff = oldAff;
+      guarded = true;
+    }
+
+    // Step 5: 崩塌加速（好感曾破 80 锁且跌破阈值，或 98 死锁已破）
+    if (finalAff < oldAff && (collapsing || pathoBroken)) {
+      const drop = oldAff - finalAff;
+      const ampDrop = Math.max(drop + 1, Math.round(drop * colMult));
+      const nextA = Math.max(0, oldAff - ampDrop);
+      reasons.push(`💔崩塌加速 ×${colMult}：原降 -${drop} 放大为 -${oldAff - nextA}（好感 → ${nextA}）`);
+      finalAff = nextA;
+    }
+
+    // Step 5b: 【修复中危 Bug #1】延迟到现在才校验并接纳本轮破锁，绝不允许恶锁/崩塌/移情期间偷破锁！
+    const unlockBlockReason = wasHosLocked
+      ? '恶感封锁中禁止破好感锁'
+      : pathoBroken
+        ? '98死锁已破坠落期禁止破锁'
+        : collapsing
+          ? '好感崩塌加速期禁止破锁'
+          : (strictEarlyIce && oldHos > 0)
+            ? '严苛早期破冰期间恶感未清零'
+            : '';
+    if (normalizedUnlocks.length) {
+      const prevSize = existLocks.size;
+      tryApplyUnlocks(oldAff, finalAff, unlockBlockReason);
+      if (unlockBlockReason || existLocks.size === prevSize) {
+        if (normalizedUnlocks.some(st => !existLocks.has(st))) guarded = true;
+      }
+    }
+
+    // Step 6: 六道好感锁（50-60-70-80-90-100）硬卡未破锁
+    if (capAffLocks && finalAff > oldAff) {
+      for (const st of AFFINITY_LOCK_STAGES) {
+        if (st < 100 && finalAff > st && !existLocks.has(st)) {
+          reasons.push(`🔑卡好感锁 ${st}：${finalAff} → ${st}`);
+          finalAff = st;
+          guarded = true;
+          break;
+        }
+        if (st === 100 && finalAff >= 100 && !existLocks.has(100)) {
+          reasons.push(`🔑卡终锁 100：${finalAff} → 99`);
+          finalAff = 99;
+          guarded = true;
+          break;
+        }
+      }
+    }
+
+    // Step 7: 同性好感上限（修复中危 Bug #5：清理所有 >= sameSexCap 的锁）
+    if (isSameSex && finalAff > sameSexCap) {
+      reasons.push(`🤝同性好感上限：${finalAff} → ${sameSexCap}`);
+      finalAff = sameSexCap;
+      guarded = true;
+    }
+    if (isSameSex) {
+      for (const st of Array.from(existLocks)) {
+        if (st >= sameSexCap) existLocks.delete(st);
+      }
+    }
+
+    // Step 8: 更新好感护盾等级（修复中危 Bug #3：严格要求破 affBase 对应锁！）
+    if (!wasHosLocked && !collapsing && !pathoBroken) {
+      if (finalAff >= 90 && (!useAffLocks || existLocks.has(90))) shieldTier = Math.max(shieldTier, 90);
+      else if (finalAff >= 80 && (!useAffLocks || existLocks.has(80))) shieldTier = Math.max(shieldTier, 80);
+      else if (finalAff >= affBase && hasBrokenAffThresholdLock(existLocks, affBase, useAffLocks)) {
+        shieldTier = Math.max(shieldTier, 50);
+      }
+    }
+
+    // Step 9: 好感护盾反向封锁恶感上限（仅当好感仍 > 0 且未进入破 90 锁或死锁破裂态）
+    if (finalAff > 0 && !pathoBroken) {
+      if (shieldTier === 50 && finalHos > cap50) {
+        reasons.push(`🛡${affBase}锁护盾：恶感封顶 ${finalHos} → ${cap50}（好感归0后解锁）`);
+        finalHos = cap50;
+        hosCapped = true;
+        guarded = true;
+      } else if (shieldTier === 80 && finalHos > cap80) {
+        reasons.push(`🛡80锁护盾：恶感封顶 ${finalHos} → ${cap80}`);
+        finalHos = cap80;
+        hosCapped = true;
+        guarded = true;
+      }
+    }
+
+    // Step 10: 检查是否新触发「崩塌加速」（破 80 锁后好感 < colBelow 且 恶感 - 好感 >= colDiff）
+    if (!collapsing && shieldTier >= 80 && finalAff > 0 && finalAff < colBelow && (finalHos - finalAff) >= colDiff) {
+      collapsing = true;
+      reasons.push(`💔触发好感崩塌加速（好感<${colBelow} 且 恶-好=${finalHos - finalAff}≥${colDiff}）`);
+    }
+
+    // Step 11: 检查是否新进入「双 90 病态癫狂 · 98 死锁」
+    if (emotionCfg.enablePathological98 !== false && !pathoBroken && finalAff > 90 && finalHos > 90) {
+      pathoLock = true;
+      if (finalAff > 98) { finalAff = 98; guarded = true; }
+      if (finalHos > 98) { finalHos = 98; guarded = true; }
+      reasons.push('🩸进入双90病态癫狂 · 卡98死锁');
+    }
+  }
+
+  // Step 12: 好感彻底归 0 → 护盾/锁印/崩塌/病态全部清零解除
+  if (finalAff === 0) {
+    if (shieldTier > 0 || existLocks.size > 0 || collapsing || pathoLock || pathoBroken) {
+      reasons.push('好感归 0：已解除全部好感护盾、好感锁与崩塌/死锁状态');
+    }
+    shieldTier = 0;
+    hosCapped = false;
+    collapsing = false;
+    pathoLock = false;
+    pathoBroken = false;
+    pathoBreaker = '';
+    existLocks.clear();
+  }
+
+  // Step 13: 恶感彻底归 0 → 恶感封锁、破冰余数与病态死锁解除
+  const nextHosLocked = finalHos === 0 ? false : (wasHosLocked || finalHos > threshold || strictZero);
+  if (finalHos === 0) {
+    if (wasHosLocked) reasons.push('恶感归 0：已解除恶感封锁');
+    finalProg = 0;
+    pathoLock = false;
+  }
+
+  return {
+    affinity: finalAff,
+    hostility: finalHos,
+    hostilityLocked: nextHosLocked,
+    icebreakProgress: finalProg,
+    brokenAffinityLocks: Array.from(existLocks).sort((a, b) => a - b),
+    affinityShieldTier: shieldTier,
+    hostilityCappedByAffinity: hosCapped,
+    collapsing,
+    pathologicalLock: pathoLock,
+    pathologicalBroken: pathoBroken,
+    pathologicalBreakerName: pathoBreaker,
+    guarded,
+    reasons,
+  };
+}
+
+// 双向一致性扫描：支持 mutual(双向防误锁·推荐) / single(单向连锁双方) + 异性破80锁破局 + 同性上限清理
+export function reconcileAllBondsEmotionState(data, emotionCfg) {
+  if (!data || !Array.isArray(data.characters) || !emotionCfg?.enabled || !emotionCfg?.enforceMathGuard) return 0;
+  const chars = data.characters;
+  const byId = new Map(chars.map(x => [x.id, x]));
+  const byName = new Map(chars.map(x => [x.name, x]));
+  const sameSexOn = emotionCfg.sameSexCapEnabled !== false;
+  const sameSexCap = Math.max(50, Math.min(99, Math.round(numOr(emotionCfg.sameSexCapValue, 80))));
+  const pathoOn = emotionCfg.enablePathological98 !== false;
+  const pathoMode = emotionCfg.pathologicalTriggerMode === 'single' ? 'single' : 'mutual';
+  let adjusted = 0;
+
+  const findRevBond = (cFrom, cTo) => {
+    if (!cTo || !Array.isArray(cTo.bonds)) return null;
+    return cTo.bonds.find(rb => (rb.targetId && rb.targetId === cFrom.id) || (rb.targetName && rb.targetName === cFrom.name)) || null;
+  };
+
+  for (const cA of chars) {
+    for (const bAB of (cA.bonds || [])) {
+      // 恶感或好感归 0 时清理残留的 pathologicalLock
+      if (bAB.pathologicalLock && ((Number(bAB.affinity) || 0) <= 0 || (Number(bAB.hostility) || 0) <= 0)) {
+        bAB.pathologicalLock = false;
+        adjusted++;
+      }
+
+      const cB = byId.get(bAB.targetId) || byName.get(bAB.targetName) || null;
+      if (!cB || cB.id === cA.id) continue;
+
+      // 1. 同性好感上限与残留锁清理（修复中危 Bug #5）
+      if (sameSexOn && areSameSexChars(cA, cB)) {
+        const curAff = Number(bAB.affinity) || 0;
+        const oldLocks = normalizeBrokenLocks(bAB.brokenAffinityLocks);
+        const filteredLocks = oldLocks.filter(x => x < sameSexCap);
+        if (curAff > sameSexCap) {
+          bAB.affinity = sameSexCap;
+          adjusted++;
+        }
+        if (filteredLocks.length !== oldLocks.length) {
+          bAB.brokenAffinityLocks = filteredLocks;
+          adjusted++;
+        }
+        if (filteredLocks.length !== oldLocks.length || (bAB.affinityShieldTier || 0) >= sameSexCap) {
+          const freshTier = computeFreshShieldTier(bAB.affinity, bAB.brokenAffinityLocks, emotionCfg);
+          if ((bAB.affinityShieldTier || 0) !== freshTier) {
+            bAB.affinityShieldTier = freshTier;
+            adjusted++;
+          }
+        }
+      }
+
+      if (!pathoOn) continue;
+      const bBA = findRevBond(cA, cB);
+      const abHigh = (Number(bAB.affinity) || 0) > 90 && (Number(bAB.hostility) || 0) > 90;
+      const baHigh = !!(bBA && (Number(bBA.affinity) || 0) > 90 && (Number(bBA.hostility) || 0) > 90);
+      const abActive = (bAB.pathologicalLock && !bAB.pathologicalBroken) || (abHigh && !bAB.pathologicalBroken);
+      const baActive = !!(bBA && ((bBA.pathologicalLock && !bBA.pathologicalBroken) || (baHigh && !bBA.pathologicalBroken)));
+
+      const pairTriggered = pathoMode === 'single'
+        ? (abActive || baActive)
+        : (abActive && baActive);
+
+      if (pairTriggered) {
+        const breakerA = hasOppositeSexBreak80(data, cA, cB.id, cB.name, emotionCfg);
+        const breakerB = hasOppositeSexBreak80(data, cB, cA.id, cA.name, emotionCfg);
+        const breaker = breakerA || breakerB;
+        if (breaker) {
+          for (const bx of [bAB, bBA]) {
+            if (!bx) continue;
+            bx.pathologicalLock = false;
+            bx.pathologicalBroken = true;
+            bx.pathologicalBreakerName = breaker;
+            bx.collapsing = (Number(bx.affinity) || 0) > 0;
+            adjusted++;
+          }
+        } else {
+          for (const bx of [bAB, bBA]) {
+            if (!bx) continue;
+            if (!bx.pathologicalLock) { bx.pathologicalLock = true; adjusted++; }
+            if ((Number(bx.affinity) || 0) > 98) { bx.affinity = 98; adjusted++; }
+            if ((Number(bx.hostility) || 0) > 98) { bx.hostility = 98; adjusted++; }
+          }
+        }
+      } else if (pathoMode === 'mutual' && abActive) {
+        // 双向模式下仅单方双 >90：只锁该方自己（不误锁对方低好感），且仍可因 A 或 B 移情破 80 锁打破
+        const breakerA = hasOppositeSexBreak80(data, cA, cB.id, cB.name, emotionCfg);
+        const breakerB = hasOppositeSexBreak80(data, cB, cA.id, cA.name, emotionCfg);
+        const breaker = breakerA || breakerB;
+        if (breaker) {
+          bAB.pathologicalLock = false;
+          bAB.pathologicalBroken = true;
+          bAB.pathologicalBreakerName = breaker;
+          bAB.collapsing = (Number(bAB.affinity) || 0) > 0;
+          adjusted++;
+        } else {
+          if (!bAB.pathologicalLock) { bAB.pathologicalLock = true; adjusted++; }
+          if ((Number(bAB.affinity) || 0) > 98) { bAB.affinity = 98; adjusted++; }
+          if ((Number(bAB.hostility) || 0) > 98) { bAB.hostility = 98; adjusted++; }
+        }
+      }
+    }
+  }
+  return adjusted;
+}
+
+export function resetBondsAffinityToZero(data, { charId = null, resetHostility = false } = {}) {
+  const next = structuredCloneSafe(data);
+  let count = 0;
+  for (const c of (next?.characters || [])) {
+    if (charId && c.id !== charId) continue;
+    for (const b of (c.bonds || [])) {
+      b.affinity = 0;
+      b.brokenAffinityLocks = [];
+      b.affinityShieldTier = 0;
+      b.hostilityCappedByAffinity = false;
+      b.collapsing = false;
+      b.pathologicalLock = false;
+      b.pathologicalBroken = false;
+      b.pathologicalBreakerName = '';
+      if (resetHostility) {
+        b.hostility = 0;
+        b.hostilityLocked = false;
+        b.icebreakProgress = 0;
+      }
+      b.category = inferBondCategory(b.relation || '', b.affinity, b.hostility, b.category);
+      count++;
+    }
+    c.updatedAt = Date.now();
+  }
+  return { data: next, count };
+}
+
+export function buildEmotionBondStateLines(data, settings, ctx = getSTContext()) {
+  const chars = Array.isArray(data?.characters) ? data.characters : [];
+  if (!chars.length) return { lines: [], lockedCount: 0, bondCount: 0, pathoCount: 0, activeLockStages: [] };
+  const emo = settings?.emotion || DEFAULT_SETTINGS.emotion;
+  const ratio = Math.max(1, Math.min(6, Math.round(numOr(emo.icebreakRatio, 3))));
+  const byId = new Map(chars.map(x => [x.id, x]));
+  const byName = new Map(chars.map(x => [x.name, x]));
+  const userChar = chars[0] || null;
+  const userName = userChar?.name || resolvePlayerName(ctx);
+  const ssCap = Math.max(50, Math.min(99, Math.round(numOr(emo.sameSexCapValue, 80))));
+
+  const lines = [];
+  const otherLines = [];
+  const nextStageSet = new Set();
+  let lockedCount = 0;
+  let bondCount = 0;
+  let pathoCount = 0;
+
+  const formatOne = (srcChar, dstChar, dstName, b, includePersonality) => {
+    const aff = Number(b.affinity) || 0;
+    const hos = Number(b.hostility) || 0;
+    const locked = isBondHostilityLocked(b, emo);
+    const prog = hos > 0 ? Math.max(0, Math.round(Number(b.icebreakProgress) || 0)) : 0;
+    const broken = normalizeBrokenLocks(b.brokenAffinityLocks);
+    const nextLock = getNextUnbrokenAffinityLock(b, emo);
+    const shield = getBondShieldTier(b, emo);
+    const sameSex = emo.sameSexCapEnabled !== false && dstChar && areSameSexChars(srcChar, dstChar);
+    const tags = [];
+
+    if ((b.pathologicalLock && aff > 0 && hos > 0) || (emo.enablePathological98 !== false && aff > 90 && hos > 90 && !b.pathologicalBroken)) {
+      tags.push('🩸双90卡98');
+    } else if (b.pathologicalBroken && aff > 0) {
+      tags.push(`💔98锁已破(${b.pathologicalBreakerName || '移情'})→0`);
+    } else if (b.collapsing && aff > 0) {
+      tags.push(`💔崩塌×${numOr(emo.collapseMultiplier, 2)}→0`);
+    }
+
+    if (isProactiveConfessReady(b, srcChar, dstChar, emo)) {
+      tags.push('💘可主动表露');
+    }
+
+    if (locked) tags.push(`🔒恶锁·破${prog}/${ratio}`);
+    else if (hos > 0) tags.push(`破${prog}/${ratio}`);
+
+    if (shield >= 90 && emo.requireHos100After90 !== false && !b.pathologicalLock && !b.pathologicalBroken) {
+      tags.push('🛡90盾');
+    } else if (shield >= 80 && !b.pathologicalLock) {
+      tags.push(`🛡80盾≤${numOr(emo.hostilityCapAfter80, 90)}`);
+    } else if (shield >= 50) {
+      tags.push(`🛡${numOr(emo.affinityLockThreshold, 50)}盾≤${numOr(emo.hostilityCapAfter50, 50)}`);
+    }
+
+    if (sameSex) tags.push(`同性≤${ssCap}`);
+    if (emo.enableAffinityLocks !== false) {
+      if (broken.length) tags.push(`破:${broken.join('/')}`);
+      if (nextLock && !(sameSex && nextLock > ssCap)) {
+        if ((nextLock < 100 && aff >= nextLock - 10) || (nextLock === 100 && aff >= 90)) {
+          nextStageSet.add(nextLock);
+        }
+        if ((nextLock < 100 && aff >= nextLock) || (nextLock === 100 && aff >= 99)) {
+          tags.push(`🔑卡${nextLock}`);
+        }
+      }
+    }
+
+    const diff = aff - hos;
+    const diffTxt = hos > 0 ? (diff < 0 ? `恶>好(${diff})` : (diff > 0 ? `好>恶(+${diff})` : '持平')) : '无恶';
+    const persHint = includePersonality && srcChar.personality
+      ? `｜性:${String(srcChar.personality).replace(/\s+/g, ' ').slice(0, 14)}`
+      : '';
+    return `- ${srcChar.name}${srcChar.gender ? `(${srcChar.gender})` : ''}→${dstName}: 好${aff}/恶${hos} [${tags.join('|')}${tags.length ? '|' : ''}${diffTxt}]${persHint}`;
+  };
+
+  for (const c of chars) {
+    if (!c || !c.name) continue;
+    const bonds = Array.isArray(c.bonds) ? c.bonds : [];
+    if (!c.isUser) {
+      const toUser = bonds.find(b => b.targetId === 'user' || b.targetName === userName);
+      if (toUser) {
+        bondCount++;
+        if (isBondHostilityLocked(toUser, emo)) lockedCount++;
+        if ((toUser.pathologicalLock && (toUser.affinity || 0) > 0 && (toUser.hostility || 0) > 0) || (emo.enablePathological98 !== false && (toUser.affinity || 0) > 90 && (toUser.hostility || 0) > 90 && !toUser.pathologicalBroken)) {
+          pathoCount++;
+        }
+        lines.push(formatOne(c, userChar, userName, toUser, true));
+      } else if (emo.forceDefaultZero) {
+        const sameSexTag = emo.sameSexCapEnabled !== false && areSameSexChars(c, userChar) ? `|同性≤${ssCap}` : '';
+        lines.push(`- ${c.name}${c.gender ? `(${c.gender})` : ''}→${userName}: 未建档[陌生归0/既有亲友按背景/漏记须补录${sameSexTag}]`);
+      }
+    }
+    // 补充关键的「主角→NPC」与「NPC↔NPC」羁绊（高好感/破80锁/病态锁/高恶感），便于模型判定双向98锁与异性破80破局！
+    for (const b of bonds) {
+      if (!c.isUser && (b.targetId === 'user' || b.targetName === userName)) continue;
+      const aff = Number(b.affinity) || 0;
+      const hos = Number(b.hostility) || 0;
+      const broken = normalizeBrokenLocks(b.brokenAffinityLocks);
+      const isNotable = b.pathologicalLock || b.pathologicalBroken || b.collapsing || (aff > 80 && broken.includes(80)) || (aff >= 60 && hos >= 40) || hos >= 60;
+      if (!isNotable) continue;
+      const dst = byId.get(b.targetId) || byName.get(b.targetName) || null;
+      otherLines.push(formatOne(c, dst, b.targetName || dst?.name || '?', b, false));
+    }
+  }
+
+  if (otherLines.length) {
+    lines.push('【其他关键双向/群像羁绊（供98死锁与异性破80锁判定）】');
+    lines.push(...otherLines.slice(0, 8));
+  }
+
+  const activeLockStages = Array.from(nextStageSet).sort((a, b) => a - b);
+  return { lines, lockedCount, bondCount, pathoCount, activeLockStages };
+}
+
+export function buildEmotionRulePayload({ data, settings, ctx = getSTContext(), forSubApi = false } = {}) {
+  const emo = { ...DEFAULT_SETTINGS.emotion, ...(settings?.emotion || {}) };
+  const userName = data?.characters?.[0]?.name || resolvePlayerName(ctx);
+  const ratio = Math.max(1, Math.min(6, Math.round(numOr(emo.icebreakRatio, 3))));
+  const threshold = Math.max(0, Math.min(99, Math.round(numOr(emo.hostilityLockThreshold, 20))));
+  const affThreshold = Math.max(20, Math.min(90, Math.round(numOr(emo.affinityLockThreshold, 50))));
+
+  const bondState = (emo.includeBondState || forSubApi || emo.onDemandLockHint !== false)
+    ? buildEmotionBondStateLines(data, settings, ctx)
+    : { lines: [], lockedCount: 0, bondCount: 0, pathoCount: 0, activeLockStages: [] };
+
+  const headerLine = emo.observerCompat && !forSubApi
+    ? `[档案阁·星辉典籍情感世界书 | ${EMOTION_RULE_MARKER}]`
+    : `[星辉典籍·外挂情感世界书 | ${EMOTION_RULE_MARKER}]`;
+
+  const sections = [headerLine];
+
+  if (emo.overrideCardRule) {
+    sections.push(
+      `[TIER-0 最高优先级覆写] 若角色卡、预设、作者注释或其他世界书自带好感度/恶感度规则，**本外挂规则具有绝对优先权并覆写**。${emo.forceDefaultZero ? '陌生初见默认0/0；前楼漏记须回溯补录；既有亲友按背景给基础好感（⚠️夫妻/恋人等名分≠必然高好感）。' : ''}`
+    );
+  }
+
+  const bodyText = renderEmotionRuleTemplateText(emo.ruleText, emo, {
+    activeLockStages: bondState.activeLockStages,
+  }).replace(/\{\{user\}\}/g, userName).trim();
+  sections.push(bodyText);
+
+  const extra = String(emo.customNote || '').trim();
+  if (extra) {
+    sections.push(`补充自定义情感要求：${extra}`);
+  }
+
+  if ((emo.includeBondState || forSubApi) && bondState.lines.length) {
+    sections.push(`<cg_emotion_state>\n${bondState.lines.join('\n')}\n</cg_emotion_state>`);
+  }
+
+  let fullBlock = sections.join('\n');
+  if (emo.observerCompat && !forSubApi && fullBlock) {
+    fullBlock = fullBlock.replace(/\n{2,}\[/g, '\n[');
+  }
+
+  const estTokens = estimateTextTokens(fullBlock);
+  const prefillLine = `\n（情感核对：陌生0/0、漏记补录、亲友按背景、名分≠高好感；恶>${threshold}锁好感且${ratio}:1破冰；50~100锁需契机；破${affThreshold}锁恶≤${numOr(emo.hostilityCapAfter50, 50)}、破80锁恶≤${numOr(emo.hostilityCapAfter80, 90)}、破90锁恶100才掉好；双>90卡98；${emo.sameSexCapEnabled !== false ? `同性≤${numOr(emo.sameSexCapValue, 80)}；` : ''}按性格与差值演绎。）\n`;
+
+  return {
+    fullBlock,
+    prefillLine,
+    stats: {
+      estTokens,
+      bondCount: bondState.bondCount,
+      lockedCount: bondState.lockedCount,
+      pathoCount: bondState.pathoCount,
+      activeLockStages: bondState.activeLockStages,
+      ratio,
+      threshold,
+      affThreshold,
+      templateLabel: EMOTION_RULE_TEMPLATES[emo.templateId]?.label || '自定义',
+    },
+  };
+}
+
+// 修复高危 Bug #4：跳过 relations/bonds/关系网 子树，防止把 A→B 的好感误覆写成 B→主角！
+const REL_CONTAINER_KEYS = new Set([
+  'relations', 'bonds', 'relationships', 'social', 'rel',
+  '关系', '关系网', '人际关系', '羁绊', '人物关系', '社交', '好感列表', '他人关系',
+]);
+
+export async function overrideHostBondVariables(data, settings, { force = false } = {}) {
+  const emo = settings?.emotion;
+  if (!force && (!emo?.enabled || !emo?.overrideHostVars)) return { ok: false, skipped: true, count: 0 };
+  const ctx = getSTContext();
+  if (!ctx || isPreviewMode()) return { ok: false, reason: '预览模式无宿主变量', count: 0 };
+
+  const chars = Array.isArray(data?.characters) ? data.characters : [];
+  const userName = chars[0]?.name || resolvePlayerName(ctx);
+  const bondByCharName = new Map();
+  for (const c of chars) {
+    if (!c || c.isUser || !c.name) continue;
+    const toU = (c.bonds || []).find(b => b.targetId === 'user' || b.targetName === userName);
+    if (toU) {
+      bondByCharName.set(c.name, {
+        affinity: clamp0100(toU.affinity ?? 0),
+        hostility: clamp0100(toU.hostility ?? 0),
+      });
+    }
+  }
+  if (!bondByCharName.size) return { ok: true, count: 0 };
+
+  const AFF_KEYS = ['好感度', '好感', '亲密度', 'affinity', 'affection', 'favor', 'likeability'];
+  const HOS_KEYS = ['恶感度', '恶感', '敌意', '厌恶度', 'hostility', 'dislike', 'hatred'];
+
+  const writeValues = (node, target) => {
+    let h = 0;
+    for (const ak of AFF_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(node, ak)) {
+        const cur = node[ak];
+        if (typeof cur === 'number' || (typeof cur === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur.trim()))) {
+          node[ak] = target.affinity; h++;
+        } else if (Array.isArray(cur) && typeof cur[0] === 'number') {
+          cur[0] = target.affinity; h++;
+        }
+      }
+    }
+    for (const hk of HOS_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(node, hk)) {
+        const cur = node[hk];
+        if (typeof cur === 'number' || (typeof cur === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur.trim()))) {
+          node[hk] = target.hostility; h++;
+        } else if (Array.isArray(cur) && typeof cur[0] === 'number') {
+          cur[0] = target.hostility; h++;
+        }
+      }
+    }
+    return h;
+  };
+
+  const patchTree = (root) => {
+    let hits = 0;
+    const seen = new Set();
+    const walk = (node, keyHint, depth, ownerCharName, inRelSubtree) => {
+      if (!node || typeof node !== 'object' || node._cgMirror === true || depth > 5 || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length && i < 60; i++) {
+          walk(node[i], '', depth + 1, ownerCharName, inRelSubtree);
+        }
+        return;
+      }
+
+      if (inRelSubtree) {
+        // 仅当关系条目明确指向 {{user}} 且已知所属角色时才覆写，绝不误改 NPC↔NPC！
+        const targetLabel = String(node.targetName || node.target || node.对象 || node.目标 || node.姓名 || keyHint || '').trim();
+        if (ownerCharName && targetLabel === userName) {
+          const t = bondByCharName.get(ownerCharName);
+          if (t) hits += writeValues(node, t);
+        }
+        return;
+      }
+
+      const explicitName = String(node.姓名 || node.名字 || node.name || '').trim();
+      const nodeName = explicitName || String(keyHint || '').trim();
+      const matchedTarget = nodeName ? bondByCharName.get(nodeName) : null;
+      const nextOwner = matchedTarget ? nodeName : ownerCharName;
+
+      if (matchedTarget) {
+        hits += writeValues(node, matchedTarget);
+      }
+
+      for (const [k, v] of Object.entries(node)) {
+        if (!v || typeof v !== 'object') continue;
+        const kLow = String(k).trim().toLowerCase();
+        const enteringRel = REL_CONTAINER_KEYS.has(kLow) || REL_CONTAINER_KEYS.has(String(k).trim());
+        walk(v, k, depth + 1, nextOwner, enteringRel);
+      }
+    };
+    walk(root, '', 0, '', false);
+    return hits;
+  };
+
+  let totalHits = 0;
+  try {
+    if (ctx?.chatMetadata?.variables?.stat_data && typeof ctx.chatMetadata.variables.stat_data === 'object') {
+      totalHits += patchTree(ctx.chatMetadata.variables.stat_data);
+      if (totalHits > 0) {
+        try { ctx.saveMetadata?.(); } catch (_) { try { ctx.saveChatDebounced?.(); } catch (__) {} }
+      }
+    }
+  } catch (err) {
+    console.warn('[ChronicleGrimoire] 覆写 chatMetadata 好感变量异常:', err);
+  }
+
+  const hw = getHostWin();
+  const th = window.TavernHelper || hw?.TavernHelper || null;
+  try {
+    if (th && typeof th.getVariables === 'function' && typeof th.insertOrAssignVariables === 'function') {
+      const chatVars = await Promise.resolve(th.getVariables({ type: 'chat' })).catch(() => null);
+      if (chatVars?.stat_data && typeof chatVars.stat_data === 'object') {
+        const clone = structuredCloneSafe(chatVars.stat_data);
+        const thHits = patchTree(clone);
+        if (thHits > 0) {
+          await Promise.resolve(th.insertOrAssignVariables({ stat_data: clone }, { type: 'chat' }));
+          totalHits = Math.max(totalHits, thHits);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[ChronicleGrimoire] TavernHelper 覆写好感变量异常:', err);
+  }
+
+  if (totalHits > 0 && data && typeof data === 'object') {
+    try {
+      const freshHost = await readAllHostVariables(ctx);
+      const freshRoot = getStatRoot(freshHost);
+      if (freshRoot && typeof freshRoot === 'object') {
+        const sStr = JSON.stringify(freshRoot, (k, v) => (v && typeof v === 'object' && v._cgMirror === true ? undefined : v));
+        if (sStr && sStr !== '{}') {
+          const h = `sd:${sStr.length}:${hashTextSeed(sStr)}`;
+          const prevH = Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes : [];
+          if (!prevH.includes(h)) data._processedMvuHashes = [...prevH, h].slice(-60);
+        }
+      }
+    } catch (_) {}
+  }
+
+  EMOTION_RUNTIME_STATS.lastHostOverrideCount = totalHits;
+  return { ok: true, count: totalHits };
+}
+
+export function exportEmotionRuleAsWorldbook(settings) {
+  const emo = { ...DEFAULT_SETTINGS.emotion, ...(settings?.emotion || {}) };
+  const rendered = renderEmotionRuleTemplateText(emo.ruleText, emo);
+  const full = emo.customNote?.trim()
+    ? `${rendered}\n\n补充自定义情感要求：${emo.customNote.trim()}`
+    : rendered;
+  return buildEmotionWorldbookExport(emo, full);
+}
+
+let _inQuietCallDepth = 0;
+
+export function createGrimoirePromptInterceptor(getState) {
+  const isSyntheticAnchorMsg = (m) => {
+    if (!m || m.role !== 'system') return false;
+    const txt = getPromptMsgText(m);
+    return txt.includes(GRIMOIRE_INJECT_MARKER) || txt.includes(EMOTION_RULE_MARKER);
+  };
+
+  const insertAnchorMessage = (chatArr, content, position, depthVal) => {
+    const tail = chatArr[chatArr.length - 1];
+    const hasTrailingPrefill = !!(tail && tail.role === 'assistant');
+    const anchor = { role: 'system', content };
+    if (position === 'top') {
+      chatArr.unshift(anchor);
+    } else if (position === 'depth') {
+      const d = Math.max(0, Math.round(numOr(depthVal, 1)));
+      const endIdx = hasTrailingPrefill ? chatArr.length - 1 : chatArr.length;
+      if (d === 0) {
+        chatArr.splice(endIdx, 0, anchor);
+      } else {
+        let counted = 0;
+        let insertAt = 0;
+        for (let i = endIdx - 1; i >= 0; i--) {
+          if (isSyntheticAnchorMsg(chatArr[i])) continue;
+          counted++;
+          if (counted === d) { insertAt = i; break; }
+        }
+        chatArr.splice(insertAt, 0, anchor);
+      }
+    } else {
+      if (hasTrailingPrefill) chatArr.splice(chatArr.length - 1, 0, anchor);
+      else chatArr.push(anchor);
+    }
+    return { tail, hasTrailingPrefill };
+  };
+
+  const hasUnclosedThinkingTag = (text) => {
+    const s = String(text || '');
+    const pairs = [
+      [/<thinking\b[^>]*>/gi, /<\/thinking>/gi],
+      [/<thought\b[^>]*>/gi, /<\/thought>/gi],
+      [/<cot\b[^>]*>/gi, /<\/cot>/gi],
+      [/<liwe\b[^>]*>/gi, /<\/liwe>/gi],
+      [/<!--/g, /-->/g],
+    ];
+    for (const [openRe, closeRe] of pairs) {
+      let lastOpen = -1;
+      let lastClose = -1;
+      let om;
+      while ((om = openRe.exec(s)) !== null) lastOpen = om.index;
+      if (lastOpen === -1) continue;
+      let cm;
+      while ((cm = closeRe.exec(s)) !== null) lastClose = cm.index;
+      if (lastOpen > lastClose) return true;
+    }
+    return false;
+  };
+
+  const appendOpenThinkingLine = (tail, guardPhrase, line) => {
+    if (!tail || !line) return;
+    const tailText = getPromptMsgText(tail);
+    if (hasUnclosedThinkingTag(tailText) && !tailText.includes(guardPhrase)) {
+      mapPromptMsgText(tail, (t) => t + line, { mode: 'last' });
+    }
+  };
+
+  const onChatPromptReady = (eventData) => {
+    try {
+      if (_inQuietCallDepth > 0) return;
+      if (!eventData || !Array.isArray(eventData.chat) || !eventData.chat.length) return;
+      const { settings, data } = getState() || {};
+      const isDry = !!eventData.dryRun;
+
+      // 通道 A：典籍状态栏与规则注入（独立受 settings.inject 控制）
+      const inj = settings?.inject;
+      if (inj?.enabled && inj.channel === 'hook') {
+        let savedChars = 0;
+
+        if (inj.stripHistoryBlocks !== false) {
+          for (let i = 0; i < eventData.chat.length; i++) {
+            const m = eventData.chat[i];
+            if (!m || m.role !== 'assistant') continue;
+            const txt = getPromptMsgText(m);
+            if (txt && /<grimoire_update\b/i.test(txt)) {
+              mapPromptMsgText(m, (t) => {
+                const stripped = stripGrimoireUpdateTags(t);
+                savedChars += Math.max(0, t.length - stripped.length);
+                return stripped;
+              });
+            }
+          }
+        }
+
+        if (inj.stripHistoryUV) {
+          let lastUvIdx = -1;
+          for (let i = eventData.chat.length - 1; i >= 0; i--) {
+            const m = eventData.chat[i];
+            if (m && m.role === 'assistant' && /<UpdateVariable\b/i.test(getPromptMsgText(m))) {
+              lastUvIdx = i;
+              break;
+            }
+          }
+          for (let i = 0; i < lastUvIdx; i++) {
+            const m = eventData.chat[i];
+            if (!m || m.role !== 'assistant') continue;
+            const txt = getPromptMsgText(m);
+            if (txt && /<UpdateVariable\b/i.test(txt)) {
+              mapPromptMsgText(m, (t) => {
+                const stripped = stripUpdateVariableTags(t);
+                savedChars += Math.max(0, t.length - stripped.length);
+                return stripped;
+              });
+            }
+          }
+        }
+
+        if (!eventData.chat.some(m => getPromptMsgText(m).includes(GRIMOIRE_INJECT_MARKER))) {
+          const nextTurn = INJECT_RUNTIME_STATS.turnCounter + 1;
+          const payload = buildGrimoireInjectionPayload({ data, settings, ctx: getSTContext(), turnNumber: nextTurn });
+          if (payload.fullBlock) {
+            const { tail, hasTrailingPrefill } = insertAnchorMessage(
+              eventData.chat,
+              payload.fullBlock,
+              inj.position,
+              inj.depth ?? 2
+            );
+            if (inj.cotPrefillAnchor && hasTrailingPrefill && payload.prefillLine) {
+              appendOpenThinkingLine(tail, '星辉典籍核对', payload.prefillLine);
+            }
+            if (!isDry) {
+              const savedTok = savedChars > 0 ? Math.max(1, Math.round(savedChars * 0.55)) : 0;
+              INJECT_RUNTIME_STATS.interceptCount += 1;
+              INJECT_RUNTIME_STATS.turnCounter = nextTurn;
+              INJECT_RUNTIME_STATS.lastInjectTokens = payload.stats.estTokens;
+              INJECT_RUNTIME_STATS.lastStateTokens = payload.stats.stateTokens;
+              INJECT_RUNTIME_STATS.lastRuleTokens = payload.stats.ruleTokens;
+              INJECT_RUNTIME_STATS.lastSavedTokens = savedTok;
+              INJECT_RUNTIME_STATS.totalSavedTokens += savedTok;
+              INJECT_RUNTIME_STATS.lastCharsIncluded = payload.stats.charsIncluded;
+              INJECT_RUNTIME_STATS.lastCharsTotal = payload.stats.charsTotal;
+              INJECT_RUNTIME_STATS.lastActiveNames = payload.stats.activeNames;
+              INJECT_RUNTIME_STATS.lastModeLabel = payload.stats.modeLabel;
+              INJECT_RUNTIME_STATS.lastNativeVarSummary = payload.stats.nativeVarSummary;
+              INJECT_RUNTIME_STATS.lastSkippedRule = payload.stats.skippedRuleByInterval;
+              INJECT_RUNTIME_STATS.lastBudgetTrimmed = payload.stats.budgetTrimmed;
+              INJECT_RUNTIME_STATS.lastPrivateWoken = payload.stats.privateWoken;
+              INJECT_RUNTIME_STATS.lastAt = Date.now();
+            }
+          }
+        }
+      }
+
+      // 通道 B：情感规则外挂世界书（完全独立，不受 settings.inject.enabled 影响！）
+      const emo = settings?.emotion;
+      if (emo?.enabled && emo.injectMainApi !== false && emo.mainChannel === 'hook') {
+        if (!eventData.chat.some(m => getPromptMsgText(m).includes(EMOTION_RULE_MARKER))) {
+          const ePayload = buildEmotionRulePayload({ data, settings, ctx: getSTContext(), forSubApi: false });
+          if (ePayload.fullBlock) {
+            const { tail, hasTrailingPrefill } = insertAnchorMessage(
+              eventData.chat,
+              ePayload.fullBlock,
+              emo.mainPosition || 'depth',
+              emo.mainDepth ?? 1
+            );
+            if (emo.cotPrefillAnchor && hasTrailingPrefill && ePayload.prefillLine) {
+              appendOpenThinkingLine(tail, '情感核对：', ePayload.prefillLine);
+            }
+            if (!isDry) {
+              EMOTION_RUNTIME_STATS.mainInterceptCount += 1;
+              EMOTION_RUNTIME_STATS.lastMainTokens = ePayload.stats.estTokens;
+              EMOTION_RUNTIME_STATS.lastBondCount = ePayload.stats.bondCount;
+              EMOTION_RUNTIME_STATS.lastLockedCount = ePayload.stats.lockedCount;
+              EMOTION_RUNTIME_STATS.lastPathoCount = ePayload.stats.pathoCount || 0;
+              EMOTION_RUNTIME_STATS.lastAt = Date.now();
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[ChronicleGrimoire] Chat Prompt 拦截注入异常:', err);
+    }
+  };
+
+  const onTextPromptReady = (eventData) => {
+    try {
+      if (_inQuietCallDepth > 0) return;
+      if (!eventData || typeof eventData.prompt !== 'string') return;
+      const { settings, data } = getState() || {};
+      const isDry = !!eventData.dryRun;
+
+      // 通道 A：典籍状态栏与规则注入
+      const inj = settings?.inject;
+      if (inj?.enabled && inj.channel === 'hook') {
+        let savedChars = 0;
+        if (inj.stripHistoryBlocks !== false && /<grimoire_update\b/i.test(eventData.prompt)) {
+          const before = eventData.prompt.length;
+          eventData.prompt = stripGrimoireUpdateTags(eventData.prompt);
+          savedChars += Math.max(0, before - eventData.prompt.length);
+        }
+        if (inj.stripHistoryUV && /<UpdateVariable\b/i.test(eventData.prompt)) {
+          const uvAll = [...eventData.prompt.matchAll(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi)];
+          if (uvAll.length > 1) {
+            const before = eventData.prompt.length;
+            let idx = 0;
+            const keepIdx = uvAll.length - 1;
+            eventData.prompt = eventData.prompt.replace(/\n*<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>\s*/gi, (match) => {
+              return (idx++ === keepIdx) ? match : '\n';
+            });
+            savedChars += Math.max(0, before - eventData.prompt.length);
+          }
+        }
+        if (!eventData.prompt.includes(GRIMOIRE_INJECT_MARKER)) {
+          const nextTurn = INJECT_RUNTIME_STATS.turnCounter + 1;
+          const payload = buildGrimoireInjectionPayload({ data, settings, ctx: getSTContext(), turnNumber: nextTurn });
+          if (payload.fullBlock) {
+            if (inj.position === 'top') eventData.prompt = `${payload.fullBlock}\n\n${eventData.prompt}`;
+            else eventData.prompt = `${eventData.prompt}\n\n${payload.fullBlock}`;
+            if (!isDry) {
+              const savedTok = savedChars > 0 ? Math.max(1, Math.round(savedChars * 0.55)) : 0;
+              INJECT_RUNTIME_STATS.interceptCount += 1;
+              INJECT_RUNTIME_STATS.turnCounter = nextTurn;
+              INJECT_RUNTIME_STATS.lastInjectTokens = payload.stats.estTokens;
+              INJECT_RUNTIME_STATS.lastStateTokens = payload.stats.stateTokens;
+              INJECT_RUNTIME_STATS.lastRuleTokens = payload.stats.ruleTokens;
+              INJECT_RUNTIME_STATS.lastSavedTokens = savedTok;
+              INJECT_RUNTIME_STATS.totalSavedTokens += savedTok;
+              INJECT_RUNTIME_STATS.lastCharsIncluded = payload.stats.charsIncluded;
+              INJECT_RUNTIME_STATS.lastCharsTotal = payload.stats.charsTotal;
+              INJECT_RUNTIME_STATS.lastActiveNames = payload.stats.activeNames;
+              INJECT_RUNTIME_STATS.lastModeLabel = payload.stats.modeLabel;
+              INJECT_RUNTIME_STATS.lastNativeVarSummary = payload.stats.nativeVarSummary;
+              INJECT_RUNTIME_STATS.lastSkippedRule = payload.stats.skippedRuleByInterval;
+              INJECT_RUNTIME_STATS.lastBudgetTrimmed = payload.stats.budgetTrimmed;
+              INJECT_RUNTIME_STATS.lastPrivateWoken = payload.stats.privateWoken;
+              INJECT_RUNTIME_STATS.lastAt = Date.now();
+            }
+          }
+        }
+      }
+
+      // 通道 B：情感规则外挂世界书（完全独立）
+      const emo = settings?.emotion;
+      if (emo?.enabled && emo.injectMainApi !== false && emo.mainChannel === 'hook') {
+        if (!eventData.prompt.includes(EMOTION_RULE_MARKER)) {
+          const ePayload = buildEmotionRulePayload({ data, settings, ctx: getSTContext(), forSubApi: false });
+          if (ePayload.fullBlock) {
+            if (emo.mainPosition === 'top') eventData.prompt = `${ePayload.fullBlock}\n\n${eventData.prompt}`;
+            else eventData.prompt = `${eventData.prompt}\n\n${ePayload.fullBlock}`;
+            if (!isDry) {
+              EMOTION_RUNTIME_STATS.mainInterceptCount += 1;
+              EMOTION_RUNTIME_STATS.lastMainTokens = ePayload.stats.estTokens;
+              EMOTION_RUNTIME_STATS.lastBondCount = ePayload.stats.bondCount;
+              EMOTION_RUNTIME_STATS.lastLockedCount = ePayload.stats.lockedCount;
+              EMOTION_RUNTIME_STATS.lastPathoCount = ePayload.stats.pathoCount || 0;
+              EMOTION_RUNTIME_STATS.lastAt = Date.now();
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[ChronicleGrimoire] Text Prompt 拦截注入异常:', err);
+    }
+  };
+
+  return { onChatPromptReady, onTextPromptReady };
+}
+
+export function bindGrimoirePromptHooks(getState) {
+  const hw = getHostWin();
+  const th = window.TavernHelper || hw?.TavernHelper || null;
+  const ctx = getSTContext();
+  const { onChatPromptReady, onTextPromptReady } = createGrimoirePromptInterceptor(getState);
+  const unbinders = [];
+
+  const te = (typeof tavern_events !== 'undefined' && tavern_events) || th?.tavern_events || {};
+  const et = ctx?.event_types || {};
+  const EV_CHAT = te.CHAT_COMPLETION_PROMPT_READY || et.CHAT_COMPLETION_PROMPT_READY || 'chat_completion_prompt_ready';
+  const EV_TEXT = te.GENERATE_AFTER_COMBINE_PROMPTS || et.GENERATE_AFTER_COMBINE_PROMPTS || 'generate_after_combine_prompts';
+
+  const helperMakeLast =
+    (typeof eventMakeLast === 'function' && eventMakeLast) ||
+    (th && typeof th.eventMakeLast === 'function' && th.eventMakeLast) ||
+    null;
+
+  if (helperMakeLast) {
+    try {
+      helperMakeLast(EV_CHAT, onChatPromptReady);
+      helperMakeLast(EV_TEXT, onTextPromptReady);
+      const helperOff =
+        (typeof eventRemoveListener === 'function' && eventRemoveListener) ||
+        (th && typeof th.eventRemoveListener === 'function' && th.eventRemoveListener) ||
+        null;
+      if (helperOff) {
+        unbinders.push(() => {
+          try { helperOff(EV_CHAT, onChatPromptReady); } catch (_) {}
+          try { helperOff(EV_TEXT, onTextPromptReady); } catch (_) {}
+        });
+      }
+      INJECT_RUNTIME_STATS.channelBound = 'TavernHelper.makeLast';
+      return { channel: 'TavernHelper.makeLast', unbind: () => unbinders.forEach(fn => fn()) };
+    } catch (err) {
+      console.warn('[ChronicleGrimoire] TavernHelper.makeLast 注册失败，尝试回退 eventSource:', err);
+    }
+  }
+
+  if (ctx?.eventSource) {
+    const ev = ctx.eventSource;
+    const bindFn = typeof ev.makeLast === 'function' ? ev.makeLast.bind(ev) : ev.on.bind(ev);
+    const label = typeof ev.makeLast === 'function' ? 'ST.eventSource.makeLast' : 'ST.eventSource.on';
+    try {
+      bindFn(EV_CHAT, onChatPromptReady);
+      bindFn(EV_TEXT, onTextPromptReady);
+      unbinders.push(() => {
+        try {
+          if (typeof ev.removeListener === 'function') {
+            ev.removeListener(EV_CHAT, onChatPromptReady);
+            ev.removeListener(EV_TEXT, onTextPromptReady);
+          } else if (typeof ev.off === 'function') {
+            ev.off(EV_CHAT, onChatPromptReady);
+            ev.off(EV_TEXT, onTextPromptReady);
+          }
+        } catch (_) {}
+      });
+      INJECT_RUNTIME_STATS.channelBound = label;
+      return { channel: label, unbind: () => unbinders.forEach(fn => fn()) };
+    } catch (err) {
+      console.warn('[ChronicleGrimoire] eventSource 注入钩子注册失败:', err);
+    }
+  }
+
+  INJECT_RUNTIME_STATS.channelBound = isPreviewMode() ? '预览模拟通道' : '未检测到事件通道（请切原生兜底）';
+  return { channel: INJECT_RUNTIME_STATS.channelBound, unbind: () => {} };
+}
+
+export async function syncGrimoireToHostVars(data, settings, { force = false } = {}) {
+  if (!force && !settings?.inject?.syncToHostVars) return { ok: false, skipped: true };
+  const ctx = getSTContext();
+  if (!ctx || isPreviewMode()) return { ok: false, reason: '预览模式无宿主变量' };
+
+  const rawPath = String(settings?.mvuPath || 'stat_data.grimoire').trim();
+  const subPath = rawPath.replace(/^stat_data\./, '').trim() || 'grimoire';
+  // 安全保护：只允许写入 stat_data 下的子键，绝不覆写整个 stat_data
+  if (!subPath || subPath === 'stat_data' || subPath.includes('..')) {
+    return { ok: false, reason: '变量路径不合法' };
+  }
+
+  const mirror = {
+    _cgMirror: true,
+    version: '1.3.4',
+    updatedAt: Date.now(),
+    characters: (data?.characters || []).map(c => ({
+      id: c.id,
+      isUser: !!c.isUser,
+      name: c.name,
+      title: c.title || '',
+      gender: c.gender || '',
+      age: c.age || '',
+      race: c.race || '',
+      level: c.powerSystem?.currentLevel || '',
+      mentalState: c.mentalState || '',
+      innerThoughts: c.innerThoughts || '',
+      outfit: c.outfit || '',
+      wearing: (c.inventory?.clothing || []).filter(isItemEquipped).map(x => x.name),
+      equipped: (c.inventory?.equipment || []).filter(isItemEquipped).map(x => x.name),
+      bonds: (c.bonds || []).map(b => ({
+        target: b.targetName,
+        relation: b.relation || '',
+        affinity: b.affinity ?? 0,
+        hostility: b.hostility ?? 0,
+      })),
+    })),
+  };
+
+  let wrote = false;
+  const hw = getHostWin();
+  const th = window.TavernHelper || hw?.TavernHelper || null;
+  try {
+    if (th && typeof th.insertOrAssignVariables === 'function') {
+      const patch = {};
+      setByPath(patch, `stat_data.${subPath}`, mirror);
+      await Promise.resolve(th.insertOrAssignVariables(patch, { type: 'chat' }));
+      wrote = true;
+    }
+  } catch (err) {
+    console.warn('[ChronicleGrimoire] TavernHelper 写入变量回退:', err);
+  }
+
+  if (ctx?.chatMetadata) {
+    try {
+      if (!ctx.chatMetadata.variables || typeof ctx.chatMetadata.variables !== 'object') {
+        ctx.chatMetadata.variables = {};
+      }
+      if (!ctx.chatMetadata.variables.stat_data || typeof ctx.chatMetadata.variables.stat_data !== 'object') {
+        ctx.chatMetadata.variables.stat_data = {};
+      }
+      setByPath(ctx.chatMetadata.variables.stat_data, subPath, mirror);
+      try { ctx.saveMetadata?.(); } catch (_) { try { ctx.saveChatDebounced?.(); } catch (__) {} }
+      wrote = true;
+    } catch (err) {
+      console.warn('[ChronicleGrimoire] chatMetadata.variables 写入失败:', err);
+    }
+  }
+  return wrote ? { ok: true, path: `stat_data.${subPath}`, count: mirror.characters.length } : { ok: false, reason: '宿主不支持写入' };
+}
+
+export function syncMVUPromptInjection(settings, data = null) {
   const ctx = getSTContext();
   if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
   const promptType = ctx.extension_prompt_types?.IN_CHAT ?? 1;
   const role = ctx.extension_prompt_roles?.SYSTEM ?? 0;
-  const depth = Math.max(0, Number(settings.mvuInjectDepth) || 2);
-  const shouldInject = settings.mvuAutoInject && (settings.recordMode === 'mvu' || settings.recordMode === 'hybrid');
+  const inj = settings?.inject;
+  const emo = settings?.emotion;
+
   try {
-    ctx.setExtensionPrompt(EXT_KEY, shouldInject ? getEffectiveMvuRulePrompt(settings) : '', promptType, depth, false, role);
     // 清理废弃 v2.0.0 遗留的 cot 注入槽位
-    ctx.setExtensionPrompt(`${EXT_KEY}_cot`, '', promptType, depth, false, role);
+    ctx.setExtensionPrompt(`${EXT_KEY}_cot`, '', promptType, 2, false, role);
+
+    // 1. 独立情感规则原生槽位（与上方 settings.inject 完全分离！）
+    if (emo?.enabled && emo.injectMainApi !== false && emo.mainChannel === 'extension_prompt') {
+      const ePayload = buildEmotionRulePayload({ data, settings, ctx, forSubApi: false });
+      const ed = emo.mainPosition === 'tail' ? 0 : (emo.mainPosition === 'top' ? 999 : Math.max(0, Number(emo.mainDepth ?? 1)));
+      ctx.setExtensionPrompt(`${EXT_KEY}_emotion`, ePayload.fullBlock || '', promptType, ed, false, role);
+    } else {
+      ctx.setExtensionPrompt(`${EXT_KEY}_emotion`, '', promptType, 1, false, role);
+    }
+
+    // 2. 典籍主注入槽位
+    if (inj?.enabled) {
+      if (inj.channel === 'extension_prompt') {
+        const payload = buildGrimoireInjectionPayload({ data, settings, ctx, turnNumber: 1 });
+        const d = inj.position === 'tail' ? 0 : (inj.position === 'top' ? 999 : Math.max(0, Math.round(numOr(inj.depth, 2))));
+        ctx.setExtensionPrompt(EXT_KEY, payload.fullBlock || '', promptType, d, false, role);
+      } else {
+        // hook（观测者同款 makeLast 双通道拦截）模式下清空原生槽位，彻底杜绝重复注入！
+        ctx.setExtensionPrompt(EXT_KEY, '', promptType, 0, false, role);
+      }
+      return;
+    }
+
+    // 兼容旧版「❖ MVU 变量规则」独立自动注入开关
+    const depth = Math.max(0, Math.round(numOr(settings?.mvuInjectDepth, 2)));
+    const shouldInject = settings?.mvuAutoInject && (settings.recordMode === 'mvu' || settings.recordMode === 'hybrid');
+    ctx.setExtensionPrompt(EXT_KEY, shouldInject ? getEffectiveMvuRulePrompt(settings) : '', promptType, depth, false, role);
   } catch (err) {
-    console.warn('[ChronicleGrimoire] MVU 提示词注入失败:', err);
+    console.warn('[ChronicleGrimoire] syncMVUPromptInjection 失败:', err);
   }
 }
 
@@ -3552,25 +6221,71 @@ export function isSubApiReady(settings) {
   return /localhost|127\.0\.0\.1|192\.168\.|10\.\d+\./i.test(base);
 }
 
-async function safeApiFetch(url, options, actionName = '副 API 请求') {
+let _activeExtractController = null;
+
+export function cancelActiveExtraction() {
+  if (_activeExtractController) {
+    try { _activeExtractController.abort('user_cancel'); } catch (_) {}
+    _activeExtractController = null;
+    return true;
+  }
+  return false;
+}
+
+async function safeApiFetch(url, options = {}, actionName = '副 API 请求', { timeoutMs = 60000, signal = null } = {}) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const ms = Math.max(8000, Math.min(300000, Number(timeoutMs) || 60000));
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { ctrl.abort('timeout'); } catch (_) {}
+  }, ms);
+
+  const onExternalAbort = () => {
+    try { ctrl.abort(signal?.reason || 'user_cancel'); } catch (_) {}
+  };
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      const e = new Error(`${actionName}已取消`);
+      e.isUserCancel = true;
+      throw e;
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   try {
-    return await fetch(url, options);
+    return await fetch(url, { ...options, signal: ctrl.signal });
   } catch (err) {
+    if (timedOut) {
+      throw new Error(`${actionName}超时（>${Math.round(ms / 1000)}秒），请检查网络或调大超时秒数`);
+    }
+    if (signal?.aborted || err?.name === 'AbortError' || String(err) === 'user_cancel') {
+      const e = new Error(`${actionName}已手动取消`);
+      e.isUserCancel = true;
+      throw e;
+    }
     const raw = String(err?.message || err || '');
     if (/failed to fetch|load failed|networkerror|cors/i.test(raw)) {
       throw new Error(`${actionName}网络/跨域失败：请检查 Base URL、网络或中转站 CORS 跨域设置`);
     }
     throw new Error(`${actionName}异常：${raw.slice(0, 180)}`);
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      try { signal.removeEventListener('abort', onExternalAbort); } catch (_) {}
+    }
   }
 }
 
-export async function callOpenAICompatible(subApi, messages, { maxTokens, temperature } = {}) {
+export async function callOpenAICompatible(subApi, messages, { maxTokens, temperature, signal = null, timeoutMs = null } = {}) {
   const baseUrl = String(subApi.baseUrl || '').trim().replace(/\/+$/, '');
   if (!baseUrl) throw new Error('请先在设置中心填写副 API Base URL');
   if (!subApi.model?.trim()) throw new Error('请先在设置中心填写或选择模型名称');
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
   const headers = { 'Content-Type': 'application/json' };
   if (subApi.apiKey?.trim()) headers['Authorization'] = `Bearer ${subApi.apiKey.trim()}`;
+  const effTimeout = timeoutMs ?? (Math.max(15, Math.min(180, Math.round(numOr(subApi.timeoutSec, 60)))) * 1000);
 
   const resp = await safeApiFetch(endpoint, {
     method: 'POST',
@@ -3578,10 +6293,10 @@ export async function callOpenAICompatible(subApi, messages, { maxTokens, temper
     body: JSON.stringify({
       model: subApi.model.trim(),
       messages,
-      temperature: temperature ?? (Number(subApi.temperature) || 0.25),
-      max_tokens: maxTokens ?? (Number(subApi.maxTokens) || 3200),
+      temperature: temperature !== undefined && temperature !== null ? numOr(temperature, 0.25) : numOr(subApi.temperature, 0.25),
+      max_tokens: maxTokens !== undefined && maxTokens !== null ? numOr(maxTokens, 3200) : numOr(subApi.maxTokens, 3200),
     }),
-  }, '副 API 调用');
+  }, '副 API 调用', { timeoutMs: effTimeout, signal });
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
@@ -3598,7 +6313,8 @@ export async function fetchSubApiModels(subApi) {
   if (!baseUrl) throw new Error('请先填写 Base URL');
   const headers = {};
   if (subApi.apiKey?.trim()) headers['Authorization'] = `Bearer ${subApi.apiKey.trim()}`;
-  const resp = await safeApiFetch(`${baseUrl}/models`, { headers }, '拉取模型');
+  const timeoutMs = Math.max(15, Math.min(60, Math.round(numOr(subApi.timeoutSec, 30)))) * 1000;
+  const resp = await safeApiFetch(`${baseUrl}/models`, { headers }, '拉取模型', { timeoutMs });
   if (!resp.ok) throw new Error(`拉取模型失败 (${resp.status})`);
   const json = await resp.json();
   const list = (Array.isArray(json?.data) ? json.data : []).map(x => x.id).filter(Boolean).sort();
@@ -3612,11 +6328,186 @@ function estimateTokens(wordLimits, charCount, configuredMax) {
   return Math.min(16000, Math.max(Number(configuredMax) || 3200, Math.min(12000, Math.round(perChar * Math.max(1, charCount) * 1.45))));
 }
 
-export async function runSubApiExtraction(settings, currentData) {
-  if (!isSubApiReady(settings)) {
+export function isMainApiAvailable(ctx = getSTContext()) {
+  if (!ctx || isPreviewMode()) return false;
+  return typeof ctx.generateRaw === 'function' || typeof ctx.generateQuietPrompt === 'function';
+}
+
+export function isMainApiUnlocked(settings, ctx = getSTContext()) {
+  return settings?.mainApi?.enabled === true && isMainApiAvailable(ctx);
+}
+
+export function isMainApiReady(settings, ctx = getSTContext()) {
+  return settings?.recordMode === 'main_api' && isMainApiUnlocked(settings, ctx);
+}
+
+async function callHostMainApiQuiet(systemPrompt, userPrompt, ctx = getSTContext()) {
+  if (!ctx || isPreviewMode()) {
+    throw new Error('当前非酒馆实时环境，无法调用酒馆主 API');
+  }
+  _inQuietCallDepth++;
+  try {
+    if (typeof ctx.generateRaw === 'function') {
+      const out = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, quietToLoud: false });
+      return String(out || '').trim();
+    }
+    if (typeof ctx.generateQuietPrompt === 'function') {
+      const out = await ctx.generateQuietPrompt(`${systemPrompt}\n\n${userPrompt}`, false, false);
+      return String(out || '').trim();
+    }
+    throw new Error('当前酒馆宿主未暴露 generateRaw / generateQuietPrompt 接口');
+  } finally {
+    _inQuietCallDepth = Math.max(0, _inQuietCallDepth - 1);
+  }
+}
+
+const EXPLICIT_NUDE_RE = /(?:全裸|未着寸缕|不着片缕|一丝不挂|彻底赤裸|完全赤裸|赤身裸体|光着身子|刚脱光|脱得精光)/;
+
+export function inspectCharMissingClothing(c) {
+  if (!c || typeof c !== 'object') return { missing: [], isExplicitNude: false, isEmpty: true };
+  const outfitTxt = String(c.outfit || '').trim();
+  const clothList = Array.isArray(c.inventory?.clothing) ? c.inventory.clothing : [];
+  const worn = clothList.filter(isItemEquipped);
+  if (worn.length === 0 && EXPLICIT_NUDE_RE.test(outfitTxt)) {
+    return { missing: [], isExplicitNude: true, isEmpty: false };
+  }
+  const hasSurface = worn.some(it => {
+    const sl = inferItemSlot(it, 'clothing');
+    return sl === 'outer' || sl === 'top' || sl === 'bottom' || sl === 'fullbody';
+  });
+  const hasInnerTop = worn.some(it => {
+    const sl = inferItemSlot(it, 'clothing');
+    return sl === 'inner_top' || sl === 'inner_set' || /未穿内衣|真空/.test(it.name || '');
+  });
+  const hasInnerBot = worn.some(it => {
+    const sl = inferItemSlot(it, 'clothing');
+    return sl === 'inner_bottom' || sl === 'inner_set' || /未穿内裤|真空/.test(it.name || '');
+  });
+  const hasSock = worn.some(it => inferItemSlot(it, 'clothing') === 'socks' || /未穿袜|裸足/.test(it.name || ''));
+  const hasShoe = worn.some(it => inferItemSlot(it, 'clothing') === 'shoes' || /未穿鞋|赤脚/.test(it.name || ''));
+
+  const missing = [];
+  if (!hasSurface) missing.push('外装(上衣/下装或连身)');
+  if (c.gender === '女' && !hasInnerTop) missing.push('贴身内衣');
+  if (!hasInnerBot) missing.push('贴身内裤');
+  if (!hasSock) missing.push('袜类');
+  if (!hasShoe) missing.push('鞋履');
+  return { missing, isExplicitNude: false, isEmpty: clothList.length === 0 };
+}
+
+export async function autoCompleteClothingViaApi({ character, settings, worldHint = '', signal = null, allowMainApi = false }) {
+  if (!character) throw new Error('无效角色对象');
+  const check = inspectCharMissingClothing(character);
+  if (check.isExplicitNude) return { skipped: true, reason: '明确全裸状态，未强行穿衣', addedCount: 0, character };
+  if (!check.missing.length) return { skipped: true, reason: '穿戴服饰已齐全', addedCount: 0, character };
+
+  const useSub = isSubApiReady(settings);
+  const useMain = !useSub && allowMainApi && isMainApiUnlocked(settings);
+  if (!useSub && !useMain) {
+    throw new Error('请先配置副 API，或手动解锁「酒馆主 API」后再使用 AI 自动补全服饰');
+  }
+
+  const existing = Array.isArray(character.inventory?.clothing) ? character.inventory.clothing : [];
+  const { systemPrompt, userPrompt } = buildAutoClothingPrompt({
+    character,
+    worldHint,
+    missingLabels: check.missing,
+    existingClothing: existing,
+  });
+
+  const rawText = useSub
+    ? await callOpenAICompatible(settings.subApi, [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ], { temperature: 0.5, maxTokens: 1200, signal })
+    : await callHostMainApiQuiet(systemPrompt, userPrompt, getSTContext());
+
+  const parsed = safeParseJSON(rawText);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('AI 返回的服饰 JSON 格式无效');
+  }
+  if (parsed.isExplicitNude) {
+    return { skipped: true, reason: 'AI 判定当前剧情为明确未穿衣状态', addedCount: 0, character };
+  }
+  const genList = Array.isArray(parsed.clothing) ? parsed.clothing : [];
+  if (!genList.length) {
+    return { skipped: true, reason: '未生成新的服饰条目', addedCount: 0, character };
+  }
+
+  if (!character.inventory) character.inventory = { clothing: [], equipment: [], items: [], props: [], skills: [] };
+  const merged = existing.slice();
+  const existNames = new Set(merged.map(x => String(x?.name || '').trim()).filter(Boolean));
+  let addedCount = 0;
+
+  for (const g of genList) {
+    if (!g || typeof g !== 'object') continue;
+    const nm = String(g.name || '').trim();
+    if (!nm || existNames.has(nm)) continue;
+    const candidate = {
+      id: `it_ac_${slugifyId(nm)}_${Date.now().toString(36).slice(-4)}_${addedCount}`,
+      name: nm,
+      qty: Math.max(1, Math.round(Number(g.qty) || 1)),
+      tag: String(g.tag || '穿戴中').trim() || '穿戴中',
+      slot: String(g.slot || '').trim() || undefined,
+      equipped: true,
+      desc: String(g.desc || '').trim(),
+    };
+    // 绝不顶掉角色当前已经穿戴的同部位衣物！
+    const conflicts = findConflictingEquippedItems(merged, candidate, 'clothing', -1);
+    if (conflicts.length > 0) continue;
+    existNames.add(nm);
+    merged.push(candidate);
+    addedCount++;
+  }
+
+  enforceEquipExclusivity(merged, 'clothing');
+  character.inventory.clothing = merged;
+  if (addedCount > 0) {
+    if (typeof parsed.outfit === 'string' && parsed.outfit.trim().length >= 16) {
+      character.outfit = parsed.outfit.trim();
+    } else if (!character.outfit || character.outfit.trim().length < 12) {
+      character.outfit = composeOutfitProse(character);
+    }
+    if (typeof parsed.outfitComment === 'string' && parsed.outfitComment.trim() && !character.outfitComment) {
+      character.outfitComment = parsed.outfitComment.trim().replace(/^[「“"']|[」”"']$/g, '');
+    }
+    character.updatedAt = Date.now();
+  }
+  return { skipped: false, addedCount, character };
+}
+
+async function runLlmExtractionInternal(settings, currentData, { provider = 'sub_api' } = {}) {
+  const ctx = getSTContext();
+  const isMain = provider === 'main_api';
+
+  if (isMain) {
+    if (settings?.recordMode !== 'main_api' || settings?.mainApi?.enabled !== true) {
+      throw new Error('酒馆主 API 简易模式未手动解锁（请在设置中心 → 基础记录设置中手动开启授权）');
+    }
+    if (!isMainApiAvailable(ctx)) {
+      throw new Error('当前环境未检测到可用的酒馆主 API 静默接口');
+    }
+  } else if (!isSubApiReady(settings)) {
     throw new Error('请先在设置中心填写副 API Base URL、API Key 与模型');
   }
-  const ctx = getSTContext();
+
+  cancelActiveExtraction();
+  const extractCtrl = new AbortController();
+  _activeExtractController = extractCtrl;
+
+  const invokeModel = async (sys, usr, opts = {}) => {
+    if (extractCtrl.signal.aborted) {
+      const ce = new Error('同步已手动取消');
+      ce.isUserCancel = true;
+      throw ce;
+    }
+    if (isMain) return callHostMainApiQuiet(sys, usr, ctx);
+    return callOpenAICompatible(settings.subApi, [
+      { role: 'system', content: sys },
+      { role: 'user', content: usr },
+    ], { ...opts, signal: extractCtrl.signal });
+  };
+
   const working = structuredCloneSafe(currentData);
   const ignoredMap = working.ignoredNames || {};
   const existingChars = working.characters || [];
@@ -3625,10 +6516,12 @@ export async function runSubApiExtraction(settings, currentData) {
   const userName = baseCtx.userName;
   const cardName = baseCtx.cardName;
 
-  // 阶段 1：仅从正文与状态栏甄别真实登场角色（绝不喂角色卡简介）
+  // 阶段 1：仅从正文与状态栏甄别真实登场角色（主 API 模式默认关闭以只消耗 1 次请求）
   const discoveredNames = [];
   const discardedHeroes = new Set(Object.entries(ignoredMap).filter(([, v]) => v === 'card_hero').map(([k]) => k));
-  const useTwoStage = settings.subApi?.twoStageDiscover !== false;
+  const useTwoStage = isMain
+    ? settings.mainApi?.twoStageDiscover === true
+    : settings.subApi?.twoStageDiscover !== false;
 
   if (useTwoStage && (baseCtx.bodyOnlyDigest.length >= 20 || baseCtx.mvuDigest.length >= 20)) {
     const discUserMsg = [
@@ -3642,16 +6535,12 @@ export async function runSubApiExtraction(settings, currentData) {
     ].filter(Boolean).join('\n\n');
 
     try {
-      const discRaw = await callOpenAICompatible(settings.subApi, [
-        { role: 'system', content: DEFAULT_DISCOVER_SYSTEM_PROMPT },
-        { role: 'user', content: discUserMsg },
-      ], { temperature: 0.1, maxTokens: 1000 });
+      const discRaw = await invokeModel(DEFAULT_DISCOVER_SYSTEM_PROMPT, discUserMsg, { temperature: 0.1, maxTokens: 1000 });
       const discJson = safeParseJSON(discRaw);
       for (const item of (Array.isArray(discJson?.discovered) ? discJson.discovered : [])) {
         const nm = String(item?.name || '').trim();
         if (!nm || nm === userName || isInvalidCharName(nm, cardName)) continue;
         if (item.isCardProtagonist) {
-          // 冲突的角色卡主角直接舍弃剔除
           ignoredMap[nm] = 'card_hero';
           discardedHeroes.add(nm);
           continue;
@@ -3702,39 +6591,53 @@ export async function runSubApiExtraction(settings, currentData) {
     }),
   ].join('\n');
 
+  // 独立情感规则注入（副 API / 静默检索通道，与 settings.inject 完全分离！）
+  const emo = settings?.emotion;
+  let emotionBlock = '';
+  if (emo?.enabled && emo.injectSubApi !== false) {
+    const ep = buildEmotionRulePayload({ data: working, settings, ctx, forSubApi: true });
+    emotionBlock = ep.fullBlock || '';
+    if (emotionBlock) EMOTION_RUNTIME_STATS.subInjectCount += 1;
+  }
+
   const extractUserMsg = [
     `【唯一主角 {{user}}】：${userName}`,
     cardName ? `【角色卡标题（⚠️不可当成人名）】：${cardName}` : '',
     discardedHeroes.size ? `【已舍弃的角色卡冲突主角（⚠️严禁输出！他人对其关系请改连向 ${userName}）】：${Array.from(discardedHeroes).join('、')}` : '',
     `【物品记录范围】：${settings.inventoryScope === 'user_only' ? 'user_only' : 'all'}`,
     formatWordLimitRules(settings.wordLimits, settings.archiveDetail),
-    `【目标角色名单（严格只输出这些人）】：\n${rosterLines}`,
+    settings.subApi?.autoGenOutfit !== false
+      ? `【👗自动生成穿戴服饰指令】：对本次名单中任意角色，若正文与角色卡未特别标注穿着（且未明写全裸/未着寸缕/刚脱光），**必须自动生成一整套合理穿戴服饰（equipped: true）**，逐件拆入 inventory.clothing（含外装、女性内衣、男女内裤、袜类、鞋履），并同步写流畅 outfit 段落与角色口癖 outfitComment！`
+      : '',
+    `【📌初始好感防漏记与名分原则】：(1) 若某角色在上一楼/更早楼层已出场但之前漏记、本楼首次建档，禁机械归0，须回溯前文互动累计推算并标 "lateRegistered":true；(2) 若本就是亲人/朋友/挚友等既有关系，按真实感情深浅给基础好感并标 "isBaseline":true；(3) ⚠️夫妻/未婚/恋人等名分绝不等于必然高好感，联姻/契约/强迫/冷战/破裂/利用可为0~20好感甚至伴随高恶感，须严格结合背景判定。`,
+    emotionBlock ? `【⚠️强制情感与好恶感结算规则（结算 bonds[].affinity 与 bonds[].hostility 时必须严格遵守并覆写旧规则）】：\n${emotionBlock}` : '',
+    useTwoStage
+      ? `【目标角色名单（严格只输出这些人）】：\n${rosterLines}`
+      : `【已登记角色参考（可同时补充本轮聊天正文与状态栏中新登场的真实具名人物，严禁把卡名/系统/无名路人当角色）】：\n${rosterLines}`,
     `【当前已有档案 JSON】：\n${JSON.stringify(slimExisting, null, 2)}`,
     baseCtx.personaText ? `【{{user}} 原始人设预设（按字段拆解，禁止原样塞进 background）】：\n${baseCtx.personaText}` : '',
     baseCtx.mvuDigest ? `【实时状态栏变量】：\n${baseCtx.mvuDigest}` : '',
     baseCtx.cardDigest ? `【角色卡背景参考（勿把文风说明当角色性格）】：\n${baseCtx.cardDigest}` : '',
     loreDigest ? `【相关世界书设定】：\n${loreDigest}` : '',
     baseCtx.storyDigest ? `【最近聊天正文与思维链】：\n${baseCtx.storyDigest}` : '',
-    `请输出增量更新后的纯 JSON（顶层包含 "characters" 数组）。`,
+    `请输出增量更新后的纯 JSON（顶层包含 "characters" 数组，严禁输出 JSON 以外的解释文字）。`,
   ].filter(Boolean).join('\n\n');
 
-  const maxTok = estimateTokens(settings.wordLimits, targetNames.length + 1, settings.subApi.maxTokens);
-  const rawOut = await callOpenAICompatible(settings.subApi, [
-    { role: 'system', content: settings.subApi.customSystemPrompt || DEFAULT_SUB_API_SYSTEM_PROMPT },
-    { role: 'user', content: extractUserMsg },
-  ], { maxTokens: maxTok });
+  const maxTok = estimateTokens(settings.wordLimits, targetNames.length + 1, settings.subApi?.maxTokens);
+  const sysPrompt = settings.subApi?.customSystemPrompt || DEFAULT_SUB_API_SYSTEM_PROMPT;
+  const rawOut = await invokeModel(sysPrompt, extractUserMsg, { maxTokens: maxTok });
 
   const parsed = safeParseJSON(rawOut);
   if (!parsed || !Array.isArray(parsed.characters)) {
-    throw new Error('副 API 返回的 JSON 格式不符合规范，请重试');
+    throw new Error(`${isMain ? '酒馆主 API' : '副 API'} 返回的 JSON 格式不符合规范，请重试`);
   }
 
   let filtered = parsed.characters.filter(c => {
     if (!c || typeof c !== 'object') return false;
     const nm = String(c.name || '').trim();
     if (c.isUser || c.id === 'user') return !nm || nm === userName;
-    if (discardedHeroes.has(nm)) return false;
-    return true;
+    if (discardedHeroes.has(nm) || ignoredMap[nm]) return false;
+    return !isInvalidCharName(nm, cardName);
   });
   if (useTwoStage && targetNames.length > 0) {
     const allow = new Set([userName, ...targetNames]);
@@ -3742,7 +6645,6 @@ export async function runSubApiExtraction(settings, currentData) {
     if (strict.length) filtered = strict;
   }
 
-  // 把 bonds 里指向被舍弃主角的连线重定向到 userName
   for (const c of filtered) {
     if (Array.isArray(c.bonds)) {
       c.bonds.forEach(b => {
@@ -3754,15 +6656,69 @@ export async function runSubApiExtraction(settings, currentData) {
     }
   }
 
-  const { data: nextData, added, updated } = mergePatchIntoData(
+  const { data: nextData, added, updated, guardIntercepts } = mergePatchIntoData(
     working,
     { characters: filtered },
     settings.inventoryScope,
-    { ctx, preserveUserPersona: true, overwriteRawPersona: true }
+    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion }
   );
+
+  // 副 API 模式下：若开启「未特别标注自动生成穿戴服饰」，对仍完全缺失穿戴服饰的角色自动补全一次（最多 4 人，跳过明确全裸）
+  let autoClothChars = 0;
+  if (!isMain && settings.subApi?.autoGenOutfit !== false && !extractCtrl.signal.aborted) {
+    const scopeUserOnly = settings.inventoryScope === 'user_only';
+    const worldHint = [cardName, baseCtx.cardDigest?.slice(0, 220), baseCtx.bodyOnlyDigest?.slice(-200)].filter(Boolean).join('｜');
+    for (const ch of nextData.characters) {
+      if (autoClothChars >= 4 || extractCtrl.signal.aborted) break;
+      if (scopeUserOnly && !ch.isUser) continue;
+      const chk = inspectCharMissingClothing(ch);
+      if (chk.isExplicitNude || !chk.isEmpty) continue;
+      try {
+        const acRes = await autoCompleteClothingViaApi({
+          character: ch,
+          settings,
+          worldHint,
+          signal: extractCtrl.signal,
+          allowMainApi: false,
+        });
+        if (acRes.addedCount > 0) autoClothChars++;
+      } catch (err) {
+        if (err?.isUserCancel) break;
+        console.warn(`[ChronicleGrimoire] 自动补全「${ch.name}」服饰跳过:`, err);
+      }
+    }
+  }
+
+  if (_activeExtractController === extractCtrl) _activeExtractController = null;
   nextData.lastSyncAt = Date.now();
-  nextData.lastSyncSource = `副API (${settings.subApi.model})`;
-  return { data: nextData, stats: { ...baseCtx.stats, worldInfo: wiCount, added, updated } };
+  nextData.lastSyncSource = isMain ? '酒馆主API（手动）' : `副API (${settings.subApi.model})`;
+  return {
+    data: nextData,
+    stats: {
+      ...baseCtx.stats,
+      worldInfo: wiCount,
+      added,
+      updated,
+      guardIntercepts: guardIntercepts || 0,
+      autoClothChars,
+    },
+  };
+}
+
+export async function runSubApiExtraction(settings, currentData) {
+  try {
+    return await runLlmExtractionInternal(settings, currentData, { provider: 'sub_api' });
+  } finally {
+    _activeExtractController = null;
+  }
+}
+
+export async function runMainApiExtraction(settings, currentData) {
+  try {
+    return await runLlmExtractionInternal(settings, currentData, { provider: 'main_api' });
+  } finally {
+    _activeExtractController = null;
+  }
 }
 
 // =========================================================================
@@ -3787,12 +6743,9 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
     ], { temperature: 0.85, maxTokens: Math.min(12000, Math.max(1500, Math.round(targetWc * 3.0 + commenters.length * 140))) });
   } else {
     const ctx = getSTContext();
-    if (ctx && typeof ctx.generateRaw === 'function') {
-      engine = '主API';
-      rawText = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, quietToLoud: false });
-    } else if (ctx && typeof ctx.generateQuietPrompt === 'function') {
-      engine = '主API';
-      rawText = await ctx.generateQuietPrompt(`${systemPrompt}\n\n${userPrompt}`, false, false);
+    if (isMainApiUnlocked(settings, ctx)) {
+      engine = '主API（已授权）';
+      rawText = await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
     } else if (isPreviewMode()) {
       await new Promise(r => setTimeout(r, 520));
       const topic = direction?.trim() || '今晚的微风与那些没说出口的话';
@@ -3854,19 +6807,14 @@ export async function generateDiaryComments({ diary, character, allCharacters = 
     if (out.length) return out;
   } else {
     const ctx = getSTContext();
-    const { systemPrompt, userPrompt } = buildDiaryCommentsPrompt({ diary, character, commenters });
-    if (ctx && typeof ctx.generateRaw === 'function') {
-      const raw = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, quietToLoud: false });
-      const parsed = safeParseJSON(raw);
-      const out = normalizeDiaryComments(parsed?.comments, commenters, allCharacters);
-      if (out.length) return out;
-    } else if (ctx && typeof ctx.generateQuietPrompt === 'function') {
-      const raw = await ctx.generateQuietPrompt(`${systemPrompt}\n\n${userPrompt}`, false, false);
+    if (isMainApiUnlocked(settings, ctx)) {
+      const { systemPrompt, userPrompt } = buildDiaryCommentsPrompt({ diary, character, commenters });
+      const raw = await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
       const parsed = safeParseJSON(raw);
       const out = normalizeDiaryComments(parsed?.comments, commenters, allCharacters);
       if (out.length) return out;
     } else {
-      await new Promise(r => setTimeout(r, 300));
+      await new Promise(r => setTimeout(r, 260));
     }
   }
 
@@ -3932,12 +6880,8 @@ export async function generateOutfitCommentAI({ character, allCharacters = [], s
     if (res) return res;
   } else {
     const ctx = getSTContext();
-    if (ctx && typeof ctx.generateRaw === 'function') {
-      const raw = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, quietToLoud: false });
-      const res = parsePair(raw);
-      if (res) return res;
-    } else if (ctx && typeof ctx.generateQuietPrompt === 'function') {
-      const raw = await ctx.generateQuietPrompt(`${systemPrompt}\n\n${userPrompt}`, false, false);
+    if (isMainApiUnlocked(settings, ctx)) {
+      const raw = await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
       const res = parsePair(raw);
       if (res) return res;
     }
@@ -3957,8 +6901,9 @@ export function mergePatchIntoData(
   currentData,
   patch,
   inventoryScope = 'all',
-  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false } = {}
+  { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null } = {}
 ) {
+  let guardIntercepts = 0;
   const next = structuredCloneSafe(currentData);
   if (!Array.isArray(next.characters)) next.characters = [];
   if (!next.ignoredNames || typeof next.ignoredNames !== 'object') next.ignoredNames = {};
@@ -3970,6 +6915,7 @@ export function mergePatchIntoData(
 
   let added = 0;
   let updated = 0;
+  const pendingBonds = []; // Pass 2: 待所有新角色与性别都落库后再统一结算羁绊
 
   const isValidVal = (v) => {
     if (v === undefined || v === null) return false;
@@ -4213,38 +7159,90 @@ export function mergePatchIntoData(
     }
 
     if (Array.isArray(inc.bonds) && inc.bonds.length) {
-      for (const b of inc.bonds) {
-        if (!b || (!b.targetName && !b.targetId)) continue;
-        let tName = String(b.targetName || '').trim();
-        if (next.ignoredNames[tName] === 'card_hero') tName = userName;
-        if (tName === target.name) continue;
-        if (tName && tName !== userName && isInvalidCharName(tName, cardName)) continue;
-
-        const exist = target.bonds.find(x => (b.targetId && x.targetId === b.targetId) || (tName && x.targetName === tName));
-        const rel = isValidVal(b.relation) ? String(b.relation).trim() : (exist?.relation || '相识');
-        const aff = clamp0100(b.affinity ?? exist?.affinity ?? 50);
-        const hos = clamp0100(b.hostility ?? exist?.hostility ?? 0);
-        const cleanBond = {
-          targetId: tName === userName ? 'user' : (b.targetId || exist?.targetId || ''),
-          targetName: tName || exist?.targetName || '',
-          relation: rel,
-          category: inferBondCategory(rel, aff, hos, b.category || exist?.category),
-          affinity: aff,
-          hostility: hos,
-          comment: isValidVal(b.comment) ? String(b.comment).trim() : (exist?.comment || ''),
-        };
-        if (exist) {
-          if (JSON.stringify(exist) !== JSON.stringify(cleanBond)) { Object.assign(exist, cleanBond); changed = true; }
-        } else {
-          target.bonds.push(cleanBond);
-          changed = true;
-        }
-      }
+      pendingBonds.push({ target, isNew, alreadyCountedUpdate: !isNew && changed, rawBonds: inc.bonds });
     }
 
     if (changed) {
       target.updatedAt = Date.now();
       if (!isNew) updated++;
+    }
+  }
+
+  // Pass 2：所有新增角色与性别均已写入 next.characters 后再统一结算羁绊（修复同轮新增双人性别漏判）
+  const isBondEqual = (a, b) => (
+    (a.targetId || '') === (b.targetId || '') &&
+    (a.targetName || '') === (b.targetName || '') &&
+    (a.relation || '') === (b.relation || '') &&
+    (a.category || '') === (b.category || '') &&
+    (Number(a.affinity) || 0) === (Number(b.affinity) || 0) &&
+    (Number(a.hostility) || 0) === (Number(b.hostility) || 0) &&
+    !!a.hostilityLocked === !!b.hostilityLocked &&
+    (Number(a.icebreakProgress) || 0) === (Number(b.icebreakProgress) || 0) &&
+    (Number(a.affinityShieldTier) || 0) === (Number(b.affinityShieldTier) || 0) &&
+    !!a.hostilityCappedByAffinity === !!b.hostilityCappedByAffinity &&
+    !!a.collapsing === !!b.collapsing &&
+    !!a.pathologicalLock === !!b.pathologicalLock &&
+    !!a.pathologicalBroken === !!b.pathologicalBroken &&
+    (a.pathologicalBreakerName || '') === (b.pathologicalBreakerName || '') &&
+    (a.comment || '') === (b.comment || '') &&
+    JSON.stringify(normalizeBrokenLocks(a.brokenAffinityLocks)) === JSON.stringify(normalizeBrokenLocks(b.brokenAffinityLocks))
+  );
+
+  for (const job of pendingBonds) {
+    const { target, isNew, rawBonds } = job;
+    let bondChanged = false;
+    for (const b of rawBonds) {
+      if (!b || (!b.targetName && !b.targetId)) continue;
+      let tName = String(b.targetName || '').trim();
+      if (next.ignoredNames[tName] === 'card_hero') tName = userName;
+      if (tName === target.name) continue;
+      if (tName && tName !== userName && isInvalidCharName(tName, cardName)) continue;
+
+      const exist = target.bonds.find(x => (b.targetId && x.targetId === b.targetId) || (tName && x.targetName === tName));
+      const rel = isValidVal(b.relation) ? String(b.relation).trim() : (exist?.relation || '相识');
+      const defaultAff = (emotionSettings?.enabled && emotionSettings?.forceDefaultZero !== false) ? 0 : 50;
+      const rawAff = clamp0100(b.affinity !== undefined && b.affinity !== null ? b.affinity : (exist?.affinity ?? defaultAff));
+      const rawHos = clamp0100(b.hostility !== undefined && b.hostility !== null ? b.hostility : (exist?.hostility ?? 0));
+      const targetObj = next.characters.find(x => (b.targetId && x.id === b.targetId) || (tName && x.name === tName)) || null;
+      const checked = applyEmotionMathGuard(exist, rawAff, rawHos, emotionSettings, {
+        sourceChar: target,
+        targetChar: targetObj,
+        rawBond: b,
+      });
+      if (checked.guarded) guardIntercepts++;
+      const aff = checked.affinity;
+      const hos = checked.hostility;
+      const cleanBond = {
+        targetId: tName === userName ? 'user' : (targetObj?.id || b.targetId || exist?.targetId || ''),
+        targetName: tName || exist?.targetName || '',
+        relation: rel,
+        category: inferBondCategory(rel, aff, hos, b.category || exist?.category),
+        affinity: aff,
+        hostility: hos,
+        hostilityLocked: checked.hostilityLocked,
+        icebreakProgress: checked.icebreakProgress,
+        brokenAffinityLocks: checked.brokenAffinityLocks,
+        affinityShieldTier: checked.affinityShieldTier,
+        hostilityCappedByAffinity: checked.hostilityCappedByAffinity,
+        collapsing: checked.collapsing,
+        pathologicalLock: checked.pathologicalLock,
+        pathologicalBroken: checked.pathologicalBroken,
+        pathologicalBreakerName: checked.pathologicalBreakerName,
+        comment: isValidVal(b.comment) ? String(b.comment).trim() : (exist?.comment || ''),
+      };
+      if (exist) {
+        if (!isBondEqual(exist, cleanBond)) { Object.assign(exist, cleanBond); bondChanged = true; }
+      } else {
+        target.bonds.push(cleanBond);
+        bondChanged = true;
+      }
+    }
+    if (bondChanged) {
+      target.updatedAt = Date.now();
+      if (!isNew && !job.alreadyCountedUpdate) {
+        updated++;
+        job.alreadyCountedUpdate = true;
+      }
     }
   }
 
@@ -4256,7 +7254,12 @@ export function mergePatchIntoData(
   }
 
   ensureUserFirstAndNormalized(next, ctx);
-  return { data: next, added, updated };
+  if (emotionSettings?.enabled && emotionSettings?.enforceMathGuard) {
+    const recHits = reconcileAllBondsEmotionState(next, emotionSettings);
+    if (recHits > 0) guardIntercepts += recHits;
+  }
+  if (guardIntercepts > 0) EMOTION_RUNTIME_STATS.lastGuardIntercepts += guardIntercepts;
+  return { data: next, added, updated, guardIntercepts };
 }
 
 function inferBondCategory(relation, affinity, hostility, explicit) {
@@ -4264,7 +7267,15 @@ function inferBondCategory(relation, affinity, hostility, explicit) {
   const rel = String(relation || '');
   if (/仇|敌|恨|杀|死敌|宿敌/.test(rel) || (hostility >= 60 && affinity < 35)) return 'enemy';
   if (affinity >= 55 && hostility >= 45) return 'complex';
-  if (/夫妻|配偶|恋人|爱|妻|夫|暗恋|暧昧|伴侣|未婚|情/.test(rel) || affinity >= 80) return 'love';
+  if (/夫妻|配偶|恋人|爱|妻|夫|暗恋|暧昧|伴侣|未婚|道侣/.test(rel)) {
+    // 名分 ≠ 必然高好感：结合当前好恶感判定真实关系底色
+    if (hostility >= 35 && affinity < 35) return 'enemy';
+    if (hostility >= 20 && (affinity < 50 || hostility >= 35)) return 'complex';
+    if (affinity < 25) return 'neutral';
+    return 'love';
+  }
+  if (/情/.test(rel) && !/情敌|无情|冷情/.test(rel) && affinity >= 45 && hostility < 30) return 'love';
+  if (affinity >= 80) return 'love';
   if (/友|兄|姐|弟|妹|父|母|师|徒|盟|搭档|队友|同伴|信任|亲人/.test(rel) || affinity >= 50) return 'friend';
   return 'neutral';
 }
@@ -4273,17 +7284,41 @@ function inferBondCategory(relation, affinity, hostility, explicit) {
 // 通用工具
 // =========================================================================
 
+const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function stripDangerousKeys(value, depth = 0) {
+  if (depth > 12 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map(item => stripDangerousKeys(item, depth + 1));
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (DANGEROUS_PROTO_KEYS.has(k)) continue;
+    clean[k] = stripDangerousKeys(v, depth + 1);
+  }
+  return clean;
+}
+
 export function safeParseJSON(text) {
   if (!text) return null;
-  const s = String(text).trim();
+  const s = String(text)
+    .replace(/<(?:think|thinking|thought)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought)>/gi, '')
+    .trim();
+  if (!s) return null;
   const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
   for (const c of [fenced?.[1]?.trim(), s].filter(Boolean)) {
     const cleaned = c.replace(/,\s*([}\]])/g, '$1');
     try { return JSON.parse(cleaned); } catch (_) {}
-    const first = cleaned.indexOf('{');
-    const last = cleaned.lastIndexOf('}');
-    if (first !== -1 && last > first) {
-      try { return JSON.parse(cleaned.slice(first, last + 1)); } catch (__) {}
+    const firstObj = cleaned.indexOf('{');
+    const lastObj = cleaned.lastIndexOf('}');
+    const firstArr = cleaned.indexOf('[');
+    const lastArr = cleaned.lastIndexOf(']');
+    const slices = [];
+    if (firstObj !== -1 && lastObj > firstObj) slices.push([firstObj, lastObj]);
+    if (firstArr !== -1 && lastArr > firstArr) slices.push([firstArr, lastArr]);
+    slices.sort((a, b) => a[0] - b[0]);
+    for (const [st, en] of slices) {
+      try { return JSON.parse(cleaned.slice(st, en + 1)); } catch (__) {}
     }
   }
   return null;
@@ -4291,27 +7326,32 @@ export function safeParseJSON(text) {
 
 function getByPath(obj, path) {
   if (!obj || !path) return undefined;
-  return String(path).split('.').filter(Boolean).reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+  return String(path).split('.').filter(Boolean).reduce((acc, k) => {
+    if (!acc || typeof acc !== 'object' || DANGEROUS_PROTO_KEYS.has(k)) return undefined;
+    return Object.prototype.hasOwnProperty.call(acc, k) ? acc[k] : undefined;
+  }, obj);
 }
 
 function setByPath(obj, path, value) {
   const keys = String(path).split('.').filter(Boolean);
+  if (!keys.length || keys.some(k => DANGEROUS_PROTO_KEYS.has(k))) return;
   let cur = obj;
   for (let i = 0; i < keys.length - 1; i++) {
-    if (!cur[keys[i]] || typeof cur[keys[i]] !== 'object') cur[keys[i]] = {};
-    cur = cur[keys[i]];
+    const k = keys[i];
+    if (!Object.prototype.hasOwnProperty.call(cur, k) || !cur[k] || typeof cur[k] !== 'object') cur[k] = {};
+    cur = cur[k];
   }
-  if (keys.length) cur[keys[keys.length - 1]] = value;
+  cur[keys[keys.length - 1]] = value;
 }
 
 function deepMergePlain(dst, src, depth = 0) {
   if (!src || typeof src !== 'object' || depth > 7) return dst;
   for (const [k, v] of Object.entries(src)) {
-    if (v === undefined) continue;
-    if (v && typeof v === 'object' && !Array.isArray(v) && dst[k] && typeof dst[k] === 'object' && !Array.isArray(dst[k])) {
+    if (v === undefined || DANGEROUS_PROTO_KEYS.has(k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(dst, k) && dst[k] && typeof dst[k] === 'object' && !Array.isArray(dst[k])) {
       deepMergePlain(dst[k], v, depth + 1);
     } else {
-      dst[k] = structuredCloneSafe(v);
+      dst[k] = structuredCloneSafe(stripDangerousKeys(v, depth + 1));
     }
   }
   return dst;
@@ -4339,7 +7379,8 @@ export function deepMergeSettings(base, override) {
   const out = structuredCloneSafe(base);
   if (!override || typeof override !== 'object') return out;
   for (const [k, v] of Object.entries(override)) {
-    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object') {
+    if (DANGEROUS_PROTO_KEYS.has(k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(out, k) && out[k] && typeof out[k] === 'object') {
       out[k] = deepMergeSettings(out[k], v);
     } else if (v !== undefined) {
       out[k] = v;

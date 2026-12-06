@@ -1,4 +1,4 @@
-// prompts.js — v1.2.7 提示词模板（两阶段防污染读取 + 人设主角优先 + 正面重构 + 背面私密档案）
+// prompts.js — v1.3.4 提示词模板（两阶段防污染读取 + 人设主角优先 + 正面重构 + 背面私密档案）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2.7]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.3.4]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -141,7 +141,7 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
         "props": [{"name": "", "qty": 1, "tag": "道具", "desc": ""}],
         "skills": [{"name": "", "qty": 1, "tag": "技能", "desc": ""}]
       },
-      "bonds": [{ "targetName": "{{user}}", "relation": "关系", "category": "friend", "affinity": 60, "hostility": 0, "comment": "第一人称评价" }]
+      "bonds": [{ "targetName": "{{user}}", "relation": "关系", "category": "neutral", "affinity": 0, "hostility": 0, "isBaseline": false, "unlockLocks": [], "comment": "第一人称评价" }]
     }
   ]
 }
@@ -193,8 +193,12 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
      * 扶她/其他：按实际填写
 8. **思维链优先**：若含 <思维链>，优先用于提取 innerThoughts、mentalState、bonds[].comment 与 privateProfile.partners[].psychology / abilityRoast。
 9. **随身名录五分类与穿着服饰铁律（严禁偷懒）**：user_only 仅填 user 的 inventory；all 填所有目标角色的 inventory（五个独立栏目：clothing 穿着服饰 / equipment 武器装备 / items 随身物品 / props 特殊道具 / skills 持有技能；刀剑枪械铠甲护具暗器请归入 equipment）。
-   - **所有角色的 outfit 及 inventory.clothing 必须逐件拆分，强制包含贴身内衣/内裤、鞋与袜**：女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。明确未穿须写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」，正文未明写则按世界观、年龄与性格合理推断补全颜色、材质与款式，严禁漏记。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
-10. **羁绊星图**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
+   - **自动生成穿戴服饰铁律（未特别标注时必须自动补全）**：只要正文/角色卡**没有明确写明**角色处于全裸/赤裸/未着寸缕/刚脱光状态，且未特别标注穿着细节，**必须自动为该角色生成一整套符合世界观、时代、性别、年龄、身份与性格的合理穿戴服饰（全部 \`equipped: true\`）**，严禁把 \`inventory.clothing\` 留空！
+   - **逐件拆分（强制包含贴身内衣/内裤、鞋与袜）**：外套/上衣/下装（或连身裙/袍）逐件拆分；女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。若正文明确未穿才写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
+10. **羁绊星图与初始好感防误判**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
+    - **防漏记补录**：若角色在上一楼或更早楼层已出场但尚未建档，**禁止机械归 0**，须回溯前文互动与历史状态栏累计推算当前应有好恶感，并在该条 bond 中标记 \`"lateRegistered": true\`。
+    - **既有亲友基础好感（⚠️名分 ≠ 高好感）**：无交集的陌生初见角色初始 \`affinity: 0, hostility: 0\`；若背景设定本身是**亲人、朋友、青梅竹马、同门、挚友**等既有关系，按真实感情深浅赋予基础好感并标记 \`"isBaseline": true\`。**切记：夫妻、未婚夫妻、恋人、情侣、道侣等名分绝不等于必然高好感！** 若背景为联姻、契约婚姻、父母之命、强迫婚配、感情冷淡/破裂、分居冷战或利益利用，初始好感完全可以是 \`0~20\` 甚至伴随 \`20~80\` 恶感，必须严格结合角色背景判定。
+    - 若开启情感规则且本轮剧情兑现契机突破了好感锁（50/60/70/80/90/100），在对应 bond 中写入 \`"unlockLocks": [锁值]\`。
 
 输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。`;
 
@@ -347,4 +351,518 @@ export function buildOutfitCommentPrompt({
   ].filter(Boolean).join('\n\n');
 
   return { systemPrompt, userPrompt };
+}
+
+export const GRIMOIRE_INJECT_MARKER = 'GRIMOIRE_INJECT_V1';
+
+export const TOKEN_INJECT_PRESETS = {
+  ultra: {
+    label: '极限省流',
+    desc: '约省 75%~85%：仅注在场 4 人极简行内快照 + 超短协议 + 每 2 轮提醒 + 自动剥离历史块',
+    stripHistoryBlocks: true,
+    stripHistoryUV: false,
+    onlyActiveChars: true,
+    activeLookback: 4,
+    maxCharsCount: 4,
+    maxCharBudget: 550,
+    ruleInterval: 2,
+    compactSchema: true,
+    onlyDeltaOutput: true,
+    fields: {
+      basic: true,
+      personality: false,
+      power: true,
+      outfit: true,
+      equipment: true,
+      inventory: false,
+      bonds: true,
+      encounters: false,
+      privateProfile: false,
+      diary: false,
+    },
+  },
+  balanced: {
+    label: '均衡推荐',
+    desc: '约省 45%~60%：在场与核心 6 人精简快照 + 紧凑协议 + 每轮增量 + 自动剥离历史块',
+    stripHistoryBlocks: true,
+    stripHistoryUV: false,
+    onlyActiveChars: true,
+    activeLookback: 6,
+    maxCharsCount: 6,
+    maxCharBudget: 1200,
+    ruleInterval: 1,
+    compactSchema: true,
+    onlyDeltaOutput: true,
+    fields: {
+      basic: true,
+      personality: true,
+      power: true,
+      outfit: true,
+      equipment: true,
+      inventory: false,
+      bonds: true,
+      encounters: false,
+      privateProfile: false,
+      diary: false,
+    },
+  },
+  full: {
+    label: '完整注入',
+    desc: '全员完整档案快照 + 完整 MVU 规范（私密档案仍按下方勾选决定）',
+    stripHistoryBlocks: true,
+    stripHistoryUV: false,
+    onlyActiveChars: false,
+    activeLookback: 10,
+    maxCharsCount: 16,
+    maxCharBudget: 0,
+    ruleInterval: 1,
+    compactSchema: false,
+    onlyDeltaOutput: true,
+    fields: {
+      basic: true,
+      personality: true,
+      power: true,
+      outfit: true,
+      equipment: true,
+      inventory: true,
+      bonds: true,
+      encounters: true,
+      privateProfile: false,
+      diary: true,
+    },
+  },
+};
+
+export function buildCompactGrimoireRulePrompt({
+  userName = '{{user}}',
+  inventoryScope = 'all',
+  tokenPreset = 'balanced',
+  onlyDeltaOutput = true,
+  includePrivate = false,
+  emotionEnabled = false,
+  customNote = '',
+} = {}) {
+  const deltaHint = onlyDeltaOutput
+    ? '仅本轮有新增/变化的角色与字段才输出；若全员无变化请直接省略整个标签。'
+    : '每轮末尾输出本轮涉及角色的最新增量字段。';
+  const invHint = inventoryScope === 'user_only'
+    ? `inventory 仅记「${userName}」`
+    : 'inventory 5栏: clothing/equipment/items/props/skills';
+  const extra = String(customNote || '').trim();
+
+  if (tokenPreset === 'ultra') {
+    return [
+      `[星辉典籍·极简增量协议] 正文彻底结束后，在最末尾输出纯 JSON：<grimoire_update>{"characters":[{"name":"名",...仅变动字段}]}</grimoire_update>`,
+      `规则：${deltaHint}禁录路人/标题/系统；id:"user"固定为${userName}；未知性别留""；武器单手(weapon_1h)最多双持2把，双手/成对(weapon_2h)独占双手；服饰拆分含贴身内衣/内裤/袜/鞋(equipped:true/false)；${includePrivate ? 'privateProfile.partners仅记发生过性关系者，count须为精确正整数如"3次"；' : ''}勿输出注释与尾逗号。`,
+      `支持字段：id,name,title,gender,age,height,race,personality,innerThoughts,mentalState,appearance,outfit,outfitComment,background,powerSystem{mode,currentLevel,summary,milestones},inventory{clothing,equipment,items,props,skills},bonds[{targetName,relation,category,affinity,hostility,isBaseline?,lateRegistered?,unlockLocks?,comment}]${includePrivate ? ',privateProfile{partners,preferences,weaknesses,scent,body}' : ''}。`,
+      extra ? `补充：${extra}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  return [
+    `[星辉典籍·紧凑外挂状态栏协议] 回复正文彻底结束后，在最末尾输出合法 JSON（无注释/无尾逗号）：`,
+    `<grimoire_update>{"characters":[{"name":"真实人名","title":"身份","mentalState":"心理","innerThoughts":"心里话","outfit":"流畅着装段","inventory":{"clothing":[{"name":"","tag":"穿戴中|贴身内衣|贴身内裤|袜类|鞋履","equipped":true,"desc":""}],"equipment":[{"name":"","slot":"weapon_1h|weapon_2h|offhand|armor_body|ammo_hidden","equipped":true,"desc":""}]},"bonds":[{"targetName":"${userName}","relation":"关系","category":"love|friend|neutral|enemy|complex","affinity":0,"hostility":0,"comment":"第一人称评价"}]}]}</grimoire_update>`,
+    `铁律：`,
+    `1. ${deltaHint}严禁录卡名/版本号/旁白/载具/组织/无名路人；id:"user"固定为「${userName}」，未知性别填""勿猜。`,
+    `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持。`,
+    `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
+    includePrivate
+      ? `4. privateProfile.partners 仅录实际发生过性关系者（relationType: 夫妻|情侣|炮友|强迫），count 必须为精确正整数（如"6次"，严禁约/数次）。`
+      : `4. 若剧情发生实质亲密关系，可补写 privateProfile.partners（count 须为精确正整数如"1次"）。`,
+    emotionEnabled ? `5. 情感规则已启用：破好感锁时在对应 bonds[] 加 "unlockLocks":[锁值]；既有亲友/补录首记加 "isBaseline":true 或 "lateRegistered":true（⚠️夫妻/恋人等名分≠必然高好感，须结合背景）。` : '',
+    extra ? `${emotionEnabled ? 6 : 5}. 补充要求：${extra}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+
+// =========================================================================
+// 自动补全穿戴服饰提示词（填入 API 且未特别标注服饰时调用 · v1.3.4）
+// =========================================================================
+
+export function buildAutoClothingPrompt({ character, worldHint = '', missingLabels = [], existingClothing = [] }) {
+  const gender = character?.gender || '未知';
+  const needHint = missingLabels.length
+    ? `本次需要重点补齐的空缺部位：${missingLabels.join('、')}。`
+    : '当前该角色未记录任何穿戴服饰，请生成一整套完整日常穿戴服饰。';
+  const systemPrompt = `你是「星辉典籍」角色服饰设定师。当正文或角色卡没有特别标注穿着时，请严格依据角色的世界观、时代背景、性别、年龄、身份与性格，自动推断并生成合理、贴身、有画面感的**当前实际穿戴服饰（全部 equipped: true）**。
+
+要求：
+1. 若角色档案/着装概览**明确写明**角色此刻处于全裸/赤裸/未着寸缕/刚出浴未穿衣状态，请返回 \`{"isExplicitNude": true, "clothing": []}\`，不要强行穿衣。
+2. 否则，逐件拆分需要补全的衣物（**禁止重复覆盖下方已穿戴的同部位衣物**）：
+   - 外装：外套/披风（如符合季节或身份）、上衣 + 下装（或连衣裙/长袍/制服等 fullbody）。
+   - 贴身衣物：女性须含上身内衣（\`tag: "贴身内衣"\`, \`slot: "inner_top"\`）与下身内裤（\`tag: "贴身内裤"\`, \`slot: "inner_bottom"\`）；男性须含内裤（\`tag: "贴身内裤"\`, \`slot: "inner_bottom"\`）。
+   - 鞋与袜须**分开两条**：袜类（\`tag: "袜类"\`, \`slot: "socks"\`）与鞋履（\`tag: "鞋履"\`, \`slot: "shoes"\`）。
+3. 每件衣物包含颜色、材质与款式简述（12~34字），\`equipped\` 一律为 \`true\`。
+4. 同步生成流畅的第三人称 \`outfit\` 着装描写段落（60~120字，勿用顿号堆砌）与符合该角色性格口癖的第一人称 \`outfitComment\`（18~55字，不带外层引号）。
+5. 只输出合法 JSON，无注释无尾逗号：
+{
+  "isExplicitNude": false,
+  "clothing": [
+    { "name": "衣物名", "qty": 1, "tag": "穿戴中|贴身内衣|贴身内裤|袜类|鞋履", "slot": "outer|top|bottom|fullbody|inner_top|inner_bottom|socks|shoes|accessory", "equipped": true, "desc": "颜色、材质与款式细节" }
+  ],
+  "outfit": "完整流畅的当前着装描写段落",
+  "outfitComment": "角色第一人称评价或吐槽"
+}`;
+
+  const existLines = (existingClothing || []).length
+    ? existingClothing.map(x => `- ${x.name}（tag:${x.tag || '无'}，状态:${x.equipped === false ? '已卸下' : '穿戴中'}${x.desc ? `，${x.desc}` : ''}）`).join('\n')
+    : '无';
+
+  const userPrompt = [
+    `【角色】：${character?.name || '未知'}（性别：${gender}，年龄：${character?.age || '未知'}，身高：${character?.height || '未知'}，种族：${character?.race || '人类'}，身份：${character?.title || '无'}）`,
+    character?.personality ? `【性格】：${character.personality}` : '',
+    character?.appearance ? `【外形参考】：${String(character.appearance).slice(0, 180)}` : '',
+    character?.background ? `【背景参考】：${String(character.background).slice(0, 220)}` : '',
+    character?.outfit ? `【已有着装描述（若提及具体衣物请严格遵循并拆分；若明写全裸则勿强行穿衣）】：${character.outfit}` : '',
+    worldHint ? `【世界观 / 近期场景参考】：${String(worldHint).slice(0, 420)}` : '',
+    `【当前已有服饰条目】：\n${existLines}`,
+    needHint,
+    '请只输出纯 JSON。',
+  ].filter(Boolean).join('\n\n');
+
+  return { systemPrompt, userPrompt };
+}
+
+// =========================================================================
+// 情感规则（外挂世界书模式 · v1.3.4 三档模板 × 双向锁 × 防漏记补录 × 名分≠高好感）
+// =========================================================================
+
+export const EMOTION_RULE_MARKER = 'CG_EMOTION_RULE_V1';
+
+export const EMOTION_RULE_TIERS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+export const AFFINITY_LOCK_STAGES = [50, 60, 70, 80, 90, 100];
+
+export const DEFAULT_AFFINITY_LOCK_CONDITIONS = {
+  '50': '一次真正触动心防的独处交心、关键解围或超出客套的实质偏袒',
+  '60': '明确产生偏爱、护短或吃味的转折事件，主动越过普通朋友界线',
+  '70': '在脆弱、狼狈或秘密暴露之际被对方稳稳接住，建立私密依恋',
+  '80': '共同经历重大风险或现实代价抉择，确认不可替代的专属地位',
+  '90': '赌上底牌或信念的生死共担，或正式确立排他宿命关系',
+  '100': '跨越终局试炼与时间考验的灵魂铭刻（须恶感=0且前序全锁已破）',
+};
+
+export const EMOTION_RULE_ULTRA_LITE = `<cg_emotion_rule mode="ultra_lite" priority="tier0">
+【TIER-0 极简情感协议 · 覆写外部宽松好感规则】
+1. 初始与补录：
+   - 陌生初见默认 好感=0/恶感=0。
+   - **防漏记补录**：若前楼层已出场但漏记、本楼首次登记，**禁机械归0**，须回溯前文互动累计推算当前值并标 \`"lateRegistered":true\`。
+   - **既有亲友**：亲人/朋友/同门等按真实感情给基础好感并标 \`"isBaseline":true\`（普通熟人10~20、朋友25~40、挚友/和睦亲人45~75，有隔阂可带恶感）。
+   - **⚠️名分≠高好感**：夫妻/未婚/恋人/青梅等名分**绝不等于必然高好感**！联姻/契约/强迫/冷战/破裂/利用可为 0~20 好感并伴 20~80 恶感，须按背景判定。
+2. 恶感锁 & {{RATIO}}:1 破冰：恶感 > {{LOCK_THRESHOLD}} 触发【🔒恶锁】，禁涨好感直至恶感归 0。{{STRICT_ZERO_SHORT}}恶感 > 0 期间，有效正向分按 **{{RATIO}}:1** 抵消恶感（余数 r/{{RATIO}} 跨轮累计，空洞道歉 +0）；冒犯直接涨恶感不折算。日常原始好感 \`0~+3\`。
+3. 好感锁（50/60/70/80/90/100）：未达契机强制停滞（100 锁前停 99）；破锁须在 \`bonds[]\` 写 \`"unlockLocks":[锁值]\`。
+{{ON_DEMAND_LOCKS}}
+4. 双向护盾与高阶规则：
+   - 先破 {{AFF_LOCK_THRESHOLD}} 锁 → 恶感锁 ≤{{HOS_CAP_50}}（好感归 0 才解锁）；先破 80 锁 → 恶感锁 ≤{{HOS_CAP_80}}，跌破 {{COLLAPSE_BELOW}} 且 恶-好≥{{COLLAPSE_DIFF}} 时好感 ×{{COLLAPSE_MULT}} 加速崩塌至 0。{{ULTRA_EXTRA_LINES}}
+5. 态度：结合性格与净差值（恶>好嫌弃冷拒；好>恶且恶>0勉强接受带芥蒂；双高爱恨拉扯）。正文前于思维链简核：\`角色 旧(好/恶)→触动→新(好/恶|破锁)\`。
+</cg_emotion_rule>`;
+
+export const EMOTION_RULE_STRICT_COMPACT = `<cg_emotion_rule mode="strict_compact" priority="tier0">
+【外挂世界书 · 铁律精算版好感与恶感结算协议（v1.3.4 · 全局最高优先级）】
+本协议在每次生成正文前于思维链内强制执行，**无条件覆写**角色卡、预设及其他外部世界书中更宽松的好感增减规则。
+
+一、初始好感、补录溯源与基础铁律（100% 刚性）
+1. 【初始好感与防漏记】：
+   - **真正陌生初见**：无过往交集的新登场角色，对 {{user}} 初始 **好感 = 0、恶感 = 0**；严禁无铺垫一见钟情。
+   - **防上一楼漏记（补录溯源）**：若某角色上一楼或更早楼层已出场互动但当时漏记、本楼才首次建档，**严禁机械归 0**！必须回溯该角色在前文所有已发生的互动与历史状态栏数值，累计推算其当前应有的好感/恶感与破冰余数后再叠加本轮变动（在 \`bonds[]\` 标注 \`"lateRegistered": true\`）。
+   - **既有亲友基础好感**：若背景设定中本就是 {{user}} 的**亲人、朋友、青梅竹马、同门、挚交**等既有关系，须依真实感情深浅赋予基础好感（熟人 \`10~20\`、普通朋友 \`25~40\`、亲密挚友/和睦亲人 \`45~75\`，有矛盾可同时带恶感），并在首次建档时标注 \`"isBaseline": true\`。
+   - **⚠️ 关键铁律 · 名分 ≠ 高好感**：**夫妻、未婚夫妻、恋人、情侣、道侣等名分绝不等于必然高好感！** 必须严格结合角色背景与真实感情判定——政治/商业联姻、契约婚姻、父母之命、强迫婚配、感情破裂、分居冷战、赌气交往或单方面利用，初始好感完全可以是 **\`0~20\`** 甚至伴随 **\`20~80\` 恶感**；唯有背景明文为两情相悦、历经磨合者，才可按感情深度给较高初始好感。
+2. 【恶感封锁（锁好感）】：
+   - 当角色对 {{user}} 的 **恶感 > {{LOCK_THRESHOLD}}** 时，立刻触发【🔒恶感封锁】：**禁止任何正向好感增长（Δ好感 ≤ 0）**。
+   - 锁印一旦触发，**必须将恶感彻底降至 0** 才允许解除封锁并重新增加好感。{{STRICT_ZERO_LINE}}
+3. 【{{RATIO}}:1 破冰换算公式】：
+   - 当角色 **恶感 > 0** 时，本应增加 **{{RATIO}} 点好感** 的有效正向表现，**仅能削减 1 点恶感**（Δ恶感 = -⌊有效正向分 ÷ {{RATIO}}⌋）。
+   - 不足 {{RATIO}} 点的零散正向分记入「破冰余数 (0/{{RATIO}}~{{RATIO_M1}}/{{RATIO}})」跨轮累计；廉价道歉、空洞嘴炮、敷衍讨好一律记 +0。
+   - 冒犯、欺骗、背叛、冷落、越界或踩中逆鳞时，恶感照常直接上升（不折算），并按对应护盾规则结算好感扣减。
+
+二、六道好感锁（50-60-70-80-90-100 · 严禁无契机一路突破）
+{{AFFINITY_LOCKS_TABLE}}
+
+三、好感封锁阈值与双向高阶动力学（护盾 / 崩塌 / 告白 / 双90癫狂 / 同性上限）
+1. 【好感先破 {{AFF_LOCK_THRESHOLD}} 锁 → 恶感封锁于 {{HOS_CAP_50}}】：若好感率先达到 **{{AFF_LOCK_THRESHOLD}}** 且已突破对应好感锁，则恶感最高涨至 **{{HOS_CAP_50}}** 即被锁死（不可继续上涨），**直至好感被打掉归 0** 后，恶感才可解除封锁继续增长。
+2. 【好感先破 80 锁 → 恶感封锁于 {{HOS_CAP_80}} & 崩塌加速】：若好感率先达到 **80** 且已突破 80 好感锁，恶感上限锁在 **{{HOS_CAP_80}}**；但一旦好感跌至 **{{COLLAPSE_BELOW}} 以下** 且 **恶感 - 好感 ≥ {{COLLAPSE_DIFF}}**，触发【💔崩塌加速】：好感掉落速度加快（×{{COLLAPSE_MULT}}）**直至归 0**。
+{{CONFESS_LINE}}{{HOS100_LINE}}{{PATHOLOGICAL_LINE}}{{SAME_SEX_LINE}}
+
+四、十一档严格刻度基准（0 为起点 · 禁跨档飞跃）
+- 【好感刻度】：\`0(陌生)\` → \`5(初印象)\` → \`10(略顺眼)\` → \`20(初熟识)\` → \`30(愿往来)\` → \`40(较信任)\` → \`50🔑(明确在意)\` → \`60🔑(偏爱暧昧)\` → \`70🔑(深层依恋)\` → \`80🔑(情根深种)\` → \`90🔑(唯一执念)\` → \`100🔑(灵魂共生)\`。
+- 【恶感刻度】：\`0(无恶感)\` → \`5(微不适)\` → \`10(略厌烦)\` → \`20(反感临界)\` → \`30(排斥嫌弃)\` → \`40(戒备冷拒)\` → \`50(公开厌恶)\` → \`60(强烈敌视)\` → \`70(怨恨记仇)\` → \`80(切齿痛恨)\` → \`90(誓不两立)\` → \`100(不死不休)\`。
+- 单轮日常好感原始变动控制在 \`0 ~ +3\`（重大实质付出/生死共担 \`+4 ~ +6\`）。
+
+五、性格 × 好恶差值态度矩阵（依角色性格自由演绎）
+- **恶感 > 好感**：嫌弃、防备、敷衍、冷刺或拒人千里（高冷者冷漠无视，毒舌/傲娇者尖锐讥讽，温柔者礼貌疏离带戒心，强势者直接压制，弱气者畏缩回避）。
+- **好感 > 恶感（且恶感 > 0）**：整体倾向**勉强接受或有限妥协**，但残留芥蒂与旧账感。
+- **好感 ≈ 恶感（双高拉扯）**：爱恨交织、高张力推拉；**双 >90 病态癫狂期**则呈现偏执占有、撕咬式爱恨与失控拉扯。
+- **恶感 = 0**：严格按当前好感所在档位与性格呈现克制真实的亲疏温度。
+
+六、思维链结算格式（正文前于思考块内静默核对）
+\`[情感校验] 角色名: 旧(好X/恶Y|已破锁:...|恶锁:是/否|破冰r/{{RATIO}}) → 本轮触动(+A/-H，契机核验) → 结算 → 新(好X'/恶Y'|破锁:无/N|状态:...) | 态度(结合性格):...\`
+若同时输出 \`<grimoire_update>\`，请在对应 \`bonds[]\` 中保持 \`affinity\`/\`hostility\` 100% 一致；若本轮达成契机突破某道好感锁，须附加 \`"unlockLocks":[锁值]\`（如 \`"unlockLocks":[50]\`）。
+</cg_emotion_rule>`;
+
+export const EMOTION_RULE_DEEP_PSYCH = `<cg_emotion_rule mode="deep_psych" priority="tier0">
+<global_emotion_override_protocol>
+【TIER-0 外挂世界书 · 深度心理协奏好感与恶感结算协议（v1.3.4 · 仿心理模型 XML 规范 · depth: 1）】
+本协议作为独立常驻外挂世界书，于每次正文生成前注入思维链顶层。凡角色卡、预设、旧版状态栏或其他世界书中的好感/恶感判定与本协议冲突者，**一律以本协议为准并强制覆写**。
+
+══════════════════════════════════════════
+一、TIER-0 基础三大铁律（不可豁免 · 不可跳步）
+══════════════════════════════════════════
+1. 【初始锚定 × 防漏记补录 × 名分去绑定铁律】：
+   - **陌生零点**：真正初次见面、无过往交集的角色，一律以 \`好感 = 0 / 恶感 = 0\` 为绝对起点；严禁“主角光环自带好感”或开局即暧昧讨好（天然温柔/元气性格在 \`0~10\` 档也仅是礼貌的社交面具）。
+   - **防上一楼漏记（补录溯源）**：若角色在上一楼或更早楼层已经出场并与 {{user}} 产生互动，但此前漏记、本楼才首次建档，**严禁一刀切归 0**！必须回溯前文全部已发生的互动与历史状态栏记录，按本协议的 \`{{RATIO}}:1\` 与日常幅度累计推算出当前合理的好恶感基线，再叠加本轮变动，并在首次建档的 \`bonds[]\` 中标注 \`"lateRegistered": true\`。
+   - **既有亲友基础好感**：若背景设定中角色本就是 {{user}} 的**亲人、老友、青梅竹马、同门、挚交**等既有关系，应依据背景中真实的情感亲疏赋予基础好感（泛泛熟人 \`10~20\`、寻常朋友 \`25~40\`、亲密挚友/和睦亲人 \`45~75\`；若存在家庭隔阂/严苛控制/旧怨可同时赋予既有恶感），首次建档标注 \`"isBaseline": true\`。
+   - **⚠️ 严禁“名分 = 高好感”偷懒判定**：**夫妻、未婚夫妻、恋人、情侣、道侣、青梅竹马等社会/关系名分，绝不等于必然高好感！** 必须穿透标签审视背景真相：
+     * 政治/商业联姻、契约婚姻、父母之命、强迫婚配、冲喜、感情冷漠或破裂、长期分居冷战、赌气交往、单方面利用/演戏 → 初始好感完全可以是 **\`0~20\`**，甚至附带 **\`20~80\` 恶感**！
+     * 唯有背景明确描写为两情相悦、互相扶持、历经磨合的伴侣/亲人，才可赋予与其羁绊深度匹配的较高初始好感（如 \`55~85\`）。
+2. 【恶感封锁滞回锁（Hysteresis Lock）】：
+   - 当角色对 {{user}} 的 **恶感 > {{LOCK_THRESHOLD}}** 时，心防闸门落下，挂载 \`[🔒恶感封锁]\`：**好感度彻底锁死禁止上升（Δ好感 ≤ 0）**。
+   - 唯一解锁条件：唯有将 **恶感彻底归 0（hostility === 0）**，\`[🔒恶感封锁]\` 方可解除。{{STRICT_ZERO_LINE}}
+3. 【{{RATIO}}:1 破冰沉没成本公式】：
+   - 凡 **恶感 > 0** 期间，角色对 {{user}} 产生的所有有效正向触动（\`rawGain > 0\`），**必须先按 {{RATIO}}:1 折算抵消恶感**：
+     * \`恶感降幅 = floor((上轮破冰余数 + rawGain) / {{RATIO}})\`
+     * \`新破冰余数 = (上轮破冰余数 + rawGain) mod {{RATIO}}\`（记为 \`r/{{RATIO}}\` 跨轮继承）
+     * 示例：本轮行为本来值 **+{{RATIO}} 点好感**，在恶感存在时 **好感 +0，恶感仅 -1**！
+   - 敷衍、廉价道歉、空头支票、道德绑架或强行套近乎，在 \`恶感 > 0\` 滤镜下触发**确认偏误（Confirmation Bias）**：记 \`rawGain = 0\`，严重者反向追加 \`恶感 +1 ~ +5\`。
+   - 负向冒犯（欺骗、背叛、踩逆鳞、羞辱、强迫、忽视承诺）**不经 {{RATIO}}:1 折算**，按伤害烈度直接追加恶感并依好感护盾规则结算。
+
+══════════════════════════════════════════
+二、六道好感硬锁（50 / 60 / 70 / 80 / 90 / 100 · 无契机停滞停涨）
+══════════════════════════════════════════
+{{AFFINITY_LOCKS_TABLE}}
+
+══════════════════════════════════════════
+三、好感封锁阈值 × 双向防线 × 崩塌与病态癫狂机制
+══════════════════════════════════════════
+1. 【护盾一阶 · 好感先破 {{AFF_LOCK_THRESHOLD}} 锁】：
+   - 好感率先达到 **{{AFF_LOCK_THRESHOLD}}** 并成功突破对应好感锁后，激活情感缓冲护盾：恶感涨至 **{{HOS_CAP_50}}** 即触发【🛡恶感锁死】，无法继续上涨；**唯有先将好感持续打落至 0**，恶感封锁才彻底破碎并恢复上涨。
+2. 【护盾二阶 · 好感先破 80 锁 & 爱极反噬崩塌】：
+   - 好感率先达到 **80** 并突破 **80 好感锁** 后，因投入极深，恶感上限封锁提高至 **{{HOS_CAP_80}}**（\`≤ {{HOS_CAP_80}}\`）。
+   - **【💔崩塌加速铁律】**：若此后好感跌至 **{{COLLAPSE_BELOW}} 以下**，且 **恶感 - 好感 ≥ {{COLLAPSE_DIFF}}**，代表信任大厦彻底倾塌——好感掉落速度进入 **×{{COLLAPSE_MULT}} 加速崩跌状态直至归 0**，期间不再轻易回暖。
+{{CONFESS_LINE}}{{HOS100_LINE}}{{PATHOLOGICAL_LINE}}{{SAME_SEX_LINE}}
+
+══════════════════════════════════════════
+四、十一档双轨心理刻度矩阵（0 → 5-10-20-30-40-50-60-70-80-90-100）
+══════════════════════════════════════════
+【正向好感十一档（决定主动靠近、容忍底线与内心柔软度）】
+· \`0\`   陌路零点：毫无情感投入，纯粹按社会身份与自身利益处理交集。
+· \`5\`   微弱印象：记住名字与一两个特征，无特殊对待。
+· \`10\`  初生顺眼：不反感共处，愿意多听半句废话，仍守严格社交距离。
+· \`20\`  熟络门槛：视为“勉强算熟人”，可展开正常日常往来与轻度合作。
+· \`30\`  初步认可：承认 {{user}} 具备某些可取之处，偶有顺手关照。
+· \`40\`  稳固信任：愿意分享部分真实想法或托付常规事务，遇摩擦愿先听解释。
+· \`50🔑\` 心防松动【好感锁 50】：明确感到“此人与旁人不同”，未破锁前停滞在 50。
+· \`60🔑\` 偏爱显影【好感锁 60】：产生明显护短、吃味或隐秘占有倾向，未破锁前停滞在 60。
+· \`70🔑\` 深层依恋【好感锁 70】：允许 {{user}} 触碰私密软肋与狼狈一面，未破锁前停滞在 70。
+· \`80🔑\` 情根深种【好感锁 80】：将 {{user}} 纳入核心人生坐标（同性关系默认止步于此）。
+· \`90🔑\` 唯一执念【好感锁 90】：近乎不可替代的灵魂锚点，排他性与守护欲拉满。
+· \`100🔑\` 终局共生【好感锁 100】：生死相托、彻底铭刻，未破终锁前最高止步 99。
+
+【负向恶感十一档（决定防御尖刺、归因恶意与排斥烈度）】
+· \`0\`   清零无碍：无积怨，正向好感通道完全畅通。
+· \`5\`   微妙疙瘩：察觉一丝不快或违和，表面不动声色，心里记一小笔。
+· \`10\`  隐性厌烦：觉得 {{user}} 略显碍眼或聒噪，刻意缩短交流时长。
+· \`20\`  反感临界：明确不喜欢其行事风格，随时处于触发封锁的边缘。
+· \`30\`  明显嫌弃：对 {{user}} 的示好产生本能怀疑与生理性排斥。
+· \`40\`  冷硬戒备：主动拉高物理与心理距离，习惯将对方行为往坏处归因。
+· \`50\`  公开厌恶：不再刻意维持客套体面，言语与眼神透出清晰冷意或讥讽。
+· \`60\`  敌视对立：将其划入“麻烦/隐患/对手”阵营，拒绝无利可图的配合。
+· \`70\`  深重怨恨：新账旧账交叠，见到便情绪恶化，易借题发挥或冷暴力清算。
+· \`80\`  切齿痛恨：极难通过普通日常缓和，甚至暗中设障或伺机报复。
+· \`90\`  誓不两立：近乎彻底决裂，常规善意会被视为挑衅或羞辱。
+· \`100\` 不死不休：死敌终局，唯有不可逆的巨大代价或生死转折才可能撬动一丝裂痕。
+
+══════════════════════════════════════════
+五、性格滤镜 × 好恶差值动态耦合（禁止千人一面）
+══════════════════════════════════════════
+结合角色原生性格、身份、自尊与处境，计算 **净情感差值 \`D = 好感 - 恶感\`** 与 **双高张力 \`T = min(好感, 恶感)\`**：
+1. **\`D < 0\`（恶感压倒好感）**：对亲近、碰触、请求或讨好表现出**明确嫌弃、抵触、推拒或冷眼审视**（端庄者礼貌刺骨疏离，傲娇/毒舌者挖苦甩脸，暴躁者直接赶人，腹黑者假笑设绊，弱气者发抖躲避）。
+2. **\`D > 0\` 且 \`恶感 > 0\`（好感压过恶感，但余毒未清）**：呈现**“勉强接受 × 残留芥蒂”**——嘴上挑剔、动作迟疑或翻一句旧账，最终按性格退让半步。
+3. **\`T ≥ 30\`（爱恨交织）**：身体/习惯的在意与理智/自尊的怨怼同时拉扯；若触发 **双 >90 病态癫狂（98 死锁）**，则全面显影为**扭曲偏执、窒息独占、又爱又恨、宁毁不放**的极端张力。
+4. **\`恶感 = 0\`**：完全依当前好感档位与角色性格自然显影，严禁越级亲昵。
+
+══════════════════════════════════════════
+六、思维链四步情感校验（生成正文前必须先完成）
+══════════════════════════════════════════
+<cg_emo_think>
+· Step 1 [建档/意图与滤镜]：若为首次建档角色，核验是陌生(0/0)、漏记补录(回溯前文标lateRegistered)还是既有亲友/伴侣(⚠️名分≠高好感，按背景定基线标isBaseline)；再解读本轮言行。
+· Step 2 [性格与契机]：定性原始分 \`rawGain\` / \`rawHos\`（日常 \`0~+3\`）；若逼近好感锁（50/60/70/80/90/100），核验是否真正达成该锁契机。
+· Step 3 [双向铁律结算]：角色名 \`旧(好X/恶Y|已破锁:...|护盾/恶锁/98锁/崩塌|破冰r/{{RATIO}})\` ➔ 代入恶感锁、好感护盾、3:1 破冰、崩塌加速、98 死锁与同性上限 ➔ \`新(好X'/恶Y'|新破锁:无/N|破冰r'/{{RATIO}})\`。
+· Step 4 [姿态与主动表露]：净差值 \`D = X'-Y'\`、张力 \`T = min(X',Y')\` → 若处于【💘主动表露期】则依性格判定本轮是否主动表露好感；定调眼神、距离、语气与潜台词（严禁正文直接播报数值）。
+</cg_emo_think>
+
+最终若输出 \`<grimoire_update>\`、\`<UpdateVariable>\` 或状态栏，其好感/恶感数值必须与 \`<cg_emo_think>\` Step 3 **完全一致**；若本轮突破了某道好感锁，请在对应 \`bonds[]\` 中写入 \`"unlockLocks":[锁值]\`（例如 \`"unlockLocks":[50]\`）。
+</global_emotion_override_protocol>
+</cg_emotion_rule>`;
+
+export const EMOTION_RULE_TEMPLATES = {
+  ultra_lite: {
+    id: 'ultra_lite',
+    label: '极简省流版',
+    badge: '省 65% tok',
+    desc: '约 ~480 tok：压缩全套刚性算式 + 按需仅注在场角色下一道待破锁契机，日常最省流',
+    content: EMOTION_RULE_ULTRA_LITE,
+  },
+  strict_compact: {
+    id: 'strict_compact',
+    label: '铁律精算版',
+    badge: '均衡推荐',
+    desc: '刚性协议 + 11 档刻度 + 完整六道好感锁 + 双向护盾 + 防漏记/名分规则，结构清晰',
+    content: EMOTION_RULE_STRICT_COMPACT,
+  },
+  deep_psych: {
+    id: 'deep_psych',
+    label: '深度心理协奏版',
+    badge: '心理模型风',
+    desc: '仿《心理模型 2.71》XML 风格：Tier-0 覆写宣言 + 四步思维链校验 + 完整双轨光谱 + 爱恨癫狂张力',
+    content: EMOTION_RULE_DEEP_PSYCH,
+  },
+};
+
+export function renderEmotionRuleTemplateText(rawText, emotionCfg = {}, { activeLockStages = null } = {}) {
+  const ratio = Math.max(1, Math.min(6, Math.round(Number(emotionCfg.icebreakRatio) || 3)));
+  const threshold = Math.max(0, Math.min(99, Math.round(Number(emotionCfg.hostilityLockThreshold ?? 20))));
+  const affThreshold = Math.max(20, Math.min(90, Math.round(Number(emotionCfg.affinityLockThreshold ?? 50))));
+  const hosCap50 = Math.max(10, Math.min(95, Math.round(Number(emotionCfg.hostilityCapAfter50 ?? 50))));
+  const hosCap80 = Math.max(50, Math.min(99, Math.round(Number(emotionCfg.hostilityCapAfter80 ?? 90))));
+  const colBelow = Math.max(10, Math.min(75, Math.round(Number(emotionCfg.collapseBelowAffinity ?? 50))));
+  const colDiff = Math.max(10, Math.min(80, Math.round(Number(emotionCfg.collapseDiffThreshold ?? 30))));
+  const colMult = Math.max(1.5, Math.min(5, Number(emotionCfg.collapseMultiplier ?? 2)));
+  const strictZero = !!emotionCfg.strictZeroLock;
+  const pathoMode = emotionCfg.pathologicalTriggerMode === 'single' ? 'single' : 'mutual';
+
+  const strictLine = strictZero
+    ? `\n   - **【严苛零容忍已开启】**：不仅恶感 > ${threshold} 封锁，**只要恶感 > 0（哪怕仅 1 点）**，就必须先按 ${ratio}:1 将恶感彻底清零后，好感才允许上涨！`
+    : `\n   - 当恶感处于 \`1~${threshold}\` 且**从未触发封锁**时，正向分仍优先按 ${ratio}:1 消减恶感，彻底清零前避免随意暴涨好感。`;
+  const strictShort = strictZero ? '（严苛：恶感>0即锁死好感）' : '';
+
+  const conds = { ...DEFAULT_AFFINITY_LOCK_CONDITIONS, ...(emotionCfg.affinityLockConditions || {}) };
+  let locksTable = '';
+  let onDemandLocks = '';
+
+  if (emotionCfg.enableAffinityLocks === false) {
+    locksTable = '- （当前已手动关闭好感锁限制，仅按单轮变动幅度与恶感封锁规则推进。）';
+    onDemandLocks = '   - （好感锁已关闭）';
+  } else {
+    const lines = [
+      '好感达到 **50** 后不可凭日常刷分一路突破！每逢 **50 / 60 / 70 / 80 / 90 / 100** 皆设硬性【🔑好感锁】，未触发对应实质契机前**强制停滞在锁位**（100 锁前停滞在 99）；唯有剧情真实兑现契机后方可破锁（破锁时于 `bonds[]` 写 `"unlockLocks":[锁值]`）：',
+    ];
+    for (const st of AFFINITY_LOCK_STAGES) {
+      const cText = String(conds[String(st)] || DEFAULT_AFFINITY_LOCK_CONDITIONS[String(st)] || '').trim();
+      lines.push(`- **好感锁 \`${st}\`**${st === 100 ? '（99→100 终锁）' : `（卡在 ${st}）`}：${cText}`);
+    }
+    locksTable = lines.join('\n');
+
+    const pickStages = (emotionCfg.onDemandLockHint !== false && Array.isArray(activeLockStages) && activeLockStages.length)
+      ? activeLockStages.filter(st => AFFINITY_LOCK_STAGES.includes(st))
+      : AFFINITY_LOCK_STAGES;
+    const odLines = pickStages.map(st => {
+      const cText = String(conds[String(st)] || DEFAULT_AFFINITY_LOCK_CONDITIONS[String(st)] || '').trim();
+      return `   - 锁${st}：${cText}`;
+    });
+    if (emotionCfg.onDemandLockHint !== false && Array.isArray(activeLockStages) && activeLockStages.length && pickStages.length < AFFINITY_LOCK_STAGES.length) {
+      odLines.unshift('   - （按需仅注当前角色临近待破锁契机，其余锁位亦须重大实质契机方可突破）');
+    }
+    onDemandLocks = odLines.join('\n');
+  }
+
+  const confessLine = emotionCfg.enableProactiveConfess !== false
+    ? `3. 【💘主动表露好感】：当 **好感 > 80（已破 80 锁）且 恶感 < 30** 时，角色进入主动表露期——**依据角色原生性格有概率主动向对方表露好感/告白**（直率/元气/热烈者倾向直球；傲娇/冷娇/克制者倾向借物、试探或别扭暗示；腹黑/钓系者倾向步步引导；弱气/社恐者倾向紧张漏底）。\n`
+    : '';
+  const hos100Line = emotionCfg.requireHos100After90 !== false
+    ? `4. 【护盾三阶 · 好感破 90 锁】：当 **好感 ≥ 90 且已破 90 好感锁** 时，除非恶感达到 **100**，否则**不会扣除好感度**（恶感可继续累积，好感死守不掉）。\n`
+    : '';
+  const pathoTriggerDesc = pathoMode === 'single'
+    ? '（单向连锁：任一方双 >90 即锁死 AB 双方好恶于 98）'
+    : '（双向防误锁：双方均双 >90 时连锁 AB 双方于 98；单方双 >90 仅锁该方，不误锁对方低好感）';
+  const pathoLine = emotionCfg.enablePathological98 !== false
+    ? `5. 【🩸双 90 病态癫狂 · 98 死锁】：当角色 **好感 > 90 且 恶感 > 90** 时，A 与 B 之间的关系骤变为**病态癫狂、又爱又恨、偏执撕扯**！此时好感与恶感均死锁卡在上限 **\`98\`**${pathoTriggerDesc}（既无法升至 99/100，也不会自然掉好感或轻描淡写降恶感）——**唯一破局条件**：直到 **A 或 B 与其他异性角色突破 80 好感并破 80 好感锁**，死锁才会崩碎，随后对原方的好感持续下跌**直至归 0**！\n`
+    : '';
+  const ssVal = Math.max(50, Math.min(99, Math.round(Number(emotionCfg.sameSexCapValue ?? 80))));
+  const sameSexLine = emotionCfg.sameSexCapEnabled !== false
+    ? `6. 【🤝同性好感上限 \`${ssVal}\`】：**同性角色之间好感度最高不超过 \`${ssVal}\`**（达到 \`${ssVal}\` 即挚友/过命知己顶点，后续属于更进一步的阶段，未解除上限前严禁超过 \`${ssVal}\`）。`
+    : `6. 【同性好感不设限】：当前已关闭同性好感上限限制，按常规六道好感锁正常推进。`;
+
+  const ultraExtras = [];
+  if (emotionCfg.enableProactiveConfess !== false) ultraExtras.push('好>80(破锁)且恶<30依性格有概率主动表露');
+  if (emotionCfg.requireHos100After90 !== false) ultraExtras.push('破90锁须恶=100才掉好感');
+  if (emotionCfg.enablePathological98 !== false) {
+    ultraExtras.push(`双>90病态癫狂卡98(${pathoMode === 'single' ? '单向连锁双方' : '双向防误锁'}，须任一方与其他异性破80锁才坠落至0)`);
+  }
+  if (emotionCfg.sameSexCapEnabled !== false) ultraExtras.push(`同性上限${ssVal}`);
+  const ultraExtraStr = ultraExtras.length ? `\n   - ${ultraExtras.join('；')}。` : '';
+
+  return String(rawText || EMOTION_RULE_STRICT_COMPACT)
+    .replace(/\{\{LOCK_THRESHOLD\}\}/g, String(threshold))
+    .replace(/\{\{AFF_LOCK_THRESHOLD\}\}/g, String(affThreshold))
+    .replace(/\{\{HOS_CAP_50\}\}/g, String(hosCap50))
+    .replace(/\{\{HOS_CAP_80\}\}/g, String(hosCap80))
+    .replace(/\{\{COLLAPSE_BELOW\}\}/g, String(colBelow))
+    .replace(/\{\{COLLAPSE_DIFF\}\}/g, String(colDiff))
+    .replace(/\{\{COLLAPSE_MULT\}\}/g, String(colMult))
+    .replace(/\{\{RATIO\}\}/g, String(ratio))
+    .replace(/\{\{RATIO_M1\}\}/g, String(Math.max(0, ratio - 1)))
+    .replace(/\{\{STRICT_ZERO_LINE\}\}/g, strictLine)
+    .replace(/\{\{STRICT_ZERO_SHORT\}\}/g, strictShort)
+    .replace(/\{\{AFFINITY_LOCKS_TABLE\}\}/g, locksTable)
+    .replace(/\{\{ON_DEMAND_LOCKS\}\}/g, onDemandLocks)
+    .replace(/\{\{ULTRA_EXTRA_LINES\}\}/g, ultraExtraStr)
+    .replace(/\{\{CONFESS_LINE\}\}/g, confessLine)
+    .replace(/\{\{HOS100_LINE\}\}/g, hos100Line)
+    .replace(/\{\{PATHOLOGICAL_LINE\}\}/g, pathoLine)
+    .replace(/\{\{SAME_SEX_LINE\}\}/g, sameSexLine);
+}
+
+export function buildEmotionWorldbookExport(emotionCfg = {}, finalContent = '') {
+  const depth = Math.max(0, Math.min(20, Math.round(Number(emotionCfg.mainDepth ?? 1))));
+  const pos = emotionCfg.mainPosition === 'top' ? 0 : 4; // 4 = @D (in-chat depth)
+  const content = String(finalContent || renderEmotionRuleTemplateText(emotionCfg.ruleText, emotionCfg)).trim();
+  const tplLabel = EMOTION_RULE_TEMPLATES[emotionCfg.templateId]?.label || '自定义';
+  return {
+    entries: {
+      '1': {
+        uid: 1,
+        displayIndex: 1,
+        comment: `♡星辉典籍·情感与双向锁铁律(${tplLabel} · depth:${depth})`,
+        disable: false,
+        constant: true,
+        selective: false,
+        key: [],
+        selectiveLogic: 0,
+        keysecondary: [],
+        scanDepth: 2,
+        vectorized: false,
+        position: pos,
+        role: 0,
+        depth: emotionCfg.mainPosition === 'tail' ? 0 : depth,
+        order: 999,
+        content,
+        useProbability: true,
+        probability: 100,
+        excludeRecursion: true,
+        preventRecursion: false,
+        delayUntilRecursion: false,
+        sticky: null,
+        cooldown: null,
+        delay: null,
+        addMemo: true,
+        matchPersonaDescription: false,
+        matchCharacterDescription: false,
+        matchCharacterPersonality: false,
+        matchCharacterDepthPrompt: false,
+        matchScenario: false,
+        matchCreatorNotes: false,
+        group: '',
+        groupOverride: false,
+        groupWeight: 100,
+        caseSensitive: false,
+        matchWholeWords: true,
+        useGroupScoring: false,
+        automationId: '',
+        ignoreBudget: false,
+        outletName: '',
+        triggers: [],
+        characterFilter: { isExclude: false, names: [], tags: [] },
+      },
+    },
+  };
 }

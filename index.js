@@ -1,10 +1,15 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v1.2.7（精简重构版 · 废弃 v2.0.0）
+// index.js — 星辉典籍 · MVU 通用记录册 v1.3.4（全量修复 + 极简模板 + 自动服饰补全 + 结算模拟器）
 
 import {
+  AFFINITY_LOCK_STAGES,
+  DEFAULT_AFFINITY_LOCK_CONDITIONS,
   DEFAULT_MVU_RULE_PROMPT,
   DEFAULT_SUB_API_SYSTEM_PROMPT,
   DEFAULT_WORD_LIMITS,
   DIARY_MOOD_PRESETS,
+  EMOTION_RULE_TEMPLATES,
+  EMOTION_RULE_TIERS,
+  TOKEN_INJECT_PRESETS,
   WORD_LIMIT_PRESETS,
 } from './prompts.js';
 import { mountFloatingBook } from './book-widget.js';
@@ -16,7 +21,38 @@ import {
   createEmptyCharacter,
   CLOTHING_SLOT_OPTIONS,
   EQUIPMENT_SLOT_OPTIONS,
+  bindGrimoirePromptHooks,
+  buildEmotionRulePayload,
+  buildGrimoireInjectionPayload,
   buildLocalOutfitComment,
+  applyEmotionMathGuard,
+  areSameSexChars,
+  autoCompleteClothingViaApi,
+  cancelActiveExtraction,
+  clearChatSnapshots,
+  computeFreshShieldTier,
+  countLockedBonds,
+  exportEmotionRuleAsWorldbook,
+  findRollbackSnapshotForEvent,
+  getBondEmotionBadges,
+  getChatSnapshots,
+  getEmotionRuntimeStats,
+  getInjectRuntimeStats,
+  isLegacySubApiPrompt,
+  isMainApiAvailable,
+  isMainApiReady,
+  isMainApiUnlocked,
+  normalizeBrokenLocks,
+  overrideHostBondVariables,
+  pushChatSnapshot,
+  reconcileAllBondsEmotionState,
+  resetBondsAffinityToZero,
+  restoreChatSnapshot,
+  runMainApiExtraction,
+  setStorageQuotaWarningHandler,
+  stripDangerousKeys,
+  structuredCloneSafe,
+  parseGrimoireUpdatePayload,
   composeOutfitOverview,
   composeOutfitProse,
   createEmptyPrivatePartner,
@@ -55,6 +91,7 @@ import {
   runSubApiExtraction,
   saveChatData,
   saveSettings,
+  syncGrimoireToHostVars,
   syncMVUPromptInjection,
 } from './data-engine.js';
 
@@ -108,6 +145,7 @@ const TABS = [
   { id: 'inventory', label: '物品记录', icon: '❖' },
   { id: 'starmap',   label: '羁绊星图', icon: '✦' },
   { id: 'diary',     label: '人物日记', icon: '✒' },
+  { id: 'emotion',   label: '情感规则', icon: '♡' },
   { id: 'settings',  label: '设置中心', icon: '⚙' },
 ];
 
@@ -146,6 +184,53 @@ function syncAllRangeFills(root) {
   root?.querySelectorAll?.('input.cg-range').forEach(updateRangeFill);
 }
 
+function resetMiniBtnHtml(attrs, isDirty = false, title = '恢复默认') {
+  return `<button type="button" class="cg-reset-mini${isDirty ? ' is-dirty' : ''}" ${attrs} title="${esc(title)}" aria-label="${esc(title)}">↺</button>`;
+}
+
+function setResetDirty(root, selector, isDirty) {
+  const btn = root?.querySelector?.(selector);
+  if (btn) btn.classList.toggle('is-dirty', !!isDirty);
+}
+
+// 水平滚动标签栏自动居中（避免重绘后跳回最左，且绝不触发外层页面纵向滚动）
+function centerActiveInScrollBar(bar, activeSel = '.is-active', { prevScrollLeft = null, smooth = true } = {}) {
+  if (!bar) return;
+  if (typeof prevScrollLeft === 'number' && Number.isFinite(prevScrollLeft) && prevScrollLeft >= 0) {
+    bar.scrollLeft = prevScrollLeft;
+  }
+  const active = bar.querySelector(activeSel);
+  if (!active) return;
+  const run = () => {
+    if (!bar.isConnected || !active.isConnected) return;
+    if (bar.clientWidth <= 0) return;
+    const maxScroll = Math.max(0, bar.scrollWidth - bar.clientWidth);
+    if (maxScroll <= 1) {
+      bar.scrollLeft = 0;
+      return;
+    }
+    const bRect = bar.getBoundingClientRect();
+    const aRect = active.getBoundingClientRect();
+    if (bRect.width <= 0 || aRect.width <= 0) return;
+    const delta = (aRect.left + aRect.width * 0.5) - (bRect.left + bRect.width * 0.5);
+    const targetLeft = Math.max(0, Math.min(maxScroll, bar.scrollLeft + delta));
+    if (Math.abs(targetLeft - bar.scrollLeft) < 1) return;
+    if (smooth && typeof bar.scrollTo === 'function') {
+      try {
+        bar.scrollTo({ left: targetLeft, behavior: 'smooth' });
+        return;
+      } catch (_) {}
+    }
+    bar.scrollLeft = targetLeft;
+  };
+  const win = bar.ownerDocument?.defaultView || window;
+  if (typeof win.requestAnimationFrame === 'function') {
+    win.requestAnimationFrame(run);
+  } else {
+    run();
+  }
+}
+
 function showToast(msg, isError = false, duration = 2600) {
   const doc = getHostDoc();
   let host = doc.getElementById('cg-toast-host');
@@ -175,8 +260,21 @@ function hostConfirm(msg) {
 
 class ChronicleGrimoireApp {
   constructor() {
+    setStorageQuotaWarningHandler((savedToMeta) => {
+      showToast(
+        savedToMeta
+          ? '⚠ 浏览器本地缓存空间已满（已备份到酒馆聊天元数据），建议压缩或清理大图头像/封面'
+          : '⚠ 本地存储空间已满，部分改动可能无法持久化！建议清理大图头像/封面或导出备份',
+        true,
+        5200
+      );
+    });
     this.settings = loadSettings();
     this.data = loadChatData();
+    this._emoDebounceTimer = null;
+    this._dirtyChatMesIds = new Set();
+    this._forceFullChatScan = false;
+    this._smoothCenterNextTab = false;
     this.savedModels = loadSavedModels();
 
     this.isOpen = false;
@@ -216,6 +314,9 @@ class ChronicleGrimoireApp {
     this._stEventsBound = false;
     this._destroyed = false;
     this._boundStHandlers = [];
+    this._promptHookHandle = null;
+    this._chatHideObserver = null;
+    this._chatHideTimer = null;
     this._stHydrated = !!getSTContext();
     this._keyHandler = null;
     this._docClickHandler = null;
@@ -231,8 +332,10 @@ class ChronicleGrimoireApp {
     this._applyThemeAndTypography();
     this._mountSTExtensionDrawer();
     this._bindSTEvents();
+    this._bindPromptHooks();
     this._bindGlobalKeys();
-    syncMVUPromptInjection(this.settings);
+    this._startChatUpdateHider();
+    syncMVUPromptInjection(this.settings, this.data);
 
     if (!window.__CG_PREVIEW_MODE__) {
       this._scheduleSTHostWatch();
@@ -240,6 +343,7 @@ class ChronicleGrimoireApp {
   }
 
   destroy() {
+    this._flushPendingEmotionSave();
     this._destroyed = true;
     clearTimeout(this._autoTimer);
     try {
@@ -256,7 +360,17 @@ class ChronicleGrimoireApp {
     clearTimeout(this._closeTimer);
     clearTimeout(this._overlayHideTimer);
     clearTimeout(this._closeFailsafeTimer);
+    clearTimeout(this._chatHideTimer);
     clearInterval(this._hostWatchTimer);
+    if (this._promptHookHandle?.unbind) {
+      try { this._promptHookHandle.unbind(); } catch (_) {}
+      this._promptHookHandle = null;
+    }
+    if (this._chatHideObserver) {
+      try { this._chatHideObserver.disconnect(); } catch (_) {}
+      this._chatHideObserver = null;
+    }
+    try { getHostDoc().querySelectorAll('.cg-chat-sync-chip').forEach(el => el.remove()); } catch (_) {}
     this._destroyStarMap();
     this._closeSubModal();
     this.floatingBook?.destroy();
@@ -299,7 +413,9 @@ class ChronicleGrimoireApp {
     this._applyThemeAndTypography();
     this._mountSTExtensionDrawer();
     this._bindSTEvents();
-    syncMVUPromptInjection(this.settings);
+    this._bindPromptHooks();
+    this._startChatUpdateHider();
+    syncMVUPromptInjection(this.settings, this.data);
     if (this.isOpen) this.render();
   }
 
@@ -309,7 +425,10 @@ class ChronicleGrimoireApp {
     this.floatingBook = mountFloatingBook({
       container: doc.body,
       settings: this.settings,
-      onOpen: () => this.open(),
+      onOpen: (meta) => {
+        if (meta?.external && this.isOpen) this.close({ skipBookAnim: true });
+        else this.open();
+      },
       onPositionChange: (pos) => {
         if (win.innerWidth <= 720) this.settings.bookPosMobile = pos;
         else this.settings.bookPosDesktop = pos;
@@ -369,7 +488,14 @@ class ChronicleGrimoireApp {
     ov.addEventListener('click', (e) => { if (e.target === ov) this.close(); });
     ov.querySelector('#cg-btn-close').addEventListener('click', () => this.close());
     ov.querySelector('#cg-btn-stow').addEventListener('click', () => this.toggleStowFromHeader());
-    ov.querySelector('#cg-btn-sync').addEventListener('click', () => this.triggerSync('manual'));
+    ov.querySelector('#cg-btn-sync').addEventListener('click', () => {
+      if (this.isSyncing) {
+        if (cancelActiveExtraction()) showToast('正在取消同步请求…');
+        else showToast('当前同步任务不支持中断，请稍候…');
+        return;
+      }
+      this.triggerSync('manual');
+    });
   }
 
   _mountSTExtensionDrawer() {
@@ -397,7 +523,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v1.2.7</b>
+        <b>星辉典籍 · MVU通用记录册 v1.3.4</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -464,6 +590,11 @@ class ChronicleGrimoireApp {
   }
 
   toggleStowFromHeader() {
+    if (this.floatingBook?.isExternallyCollected?.()) {
+      showToast('已由外部悬浮收纳盒收纳（可在收纳盒管理中释放）', false, 2200);
+      this.close({ skipBookAnim: true });
+      return;
+    }
     if (this.settings.bookStowed || this.settings.bookHidden) {
       this.setBookDisplayMode('float');
       if (this.activeTab === 'settings') this.render({ preserveScroll: true });
@@ -502,12 +633,286 @@ class ChronicleGrimoireApp {
       ev.on(evtName, wrapped);
       this._boundStHandlers.push([evtName, wrapped]);
     };
-    reg(et.APP_READY, () => { this._mountSTExtensionDrawer(); reloadForChat(); });
-    reg(et.CHAT_CHANGED, reloadForChat);
-    reg(et.CHARACTER_MESSAGE_RENDERED, scheduleAutoSync);
-    reg(et.MESSAGE_SWIPED, scheduleAutoSync);
-    reg(et.MESSAGE_EDITED, () => {
+    reg(et.APP_READY, () => { this._mountSTExtensionDrawer(); reloadForChat(); this._scheduleChatTagHide(260); });
+    reg(et.CHAT_CHANGED, () => { reloadForChat(); this._scheduleChatTagHide(240); syncMVUPromptInjection(this.settings, this.data); });
+    const tryAutoRollback = (kind) => {
+      if (this.settings.autoRollbackOnSwipe === false) return false;
+      const curCtx = getSTContext();
+      const snap = findRollbackSnapshotForEvent(this.data, { kind, ctx: curCtx });
+      if (!snap) return false;
+      const res = restoreChatSnapshot(this.data, snap.id, { keepBackup: false, ctx: curCtx });
+      if (!res.ok || !res.data) return false;
+      this.data = res.data;
+      saveChatData(this.data);
+      syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+      syncMVUPromptInjection(this.settings, this.data);
+      if (this.isOpen) this.render({ preserveScroll: true });
+      const msg = kind === 'delete'
+        ? `↺ 检测到删楼，已回溯至「${snap.reason}」快照`
+        : `↺ 检测到重摇，已自动回溯上一楼快照`;
+      showToast(msg, false, 2400);
+      return true;
+    };
+    reg(et.CHARACTER_MESSAGE_RENDERED, (mesId) => {
+      if (mesId != null) this._dirtyChatMesIds.add(String(mesId));
+      this._scheduleChatTagHide(160);
+      scheduleAutoSync();
+    });
+    reg(et.MESSAGE_SWIPED, (mesId) => {
+      if (mesId != null) this._dirtyChatMesIds.add(String(mesId));
+      tryAutoRollback('swipe');
+      this._scheduleChatTagHide(160);
+      scheduleAutoSync();
+    });
+    if (et.MESSAGE_DELETED) {
+      reg(et.MESSAGE_DELETED, () => {
+        tryAutoRollback('delete');
+        this._scheduleChatTagHide(200, true);
+      });
+    }
+    reg(et.MESSAGE_EDITED, (mesId) => {
+      if (mesId != null) this._dirtyChatMesIds.add(String(mesId));
+      this._scheduleChatTagHide(160);
       if (this.settings.recordMode === 'mvu' || this.settings.recordMode === 'hybrid') this.triggerSync('mvu_silent');
+    });
+  }
+
+  _bindPromptHooks() {
+    if (this._promptHookHandle && this._promptHookHandle.channel && !this._promptHookHandle.channel.includes('未检测')) {
+      return;
+    }
+    if (this._promptHookHandle?.unbind) {
+      try { this._promptHookHandle.unbind(); } catch (_) {}
+    }
+    this._promptHookHandle = bindGrimoirePromptHooks(() => ({
+      settings: this.settings,
+      data: this.data,
+    }));
+  }
+
+  _scheduleChatTagHide(delay = 180, forceFull = false) {
+    if (this._destroyed) return;
+    if (forceFull) this._forceFullChatScan = true;
+    clearTimeout(this._chatHideTimer);
+    this._chatHideTimer = setTimeout(() => {
+      this._chatHideTimer = null;
+      const full = this._forceFullChatScan || this._dirtyChatMesIds.size === 0;
+      const dirtyIds = full ? null : new Set(this._dirtyChatMesIds);
+      this._dirtyChatMesIds.clear();
+      this._forceFullChatScan = false;
+      this._syncChatGrimoireTags(dirtyIds, full);
+    }, delay);
+  }
+
+  _startChatUpdateHider() {
+    const doc = getHostDoc();
+    const win = getHostWin();
+    const chatEl = doc.getElementById('chat');
+    if (!chatEl || typeof win.MutationObserver !== 'function') return;
+    if (this._chatHideObserver) return;
+    this._chatHideObserver = new win.MutationObserver((mutations) => {
+      if (!this.settings?.inject?.hideInChat) return;
+      let hit = false;
+      let needFull = false;
+      for (const m of mutations) {
+        const t = m.target;
+        if (t && t.nodeType === 1 && t.closest && t.closest('.cg-chat-sync-chip')) continue;
+        const mesEl = t && t.nodeType === 1
+          ? t.closest?.('.mes[mesid]')
+          : t?.parentElement?.closest?.('.mes[mesid]');
+        if (mesEl) {
+          const mid = mesEl.getAttribute('mesid');
+          if (mid != null) this._dirtyChatMesIds.add(mid);
+          hit = true;
+        } else {
+          for (const added of (m.addedNodes || [])) {
+            if (added && added.nodeType === 1) {
+              if (added.matches?.('.mes[mesid]')) {
+                this._dirtyChatMesIds.add(added.getAttribute('mesid'));
+                hit = true;
+              } else if (added.querySelector?.('.mes[mesid]')) {
+                needFull = true;
+                hit = true;
+              }
+            }
+          }
+        }
+      }
+      if (hit) this._scheduleChatTagHide(200, needFull);
+    });
+    this._chatHideObserver.observe(chatEl, { childList: true, subtree: true });
+    this._scheduleChatTagHide(300, true);
+  }
+
+  _syncChatGrimoireTags(dirtyIds = null, forceFull = false) {
+    try {
+      const doc = getHostDoc();
+      const chatEl = doc.getElementById('chat');
+      const ctx = getSTContext();
+      if (!chatEl || !ctx || !Array.isArray(ctx.chat)) return;
+
+      const hideEnabled = this.settings?.inject?.hideInChat !== false;
+      const chipEnabled = hideEnabled && this.settings?.inject?.showChatChip !== false;
+      const mesNodes = (dirtyIds && dirtyIds.size > 0 && !forceFull)
+        ? Array.from(dirtyIds).map(id => chatEl.querySelector(`.mes[mesid="${(typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(id) : String(id).replace(/["\\]/g, '')}"]`)).filter(Boolean)
+        : chatEl.querySelectorAll('.mes[mesid]');
+
+      for (const mesEl of mesNodes) {
+        const mid = parseInt(mesEl.getAttribute('mesid'), 10);
+        if (!Number.isFinite(mid)) continue;
+        const msg = ctx.chat[mid];
+        const mesTextEl = mesEl.querySelector('.mes_text');
+        if (!mesTextEl) continue;
+
+        const rawMes = (msg && !msg.is_user && typeof msg.mes === 'string') ? msg.mes : '';
+        const cacheSig = `${hideEnabled ? 1 : 0}:${chipEnabled ? 1 : 0}:${rawMes.length}:${rawMes.slice(-48)}:${mesTextEl.childElementCount}`;
+        if (!forceFull && mesEl.dataset.cgGuSig === cacheSig) continue;
+        mesEl.dataset.cgGuSig = cacheSig;
+
+        const existingChip = mesEl.querySelector('.cg-chat-sync-chip');
+        if (!hideEnabled || !msg || msg.is_user || typeof msg.mes !== 'string' || !/<grimoire_update\b/i.test(msg.mes)) {
+          if (existingChip) existingChip.remove();
+          if (!hideEnabled) {
+            mesTextEl.querySelectorAll('.cg-raw-gu-hid').forEach(n => { n.style.display = ''; n.classList.remove('cg-raw-gu-hid'); });
+          }
+          continue;
+        }
+
+        // 1. 隐藏保留的自定义标签 <grimoire_update>
+        mesTextEl.querySelectorAll('grimoire_update').forEach(node => {
+          node.style.display = 'none';
+          node.classList.add('cg-raw-gu-hid');
+        });
+
+        // 2. 隐藏被 DOMPurify 剥离标签后裸露的 JSON 块（仅在消息源码确实含 <grimoire_update> 时触发）
+        const blocks = mesTextEl.querySelectorAll('p, div, pre, code, blockquote');
+        for (const el of blocks) {
+          if (el.closest('.cg-chat-sync-chip') || el.querySelector('.cg-chat-sync-chip')) continue;
+          if (el.style.display === 'none') continue;
+          const txt = (el.textContent || '').trim();
+          if (!txt) continue;
+          const looksLikeTag = /^<\/?grimoire_update\b/i.test(txt);
+          const looksLikeGuJson = /^\{\s*"(?:characters|c)"\s*:\s*\[[\s\S]*\]\s*\}$/.test(txt);
+          if (looksLikeTag || looksLikeGuJson) {
+            el.style.display = 'none';
+            el.classList.add('cg-raw-gu-hid');
+            continue;
+          }
+          if ((el.tagName === 'P' || el.tagName === 'DIV') && /<grimoire_update\b/i.test(txt)) {
+            const kids = Array.from(el.childNodes);
+            let hiding = false;
+            for (const kn of kids) {
+              if (!hiding && kn.nodeType === 3 && /<grimoire_update\b/i.test(kn.nodeValue || '')) {
+                const pos = kn.nodeValue.search(/<grimoire_update\b/i);
+                const tailStr = kn.nodeValue.slice(pos);
+                kn.nodeValue = kn.nodeValue.slice(0, pos).replace(/\s+$/, '');
+                const sp = doc.createElement('span');
+                sp.className = 'cg-raw-gu-hid';
+                sp.style.display = 'none';
+                sp.textContent = tailStr;
+                el.insertBefore(sp, kn.nextSibling);
+                hiding = true;
+              } else if (hiding) {
+                if (kn.nodeType === 1) { kn.style.display = 'none'; kn.classList.add('cg-raw-gu-hid'); }
+                else if (kn.nodeType === 3 && (kn.nodeValue || '').trim()) {
+                  const sp = doc.createElement('span');
+                  sp.className = 'cg-raw-gu-hid';
+                  sp.style.display = 'none';
+                  sp.textContent = kn.nodeValue;
+                  el.replaceChild(sp, kn);
+                }
+              }
+            }
+          }
+        }
+
+        if (!chipEnabled) {
+          if (existingChip) existingChip.remove();
+          continue;
+        }
+
+        const gRe = /<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/gi;
+        let gm, parsedChars = [];
+        while ((gm = gRe.exec(msg.mes)) !== null) {
+          const arr = gm[1] ? parseGrimoireUpdatePayload(gm[1]) : [];
+          if (arr.length) parsedChars = arr;
+        }
+        const sig = `${mid}:${parsedChars.map(x => x.name || '').join(',')}`;
+        if (existingChip && existingChip.dataset.sig === sig) continue;
+        if (existingChip) existingChip.remove();
+
+        const chip = doc.createElement('button');
+        chip.type = 'button';
+        chip.className = 'cg-chat-sync-chip';
+        chip.dataset.sig = sig;
+        const namesNote = parsedChars.length
+          ? `${parsedChars.slice(0, 3).map(x => x.name || '角色').join('、')}${parsedChars.length > 3 ? ` 等${parsedChars.length}人` : ''}`
+          : '状态增量';
+        chip.innerHTML = `<span>✦ 星辉典籍已收录</span><span style="opacity:.78;">（${esc(namesNote)}）</span><span style="opacity:.65;">· 点击翻阅</span>`;
+        chip.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.open('archive');
+        });
+        mesTextEl.appendChild(chip);
+      }
+    } catch (_) {}
+  }
+
+  _openInjectPreviewModal() {
+    const cur = buildGrimoireInjectionPayload({ data: this.data, settings: this.settings, ctx: getSTContext(), turnNumber: 1 });
+    const fullRef = buildGrimoireInjectionPayload({ data: this.data, settings: this.settings, ctx: getSTContext(), turnNumber: 1, forceFullCompare: true });
+    const savedPct = fullRef.stats.estTokens > 0
+      ? Math.max(0, Math.round((1 - cur.stats.estTokens / fullRef.stats.estTokens) * 100))
+      : 0;
+    const rt = getInjectRuntimeStats();
+    const inj = this.settings.inject || DEFAULT_SETTINGS.inject;
+    const fullText = cur.fullBlock || '（当前配置下不会注入任何内容）';
+    const prefillHtml = (inj.cotPrefillAnchor && cur.prefillLine)
+      ? `<div style="margin-top:10px;font-size:0.78em;color:var(--cg-text-muted);margin-bottom:4px;">思考预填（Prefill）轻校准片段（仅当预设含未闭合 &lt;thinking&gt; 时追加）：</div><pre class="cg-inj-preview-pre" style="max-height:90px;">${esc(cur.prefillLine.trim())}</pre>`
+      : '';
+
+    this._openSubModal({
+      title: '👁 实际注入内容预览 & Token 估算',
+      saveLabel: '复制注入文本',
+      bodyHtml: `
+        <div class="cg-inj-diag" style="margin-top:0;">
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">总预估 Token</div><div class="cg-inj-stat-val">~${cur.stats.estTokens}</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">状态 / 规则</div><div class="cg-inj-stat-val">${cur.stats.stateTokens} / ${cur.stats.ruleTokens}</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">相比完整版节省</div><div class="cg-inj-stat-val is-save">${savedPct}%（↓${Math.max(0, fullRef.stats.estTokens - cur.stats.estTokens)}）</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">注入角色数</div><div class="cg-inj-stat-val is-ok">${cur.stats.charsIncluded} / ${cur.stats.charsTotal}</div></div>
+        </div>
+        <div class="cg-hint-line" style="margin:0 0 8px;">
+          模式：<b>${esc(cur.stats.modeLabel)}</b> ｜ 通道：<b>${esc(inj.channel === 'hook' ? (rt.channelBound || 'makeLast 底层拦截') : '原生 setExtensionPrompt')}</b> ｜ 探测：${esc(cur.stats.nativeVarSummary)}
+          ${cur.stats.budgetTrimmed ? ' ｜ <span style="color:#ffd58a;">已触发字数预算自动精简</span>' : ''}
+          ${cur.stats.privateWoken ? ' ｜ <span style="color:#ff9ec9;">已按亲密剧情自动唤醒私密档案</span>' : ''}
+        </div>
+        <pre class="cg-inj-preview-pre">${esc(fullText)}</pre>
+        ${prefillHtml}
+      `,
+      onSave: () => {
+        const fallbackCopy = () => {
+          try {
+            const doc = getHostDoc();
+            const ta = doc.createElement('textarea');
+            ta.value = fullText;
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+            doc.body.appendChild(ta);
+            ta.select();
+            const ok = doc.execCommand?.('copy');
+            ta.remove();
+            showToast(ok ? '已复制实际注入文本' : '复制失败，请手动选中复制', !ok);
+          } catch (_) {
+            showToast('复制失败，请手动选中复制', true);
+          }
+        };
+        const clip = getHostWin().navigator?.clipboard || navigator?.clipboard;
+        if (clip && typeof clip.writeText === 'function') {
+          clip.writeText(fullText).then(() => showToast('已复制实际注入文本')).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+        return false;
+      },
     });
   }
 
@@ -588,9 +993,16 @@ class ChronicleGrimoireApp {
     this.floatingBook?.setStatus('idle');
     this.floatingBook?.setHiddenForModal(true);
     this.render();
+    getHostWin().requestAnimationFrame?.(() => {
+      if (!this.overlay || !this.isOpen) return;
+      centerActiveInScrollBar(this.overlay.querySelector('#cg-tabs-bar'), '.cg-tab-btn.is-active', { smooth: false });
+      centerActiveInScrollBar(this.overlay.querySelector('.cg-char-strip'), '.cg-char-pill.is-active', { smooth: false });
+      centerActiveInScrollBar(this.overlay.querySelector('.cg-cat-pills'), '.cg-cat-pill.is-active', { smooth: false });
+    });
   }
 
   close({ skipBookAnim = false } = {}) {
+    this._flushPendingEmotionSave();
     const doc = getHostDoc();
     // 无论当前状态如何，先清理可能残留的二级弹窗、下拉菜单与内部焦点
     this._closeSubModal();
@@ -628,7 +1040,8 @@ class ChronicleGrimoireApp {
     clearTimeout(this._overlayHideTimer);
     clearTimeout(this._closeFailsafeTimer);
 
-    const playBookAnim = !skipBookAnim && this.settings.bookOpenAnim !== false && !this.settings.bookStowed && !this.settings.bookHidden;
+    const extCollected = !!this.floatingBook?.isExternallyCollected?.();
+    const playBookAnim = !skipBookAnim && !extCollected && this.settings.bookOpenAnim !== false && !this.settings.bookStowed && !this.settings.bookHidden;
     if (this.settings.bookOpenAnim === false) {
       forceFinalize();
       return;
@@ -667,13 +1080,28 @@ class ChronicleGrimoireApp {
     if (this.starMap) { this.starMap.destroy(); this.starMap = null; }
   }
 
+  _flushPendingEmotionSave() {
+    if (this._emoDebounceTimer) {
+      clearTimeout(this._emoDebounceTimer);
+      this._emoDebounceTimer = null;
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+    }
+  }
+
   setTab(tabId) {
-    if (this.activeTab === tabId) return;
+    const bar = this.overlay?.querySelector('#cg-tabs-bar');
+    if (this.activeTab === tabId) {
+      if (bar) centerActiveInScrollBar(bar, '.cg-tab-btn.is-active', { smooth: true });
+      return;
+    }
+    this._flushPendingEmotionSave();
     this._destroyStarMap();
     this.activeTab = tabId;
     if (tabId === 'archive' || tabId === 'inventory') {
       this.deckIdleFloat[tabId] = true;
     }
+    this._smoothCenterNextTab = true;
     this.render();
   }
 
@@ -687,24 +1115,36 @@ class ChronicleGrimoireApp {
   _updateHeaderMeta() {
     const meta = this.overlay?.querySelector('#cg-brand-meta');
     if (meta) {
-      const mLbl = this.settings.recordMode === 'mvu' ? 'MVU' : this.settings.recordMode === 'sub_api' ? '副API' : '混合';
+      const mLbl = this.settings.recordMode === 'mvu' ? 'MVU' : this.settings.recordMode === 'sub_api' ? '副API' : this.settings.recordMode === 'main_api' ? (this.settings.mainApi?.enabled ? '主API(手动)' : '主API(未解锁)') : '混合';
       const dLbl = this.settings.archiveDetail === 'compact' ? '精简' : '详细';
-      meta.textContent = `${mLbl} · ${dLbl} · ${this.data.characters.length} 位角色`;
+      const eLbl = this.settings.emotion?.enabled ? ' · ♡情感开' : '';
+      meta.textContent = `${mLbl} · ${dLbl} · ${this.data.characters.length} 位角色${eLbl}`;
     }
     const syncBtn = this.overlay?.querySelector('#cg-btn-sync');
     const syncLbl = this.overlay?.querySelector('#cg-sync-label');
     if (syncBtn && syncLbl) {
-      syncBtn.disabled = this.isSyncing;
-      syncLbl.textContent = this.isSyncing ? '检索中…' : '同步记录';
+      syncBtn.disabled = false;
+      syncBtn.classList.toggle('cg-btn-cancel-sync', !!this.isSyncing);
+      syncBtn.title = this.isSyncing ? '点击取消当前同步请求' : '同步记录';
+      const iconSp = syncBtn.querySelector('span:first-child');
+      if (iconSp) iconSp.textContent = this.isSyncing ? '✕' : '↻';
+      syncLbl.textContent = this.isSyncing ? '取消同步' : '同步记录';
     }
     const stowBtn = this.overlay?.querySelector('#cg-btn-stow');
     const stowIcon = this.overlay?.querySelector('#cg-stow-icon');
     const stowLbl = this.overlay?.querySelector('#cg-stow-label');
     if (stowBtn && stowIcon && stowLbl) {
+      const extCollected = !!this.floatingBook?.isExternallyCollected?.();
       const tucked = !!(this.settings.bookStowed || this.settings.bookHidden);
-      stowIcon.textContent = tucked ? '⇤' : '⇥';
-      stowLbl.textContent = tucked ? '放出' : '收纳';
-      stowBtn.title = tucked ? '取消收纳，恢复完整悬浮书显示' : '将悬浮书贴边收纳并关闭窗口';
+      if (extCollected) {
+        stowIcon.textContent = '✓';
+        stowLbl.textContent = '已收纳';
+        stowBtn.title = '已由「观测者」等悬浮收纳盒收纳，点击关闭窗口';
+      } else {
+        stowIcon.textContent = tucked ? '⇤' : '⇥';
+        stowLbl.textContent = tucked ? '放出' : '收纳';
+        stowBtn.title = tucked ? '取消收纳，恢复完整悬浮书显示' : '将悬浮书贴边收纳并关闭窗口';
+      }
     }
   }
 
@@ -712,24 +1152,90 @@ class ChronicleGrimoireApp {
     if (this.isSyncing) return;
     const mode = this.settings.recordMode;
     let mvuHit = false;
+    let mvuSkippedDup = false;
+
+    // 简易模式：酒馆主 API（绝对禁止自动关联或后台自动触发，必须用户手动解锁并手动点同步！）
+    if (mode === 'main_api') {
+      if (reason !== 'manual') return;
+      if (this.settings.mainApi?.enabled !== true) {
+        showToast('酒馆主 API 模式尚未手动解锁，请到「设置中心 → 基础记录设置」手动开启授权', true, 3600);
+        return;
+      }
+      if (isPreviewMode()) {
+        showToast('当前为独立预览模式；安装到酒馆后点击同步将调用当前主 API');
+        return;
+      }
+      if (!isMainApiAvailable()) {
+        showToast('未检测到酒馆主 API 静默接口（generateRaw / generateQuietPrompt）', true, 3400);
+        return;
+      }
+      this.isSyncing = true;
+      this.floatingBook?.setStatus('syncing');
+      this._updateHeaderMeta();
+      try {
+        const curCtx = getSTContext();
+        const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
+        const { data, stats } = await runMainApiExtraction(this.settings, this.data);
+        if (stats.added > 0 || stats.updated > 0) {
+          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, curCtx);
+          data._snapshots = this.data._snapshots;
+        }
+        this.data = data;
+        await syncGrimoireToHostVars(this.data, this.settings);
+        const ovRes = await overrideHostBondVariables(this.data, this.settings);
+        saveChatData(this.data);
+        syncMVUPromptInjection(this.settings, this.data);
+        if (this.isOpen) this.render({ preserveScroll: true });
+        else this.floatingBook?.setStatus('updated');
+        const gNote = stats.guardIntercepts ? ` · 拦截好感上涨 ${stats.guardIntercepts} 次` : '';
+        const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
+        showToast(`主 API 手动同步完成：新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`);
+      } catch (err) {
+        console.error('[ChronicleGrimoire] 主 API 同步失败:', err);
+        this.floatingBook?.setStatus('error');
+        showToast(err.message || '酒馆主 API 检索失败', true, 3800);
+      } finally {
+        this.isSyncing = false;
+        this._updateHeaderMeta();
+      }
+      return;
+    }
 
     if (mode === 'mvu' || mode === 'hybrid' || reason === 'mvu_silent') {
       try {
         const res = await extractMVUUpdateFromST(this.settings, this.data);
         if (res.found) {
           mvuHit = true;
+          if (res.added > 0 || res.updated > 0 || res.discardedHeroName) {
+            const curCtx = getSTContext();
+            const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
+            pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx);
+            res.data._snapshots = this.data._snapshots;
+          }
           this.data = res.data;
+          await syncGrimoireToHostVars(this.data, this.settings);
+          const ovRes = await overrideHostBondVariables(this.data, this.settings);
           saveChatData(this.data);
+          syncMVUPromptInjection(this.settings, this.data);
           if (this.isOpen) this.render({ preserveScroll: true });
           else this.floatingBook?.setStatus('updated');
           if (reason === 'manual') {
             const note = res.discardedHeroName ? `（已舍弃冲突主角「${res.discardedHeroName}」）` : '';
-            showToast(`MVU 同步完成：新增 ${res.added} / 更新 ${res.updated}${note}`);
+            const gNote = res.guardIntercepts ? ` · 拦截好感 ${res.guardIntercepts} 次` : '';
+            const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
+            showToast(`MVU 同步完成：新增 ${res.added} / 更新 ${res.updated}${note}${gNote}${ovNote}`);
           }
           if (mode === 'mvu' || reason === 'mvu_silent') return;
-        } else if (mode === 'mvu') {
-          if (reason === 'manual') showToast('未检测到新的 MVU 角色变量');
-          return;
+        } else {
+          if (res.hashesUpdated && res.data) {
+            this.data = res.data;
+            saveChatData(this.data);
+          }
+          if (res.skippedDuplicate) mvuSkippedDup = true;
+          if (mode === 'mvu') {
+            if (reason === 'manual') showToast(mvuSkippedDup ? '当前楼层 MVU 已同步过（已防重复结算）' : '未检测到新的 MVU 角色变量');
+            return;
+          }
         }
       } catch (err) {
         console.warn('[ChronicleGrimoire] MVU 同步异常:', err);
@@ -739,7 +1245,7 @@ class ChronicleGrimoireApp {
     if (reason === 'mvu_silent') return;
 
     const subReady = isSubApiReady(this.settings);
-    if (reason === 'auto' && !subReady) return;
+    if (reason === 'auto' && (!subReady || (mode === 'hybrid' && mvuSkippedDup))) return;
 
     if (mode === 'sub_api' || (mode === 'hybrid' && (subReady || (reason === 'manual' && !mvuHit)))) {
       if (isPreviewMode() && !subReady) {
@@ -747,7 +1253,10 @@ class ChronicleGrimoireApp {
         return;
       }
       if (!subReady) {
-        if (reason === 'manual' && !mvuHit) showToast('未检测到 MVU 变量，请在设置中心展开「副 API 配置」填写接口', true, 3200);
+        if (reason === 'manual' && !mvuHit) {
+          if (mvuSkippedDup) showToast('当前楼层 MVU 已同步过（已防重复结算）');
+          else showToast('未检测到 MVU 变量；请配置副 API，或手动切换到「酒馆主 API（简易）」并解锁', true, 3600);
+        }
         return;
       }
 
@@ -755,16 +1264,33 @@ class ChronicleGrimoireApp {
       this.floatingBook?.setStatus('syncing');
       this._updateHeaderMeta();
       try {
+        const curCtx = getSTContext();
+        const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
         const { data, stats } = await runSubApiExtraction(this.settings, this.data);
+        if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0) {
+          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, curCtx);
+          data._snapshots = this.data._snapshots;
+        }
         this.data = data;
+        await syncGrimoireToHostVars(this.data, this.settings);
+        const ovRes = await overrideHostBondVariables(this.data, this.settings);
         saveChatData(this.data);
+        syncMVUPromptInjection(this.settings, this.data);
         if (this.isOpen) this.render({ preserveScroll: true });
         else this.floatingBook?.setStatus('updated');
-        showToast(`同步完成：新增 ${stats.added} / 更新 ${stats.updated}（正文 ${stats.messages} · 思维链 ${stats.cotCount} · 世界书 ${stats.worldInfo}）`);
+        const gNote = stats.guardIntercepts ? ` · 拦截好感 ${stats.guardIntercepts} 次` : '';
+        const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
+        const acNote = stats.autoClothChars ? ` · 自动补全服饰 ${stats.autoClothChars} 人` : '';
+        showToast(`同步完成：新增 ${stats.added} / 更新 ${stats.updated}（正文 ${stats.messages} · 思维链 ${stats.cotCount} · 世界书 ${stats.worldInfo}${acNote}${gNote}${ovNote}）`);
       } catch (err) {
-        console.error('[ChronicleGrimoire] 同步失败:', err);
-        this.floatingBook?.setStatus('error');
-        if (reason === 'manual') showToast(err.message || '副 API 检索失败', true, 3800);
+        if (err?.isUserCancel) {
+          this.floatingBook?.setStatus('idle');
+          if (reason === 'manual') showToast('已取消同步');
+        } else {
+          console.error('[ChronicleGrimoire] 同步失败:', err);
+          this.floatingBook?.setStatus('error');
+          if (reason === 'manual') showToast(err.message || '副 API 检索失败', true, 3800);
+        }
       } finally {
         this.isSyncing = false;
         this._updateHeaderMeta();
@@ -778,9 +1304,13 @@ class ChronicleGrimoireApp {
       ? this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane')
       : null;
     const prevTop = scroller ? scroller.scrollTop : 0;
+    const prevStripLeft = this.overlay.querySelector('.cg-char-strip')?.scrollLeft ?? null;
+    const prevCatLeft = this.overlay.querySelector('.cg-cat-pills')?.scrollLeft ?? null;
 
     ensureUserFirstAndNormalized(this.data);
-    this._renderTabs();
+    const smoothTab = !!this._smoothCenterNextTab;
+    this._smoothCenterNextTab = false;
+    this._renderTabs({ smooth: smoothTab });
     this._updateHeaderMeta();
 
     const content = this.overlay.querySelector('#cg-content');
@@ -791,11 +1321,26 @@ class ChronicleGrimoireApp {
       case 'inventory': this._renderInventoryTab(content); break;
       case 'starmap':   this._renderStarMapTab(content); break;
       case 'diary':     this._renderDiaryTab(content); break;
+      case 'emotion':   this._renderEmotionTab(content); break;
       case 'settings':  this._renderSettingsTab(content); break;
       default:          this._renderArchiveTab(content);
     }
 
     syncAllRangeFills(content);
+    const nextStrip = content.querySelector('.cg-char-strip');
+    if (nextStrip) {
+      centerActiveInScrollBar(nextStrip, '.cg-char-pill.is-active', {
+        prevScrollLeft: opts.preserveScroll ? prevStripLeft : null,
+        smooth: false,
+      });
+    }
+    const nextCatBar = content.querySelector('.cg-cat-pills');
+    if (nextCatBar) {
+      centerActiveInScrollBar(nextCatBar, '.cg-cat-pill.is-active', {
+        prevScrollLeft: opts.preserveScroll ? prevCatLeft : null,
+        smooth: false,
+      });
+    }
 
     if (opts.preserveScroll && prevTop > 0) {
       const nextScroller = this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane');
@@ -806,16 +1351,19 @@ class ChronicleGrimoireApp {
     }
   }
 
-  _renderTabs() {
-    const bar = this.overlay.querySelector('#cg-tabs-bar');
+  _renderTabs({ smooth = false } = {}) {
+    const bar = this.overlay?.querySelector('#cg-tabs-bar');
+    if (!bar) return;
+    const prevLeft = bar.scrollLeft;
     bar.innerHTML = TABS.map(t => `
       <button class="cg-tab-btn${t.id === this.activeTab ? ' is-active' : ''}" data-tab="${t.id}">
-        <span>${t.icon}</span><span>${t.label}</span>
+        <span>${t.icon}</span><span>${t.label}</span>${t.id === 'emotion' && this.settings.emotion?.enabled ? '<span class="cg-tab-dot" title="外挂情感世界书已开启"></span>' : ''}
       </button>
     `).join('');
     bar.querySelectorAll('.cg-tab-btn').forEach(btn => {
       btn.addEventListener('click', () => this.setTab(btn.dataset.tab));
     });
+    centerActiveInScrollBar(bar, '.cg-tab-btn.is-active', { prevScrollLeft: prevLeft, smooth });
   }
 
   // =========================================================================
@@ -861,6 +1409,8 @@ class ChronicleGrimoireApp {
         const idx = Number(btn.dataset.idx);
         if (idx !== this.archiveIndex) {
           this.jumpDeck('archive', idx, idx > this.archiveIndex ? 1 : -1);
+        } else {
+          centerActiveInScrollBar(container.querySelector('#cg-archive-strip'), '.cg-char-pill.is-active', { smooth: true });
         }
       });
     });
@@ -1251,15 +1801,29 @@ class ChronicleGrimoireApp {
     });
 
     cardEl.querySelector('[data-action="del-char"]')?.addEventListener('click', () => {
-      if (!hostConfirm(`确定删除角色「${c.name}」吗？`)) return;
+      if (!hostConfirm(`确定删除角色「${c.name}」吗？（已自动留存快照，可在设置中心回滚）`)) return;
+      pushChatSnapshot(this.data, `删除「${c.name}」前`);
       if (!this.data.ignoredNames || typeof this.data.ignoredNames !== 'object') this.data.ignoredNames = {};
       if (c.name) this.data.ignoredNames[c.name] = 'deleted';
       this.data.characters = this.data.characters.filter(x => x.id !== c.id);
+      for (const other of this.data.characters) {
+        if (Array.isArray(other.bonds)) {
+          other.bonds = other.bonds.filter(b => b.targetId !== c.id && (!c.name || b.targetName !== c.name));
+        }
+      }
+      if (this.data.starPositions && typeof this.data.starPositions === 'object') {
+        delete this.data.starPositions[c.id];
+      }
+      if (this.starSelectedId === c.id) this.starSelectedId = this.data.characters[0]?.id || null;
+      if (this.diaryCharId === c.id) this.diaryCharId = this.data.characters[1]?.id || this.data.characters[0]?.id || 'user';
       if (this.archiveIndex >= this.data.characters.length) this.archiveIndex = Math.max(0, this.data.characters.length - 1);
+      if (this.inventoryIndex >= this.data.characters.length) this.inventoryIndex = Math.max(0, this.data.characters.length - 1);
       this.archiveFlipped = false;
       saveChatData(this.data);
+      syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+      syncMVUPromptInjection(this.settings, this.data);
       this.render();
-      showToast(`已删除「${c.name}」`);
+      showToast(`已删除「${c.name}」并清理关联羁绊`);
     });
 
     cardEl.querySelectorAll('[data-jump-star]').forEach(tag => {
@@ -1320,6 +1884,7 @@ class ChronicleGrimoireApp {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.idx);
         if (idx !== this.inventoryIndex) this.jumpDeck('inventory', idx, idx > this.inventoryIndex ? 1 : -1);
+        else centerActiveInScrollBar(container.querySelector('#cg-inv-strip'), '.cg-char-pill.is-active', { smooth: true });
       });
     });
 
@@ -1358,7 +1923,8 @@ class ChronicleGrimoireApp {
     }
   }
 
-  _fillInventoryCard(cardEl, c, index) {
+  _fillInventoryCard(cardEl, c, index, opts = {}) {
+    const prevCatLeft = typeof opts.prevCatLeft === 'number' ? opts.prevCatLeft : (cardEl?.querySelector('.cg-cat-pills')?.scrollLeft ?? null);
     const inv = c.inventory || { clothing: [], equipment: [], items: [], props: [], skills: [] };
     if (!Array.isArray(inv.equipment)) inv.equipment = [];
     const validCats = ['clothing', 'equipment', 'items', 'props', 'skills'];
@@ -1398,6 +1964,9 @@ class ChronicleGrimoireApp {
           <div class="cg-innerwear-tip">
             <span>⚠ 当前身上未穿戴：<b>${missing.map(m => m.label).join('、')}</b>（未穿请标真空/裸足/赤脚）</span>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${(isSubApiReady(this.settings) || isMainApiUnlocked(this.settings))
+                ? `<button type="button" class="cg-card-btn cg-card-btn-primary" data-ai-autofill-cloth title="调用已配置的 API 自动生成缺失的合理穿戴服饰（若明写全裸则跳过）">✨ AI 补全服饰</button>`
+                : ''}
               ${missing.map(m => `<button type="button" class="cg-card-btn" data-quick-cloth-tag="${esc(m.tag)}" style="color:#a63268;border-color:rgba(186,64,120,0.4);">＋ 补录${esc(m.label.replace('贴身', ''))}</button>`).join('')}
             </div>
           </div>
@@ -1548,8 +2117,29 @@ class ChronicleGrimoireApp {
       </div>
     `;
 
+    const renderedCatBar = cardEl.querySelector('.cg-cat-pills');
+    if (renderedCatBar) {
+      centerActiveInScrollBar(renderedCatBar, '.cg-cat-pill.is-active', {
+        prevScrollLeft: prevCatLeft,
+        smooth: !!opts.smoothCenterCat,
+      });
+    }
+
     cardEl.querySelectorAll('.cg-cat-pill').forEach(p => {
-      p.addEventListener('click', () => { this.inventoryFilter = p.dataset.cat; this._fillInventoryCard(cardEl, c, index); });
+      p.addEventListener('click', () => {
+        const curCatBar = cardEl.querySelector('.cg-cat-pills');
+        const keepCatLeft = curCatBar ? curCatBar.scrollLeft : 0;
+        if (this.inventoryFilter === p.dataset.cat) {
+          centerActiveInScrollBar(curCatBar, '.cg-cat-pill.is-active', { smooth: true });
+          return;
+        }
+        const sc = cardEl.querySelector('.cg-card-scroll');
+        const prevCardTop = sc ? sc.scrollTop : 0;
+        this.inventoryFilter = p.dataset.cat;
+        this._fillInventoryCard(cardEl, c, index, { prevCatLeft: keepCatLeft, smoothCenterCat: true });
+        const nextSc = cardEl.querySelector('.cg-card-scroll');
+        if (nextSc && prevCardTop > 0) nextSc.scrollTop = prevCardTop;
+      });
     });
 
     cardEl.querySelectorAll('[data-toggle-cat]').forEach(el => {
@@ -1647,6 +2237,41 @@ class ChronicleGrimoireApp {
         });
       });
     });
+    const aiClothBtn = cardEl.querySelector('[data-ai-autofill-cloth]');
+    if (aiClothBtn) {
+      aiClothBtn.addEventListener('click', async () => {
+        if (aiClothBtn.disabled) return;
+        const origTxt = aiClothBtn.textContent;
+        aiClothBtn.disabled = true;
+        aiClothBtn.textContent = '✨ 生成中…';
+        try {
+          const ctx = getSTContext();
+          const cardName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || '').trim();
+          const res = await autoCompleteClothingViaApi({
+            character: c,
+            settings: this.settings,
+            worldHint: cardName,
+            allowMainApi: true,
+          });
+          if (res.skipped) {
+            showToast(res.reason || '未补充服饰');
+          } else {
+            saveChatData(this.data);
+            syncGrimoireToHostVars(this.data, this.settings);
+            syncMVUPromptInjection(this.settings, this.data);
+            this._fillInventoryCard(cardEl, c, index);
+            showToast(`已为「${c.name}」自动补全 ${res.addedCount} 件穿戴服饰`);
+          }
+        } catch (err) {
+          showToast(err?.message || 'AI 补全服饰失败', true, 3600);
+        } finally {
+          if (aiClothBtn.isConnected) {
+            aiClothBtn.disabled = false;
+            aiClothBtn.textContent = origTxt;
+          }
+        }
+      });
+    }
     cardEl.querySelectorAll('.cg-item-del').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1706,10 +2331,8 @@ class ChronicleGrimoireApp {
     if (stripEl) {
       stripEl.querySelectorAll('.cg-char-pill').forEach((p, idx) => {
         p.classList.toggle('is-active', idx === nextIndex);
-        if (idx === nextIndex) {
-          stripEl.scrollTo({ left: Math.max(0, p.offsetLeft - stripEl.clientWidth / 2 + p.offsetWidth / 2), behavior: 'smooth' });
-        }
       });
+      centerActiveInScrollBar(stripEl, '.cg-char-pill.is-active', { smooth: true });
     }
     const counter = this.overlay.querySelector('#cg-deck-counter');
     if (counter) counter.textContent = `第 ${nextIndex + 1} / ${list.length} 张`;
@@ -1843,6 +2466,13 @@ class ChronicleGrimoireApp {
                   <span class="cg-meter-num" style="color:var(--cg-enemy-bright)">${b.hostility ?? 0}</span>
                 </div>
               </div>
+              ${(() => {
+                const emo = this.settings.emotion || DEFAULT_SETTINGS.emotion;
+                const tChar = this.data.characters.find(x => (b.targetId && x.id === b.targetId) || (b.targetName && x.name === b.targetName)) || null;
+                const chips = getBondEmotionBadges(b, active, tChar, emo);
+                if (!chips.length) return '';
+                return `<div class="cg-bond-chips-row">${chips.map(cp => `<div class="cg-bond-lock-chip ${cp.cls || ''}" title="${esc(cp.title || '')}">${esc(cp.text)}</div>`).join('')}</div>`;
+              })()}
               <div class="cg-bond-comment">${b.comment ? `「${esc(b.comment)}」` : '<span class="cg-empty-text">暂无心理评价</span>'}</div>
             </div>
           `).join('')}
@@ -1887,14 +2517,17 @@ class ChronicleGrimoireApp {
   // =========================================================================
   // TAB 4: 人物日记
   // =========================================================================
-  _renderDiaryTab(container) {
+  _renderDiaryTab(container, opts = {}) {
+    const prevDiaryStripLeft = typeof opts.prevStripLeft === 'number' ? opts.prevStripLeft : (container?.querySelector('#cg-diary-strip')?.scrollLeft ?? null);
     const chars = this.data.characters;
     let active = chars.find(c => c.id === this.diaryCharId) || chars[1] || chars[0];
     this.diaryCharId = active?.id || 'user';
 
     const engineHint = isSubApiReady(this.settings)
       ? `副API · ${this.settings.subApi.model}`
-      : isPreviewMode() ? '预览演示' : '主API';
+      : isPreviewMode()
+        ? '预览演示'
+        : (isMainApiUnlocked(this.settings) ? '主API（已授权）' : '主API（未解锁）');
 
     const diaries = [...(active?.diaries || [])].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
 
@@ -1915,15 +2548,15 @@ class ChronicleGrimoireApp {
           </div>
           <div class="cg-form-grid">
             <div class="cg-field is-full">
-              <label>日记方向 / 指定事件（选填）</label>
+              <label><span>日记方向 / 指定事件（选填）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-dir"', !!String(this.diaryDirection || '').trim(), '清空日记方向')}</span></label>
               <textarea class="cg-textarea" id="cg-diary-dir" rows="2" placeholder="留空则结合最近剧情自由发挥...">${esc(this.diaryDirection)}</textarea>
             </div>
             <div class="cg-field">
-              <label>日期 / 天气落款（选填）</label>
+              <label><span>日期 / 天气落款（选填）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-date"', !!String(this.diaryDateLabel || '').trim(), '恢复自动推断（清空）')}</span></label>
               <input class="cg-input" id="cg-diary-date" value="${esc(this.diaryDateLabel)}" placeholder="留空自动推断"/>
             </div>
             <div class="cg-field">
-              <label><span>目标字数</span><span class="cg-val-chip" id="cg-diary-wc-val">约 ${this.diaryWordCount} 字</span></label>
+              <label><span>目标字数</span><span class="cg-val-group"><span class="cg-val-chip" id="cg-diary-wc-val">约 ${this.diaryWordCount} 字</span>${resetMiniBtnHtml('id="rst-diary-wc"', Number(this.diaryWordCount) !== DEFAULT_WORD_LIMITS.diary, `恢复默认（${DEFAULT_WORD_LIMITS.diary} 字）`)}</span></label>
               <div class="cg-range-row">
                 <input class="cg-range" type="range" id="cg-diary-wc" min="100" max="3000" step="50" value="${Math.min(3000, Math.max(100, this.diaryWordCount))}"/>
                 <input class="cg-input cg-num-mini" type="number" id="cg-diary-wc-num" min="100" max="3000" step="50" value="${this.diaryWordCount}"/>
@@ -2009,8 +2642,25 @@ class ChronicleGrimoireApp {
 
     syncAllRangeFills(container);
 
+    const diaryStripEl = container.querySelector('#cg-diary-strip');
+    if (diaryStripEl) {
+      centerActiveInScrollBar(diaryStripEl, '.cg-char-pill.is-active', {
+        prevScrollLeft: prevDiaryStripLeft,
+        smooth: !!opts.smoothCenterStrip,
+      });
+    }
     container.querySelectorAll('#cg-diary-strip .cg-char-pill').forEach(btn => {
-      btn.addEventListener('click', () => { this.diaryCharId = chars[Number(btn.dataset.idx)].id; this._renderDiaryTab(container); });
+      btn.addEventListener('click', () => {
+        const targetId = chars[Number(btn.dataset.idx)].id;
+        const curStrip = container.querySelector('#cg-diary-strip');
+        if (targetId === this.diaryCharId) {
+          centerActiveInScrollBar(curStrip, '.cg-char-pill.is-active', { smooth: true });
+          return;
+        }
+        const keepLeft = curStrip ? curStrip.scrollLeft : 0;
+        this.diaryCharId = targetId;
+        this._renderDiaryTab(container, { prevStripLeft: keepLeft, smoothCenterStrip: true });
+      });
     });
     container.querySelectorAll('.cg-mood-chip').forEach(chip => {
       chip.addEventListener('click', () => {
@@ -2031,9 +2681,32 @@ class ChronicleGrimoireApp {
       if (wcEl) { wcEl.value = String(n); updateRangeFill(wcEl); }
       if (wcNum) wcNum.value = String(n);
       if (wcVal) wcVal.textContent = `约 ${n} 字`;
+      setResetDirty(container, '#rst-diary-wc', n !== DEFAULT_WORD_LIMITS.diary);
     };
-    container.querySelector('#cg-diary-dir')?.addEventListener('input', (e) => { this.diaryDirection = e.target.value; });
-    container.querySelector('#cg-diary-date')?.addEventListener('input', (e) => { this.diaryDateLabel = e.target.value; });
+    container.querySelector('#cg-diary-dir')?.addEventListener('input', (e) => {
+      this.diaryDirection = e.target.value;
+      setResetDirty(container, '#rst-diary-dir', !!this.diaryDirection.trim());
+    });
+    container.querySelector('#cg-diary-date')?.addEventListener('input', (e) => {
+      this.diaryDateLabel = e.target.value;
+      setResetDirty(container, '#rst-diary-date', !!this.diaryDateLabel.trim());
+    });
+    container.querySelector('#rst-diary-dir')?.addEventListener('click', () => {
+      this.diaryDirection = '';
+      const el = container.querySelector('#cg-diary-dir');
+      if (el) el.value = '';
+      setResetDirty(container, '#rst-diary-dir', false);
+    });
+    container.querySelector('#rst-diary-date')?.addEventListener('click', () => {
+      this.diaryDateLabel = '';
+      const el = container.querySelector('#cg-diary-date');
+      if (el) el.value = '';
+      setResetDirty(container, '#rst-diary-date', false);
+    });
+    container.querySelector('#rst-diary-wc')?.addEventListener('click', () => {
+      syncWc(DEFAULT_WORD_LIMITS.diary);
+      showToast(`日记目标字数已恢复默认（${DEFAULT_WORD_LIMITS.diary} 字）`);
+    });
     wcEl?.addEventListener('input', () => syncWc(wcEl.value));
     wcNum?.addEventListener('change', () => syncWc(wcNum.value));
 
@@ -2194,6 +2867,1031 @@ class ChronicleGrimoireApp {
   // =========================================================================
   // TAB 5: 设置中心（极简折叠隐藏 + 极简细线滑块，无多余杂项）
   // =========================================================================
+  // =========================================================================
+  // ♡ 情感规则（外挂世界书模式 · 与设置中心注入完全分离 · v1.3.4）
+  // =========================================================================
+  _renderEmotionTab(container) {
+    const emo = this.settings.emotion || (this.settings.emotion = { ...DEFAULT_SETTINGS.emotion });
+    if (!emo.affinityLockConditions || typeof emo.affinityLockConditions !== 'object') {
+      emo.affinityLockConditions = { ...DEFAULT_AFFINITY_LOCK_CONDITIONS };
+    }
+    const isOn = !!emo.enabled;
+    const preview = buildEmotionRulePayload({ data: this.data, settings: this.settings, ctx: getSTContext(), forSubApi: false });
+    const ert = getEmotionRuntimeStats();
+    const irt = getInjectRuntimeStats();
+    const lockStat = countLockedBonds(this.data, emo);
+    const tplList = Object.values(EMOTION_RULE_TEMPLATES);
+    const threshold = Math.max(0, Math.min(99, Math.round(Number(emo.hostilityLockThreshold ?? 20))));
+    const affThreshold = Math.max(20, Math.min(90, Math.round(Number(emo.affinityLockThreshold ?? 50))));
+    const ratio = Math.max(1, Math.min(6, Math.round(Number(emo.icebreakRatio ?? 3))));
+    const cap50 = Math.max(10, Math.min(95, Math.round(Number(emo.hostilityCapAfter50 ?? 50))));
+    const cap80 = Math.max(50, Math.min(99, Math.round(Number(emo.hostilityCapAfter80 ?? 90))));
+    const colBelow = Math.max(10, Math.min(75, Math.round(Number(emo.collapseBelowAffinity ?? 50))));
+    const colDiff = Math.max(10, Math.min(80, Math.round(Number(emo.collapseDiffThreshold ?? 30))));
+    const colMult = Math.max(1.5, Math.min(5, Number(emo.collapseMultiplier ?? 2)));
+    const ssOn = emo.sameSexCapEnabled !== false;
+    const ssVal = Math.max(50, Math.min(99, Math.round(Number(emo.sameSexCapValue ?? 80))));
+    const affLocksOn = emo.enableAffinityLocks !== false;
+    const maxHosDrop = Math.max(0, Math.min(30, Math.round(Number(emo.maxHosDropPerTurn ?? 0))));
+    const pathoMode = emo.pathologicalTriggerMode === 'single' ? 'single' : 'mutual';
+
+    const affTicks = [0, ...EMOTION_RULE_TIERS];
+    const hosTicks = [0, ...EMOTION_RULE_TIERS];
+
+    container.innerHTML = `
+      <div class="cg-scroll-pane">
+        <!-- 顶部全局启停横幅（主动开启/关闭·默认关闭省流） -->
+        <div class="cg-emo-hero${isOn ? '' : ' is-off'}">
+          <div class="cg-emo-hero-info">
+            <div class="cg-emo-hero-title">
+              <span>♡ 情感规则 · 外挂世界书</span>
+              <span class="cg-badge" id="emo-tpl-badge">${esc(preview.stats.templateLabel)}</span>
+              ${isOn ? `<span class="cg-inj-save-pill">全局生效中</span>` : `<span class="cg-badge" style="opacity:.72;">已省流关闭</span>`}
+            </div>
+            <div class="cg-emo-hero-sub">
+              类似常驻外挂世界书：生成正文前自动注入思维链，<strong>独立走主 API / 副 API</strong>（与「设置中心 → 典籍注入」完全分开）。内置<strong>防漏记补录、亲友基础好感（名分≠高好感）、双向封锁、六道好感锁、崩塌加速、双 90 病态 98 死锁与同性上限</strong>。关闭即 <strong>0 Token</strong>。
+            </div>
+          </div>
+          <button type="button" class="cg-emo-master-btn${isOn ? ' is-on' : ''}" id="emo-master-toggle">
+            <span class="cg-emo-master-dot"></span>
+            <span>${isOn ? '● 已开启（点击关闭省流）' : '○ 已关闭（点击主动开启）'}</span>
+          </button>
+        </div>
+
+        <!-- 实时状态仪表盘 -->
+        <div class="cg-inj-diag" style="margin-top:0;">
+          <div class="cg-inj-stat">
+            <div class="cg-inj-stat-lbl">预计注入 Token</div>
+            <div class="cg-inj-stat-val${isOn ? '' : ' is-save'}" id="emo-stat-tok">${isOn ? `~${preview.stats.estTokens}` : '0（已关）'}</div>
+          </div>
+          <div class="cg-inj-stat">
+            <div class="cg-inj-stat-lbl">恶锁 / 护盾 / 病态</div>
+            <div class="cg-inj-stat-val" style="color:${lockStat.pathoCount ? '#f5a8ff' : (lockStat.locked ? 'var(--cg-enemy-bright)' : '#84e6b4')};" id="emo-stat-lock">${lockStat.locked} / ${lockStat.shieldCount} / ${lockStat.pathoCount}</div>
+          </div>
+          <div class="cg-inj-stat">
+            <div class="cg-inj-stat-lbl">主 API / 副 API 读取</div>
+            <div class="cg-inj-stat-val is-ok">${ert.mainInterceptCount} / ${ert.subInjectCount} 次</div>
+          </div>
+          <div class="cg-inj-stat">
+            <div class="cg-inj-stat-lbl">硬校验拦截 / 覆写</div>
+            <div class="cg-inj-stat-val is-save">${ert.lastGuardIntercepts} / ${ert.lastHostOverrideCount}</div>
+          </div>
+        </div>
+
+        <!-- 快捷操作条 -->
+        <div class="cg-check-row" style="margin-bottom:12px;">
+          <button type="button" class="cg-btn cg-btn-primary" id="emo-btn-preview">👁 预览注入文本 &amp; Token</button>
+          <button type="button" class="cg-btn" id="emo-btn-export-wb" title="按《真实扮演角色心理模型》同款 SillyTavern 世界书格式导出 .json">📤 导出世界书 JSON</button>
+          <button type="button" class="cg-btn" id="emo-btn-zero-all" title="手动将当前聊天所有角色的好感度与已破好感锁归 0（保留恶感）">↺ 全员好感归 0</button>
+          <button type="button" class="cg-btn cg-btn-danger" id="emo-btn-zero-both" title="手动将当前聊天所有角色的好感、恶感与全部锁印归 0">↺ 好恶感全归 0</button>
+          <button type="button" class="cg-btn" id="emo-btn-override-now" title="立即将典籍内当前好感/恶感写入宿主 stat_data 对应角色键（自动跳过关系网子树防误改）">⚡ 立即覆写角色卡变量</button>
+          <button type="button" class="cg-btn" id="emo-btn-reset-all" title="将全部情感参数、滑块与六道好感锁契机恢复默认（保留总开关）">↺ 恢复情感默认参数</button>
+        </div>
+
+        <div class="cg-settings-grid${isOn ? '' : ' cg-emo-off-dim'}">
+
+          <!-- A. 三套内置严格模板 -->
+          <details class="cg-fold" open>
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">✦ 内置严格情感模板（三选一 · 可自由编辑）</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="emo-sum-tpl">${esc(preview.stats.templateLabel)} · 恶&gt;${threshold} / 好≥${affThreshold} · ${ratio}:1</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-emo-tpl-grid">
+                ${tplList.map(t => `
+                  <button type="button" class="cg-emo-tpl-card${emo.templateId === t.id ? ' is-active' : ''}" data-emo-tpl="${esc(t.id)}">
+                    <div class="cg-emo-tpl-head">
+                      <span>${emo.templateId === t.id ? '✓ ' : ''}${esc(t.label)}</span>
+                      <span class="cg-badge">${esc(t.badge)}</span>
+                    </div>
+                    <div class="cg-emo-tpl-desc">${esc(t.desc)}</div>
+                  </button>
+                `).join('')}
+              </div>
+
+              <!-- 十一档刻度速查标尺 -->
+              <div class="cg-emo-ruler-wrap">
+                <div class="cg-emo-ruler-row">
+                  <span class="cg-emo-ruler-lbl is-aff">好感</span>
+                  ${affTicks.map(v => {
+                    const isGate = affLocksOn && AFFINITY_LOCK_STAGES.includes(v);
+                    const isCap = ssOn && v === ssVal;
+                    const cls = isGate ? ' is-aff-lock' : (isCap ? ' is-aff-cap' : '');
+                    const icon = isGate ? '🔑' : '';
+                    const tip = isGate
+                      ? `好感锁 ${v}${isCap ? `（同时为同性上限 ${ssVal}）` : ''}：需达成契机方可继续突破`
+                      : (isCap ? `同性好感上限 ${ssVal}` : '');
+                    return `<span class="cg-emo-tick is-aff${cls}" title="${esc(tip)}">${v}${icon}</span>`;
+                  }).join('')}
+                </div>
+                <div class="cg-emo-ruler-row">
+                  <span class="cg-emo-ruler-lbl is-hos">恶感</span>
+                  ${hosTicks.map(v => `<span class="cg-emo-tick is-hos${v > threshold ? ' is-lock' : ''}" title="${v > threshold ? '超过恶感封锁阈值，锁死好感增长直至归 0' : ''}">${v}${v > threshold ? '🔒' : ''}</span>`).join('')}
+                </div>
+              </div>
+              <div class="cg-hint-line">
+                初始规则：<strong>陌生初见归 0</strong>；<strong>前楼漏记补录</strong>自动回溯前文不机械归 0；<strong>亲人/朋友</strong>按真实感情给基础好感；<strong>⚠️ 夫妻/恋人等名分 ≠ 必然高好感</strong>（联姻/契约/强迫/冷战可低至 0~20 甚至高恶感）。
+              </div>
+            </div>
+          </details>
+
+          <!-- B. 独立注入设置 -->
+          <details class="cg-fold" open>
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">⚡ 独立注入通道（与上方典籍注入完全分开）</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="emo-sum-inj">主API:${emo.injectMainApi ? '开' : '关'} · 副API:${emo.injectSubApi ? '开' : '关'}</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-inj-banner" style="margin-top:10px;">
+                <span>💡 即使「设置中心 → ⚡ 典籍注入与省 Token」<strong>完全关闭</strong>，此处的情感规则依然可以独立生效。</span>
+                <span style="color:var(--cg-gold);font-weight:600;">通道：${esc(irt.channelBound || '待挂载')}</span>
+              </div>
+              <div class="cg-emo-split">
+                <div class="cg-emo-chan-box${emo.injectMainApi ? ' is-on' : ''}" id="emo-box-main">
+                  <div class="cg-emo-chan-head">
+                    <span>📖 主 API 注入（正文前读取）</span>
+                    <label class="cg-check" style="font-size:0.9em;">
+                      <input type="checkbox" id="emo-injectMainApi" ${emo.injectMainApi ? 'checked' : ''}/><span>启用</span>
+                    </label>
+                  </div>
+                  <div class="cg-field">
+                    <label>注入方式</label>
+                    <select class="cg-select" id="emo-mainChannel">
+                      <option value="hook" ${emo.mainChannel === 'hook' ? 'selected' : ''}>底层 makeLast 双通道拦截（推荐·似世界书）</option>
+                      <option value="extension_prompt" ${emo.mainChannel === 'extension_prompt' ? 'selected' : ''}>独立原生扩展槽位（兜底）</option>
+                    </select>
+                  </div>
+                  <div class="cg-field">
+                    <label>插入位置</label>
+                    <select class="cg-select" id="emo-mainPosition">
+                      <option value="depth" ${emo.mainPosition === 'depth' ? 'selected' : ''}>对话内深度 @D（默认 depth:1，对齐心理模型）</option>
+                      <option value="tail" ${emo.mainPosition === 'tail' ? 'selected' : ''}>末尾锚点（Prefill 之前）</option>
+                      <option value="top" ${emo.mainPosition === 'top' ? 'selected' : ''}>顶部系统提示</option>
+                    </select>
+                  </div>
+                  <div class="cg-field" id="emo-depth-wrap" style="${emo.mainPosition === 'depth' ? '' : 'display:none;'}">
+                    <label><span>插入深度 @D（支持 0）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-emoDepth">${emo.mainDepth}</span>${resetMiniBtnHtml('data-emo-rst="mainDepth"', Number(emo.mainDepth) !== DEFAULT_SETTINGS.emotion.mainDepth, `恢复默认（${DEFAULT_SETTINGS.emotion.mainDepth}）`)}</span></label>
+                    <input class="cg-range" type="range" id="emo-mainDepth" min="0" max="12" step="1" value="${emo.mainDepth}"/>
+                  </div>
+                  <div class="cg-check-row" style="gap:7px 12px;">
+                    <label class="cg-check"><input type="checkbox" id="emo-cotPrefillAnchor" ${emo.cotPrefillAnchor ? 'checked' : ''}/><span>思维链预填轻校准</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-includeBondState" ${emo.includeBondState ? 'checked' : ''}/><span>附带好恶锁位条（含关键群像）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-onDemandLock" ${emo.onDemandLockHint !== false ? 'checked' : ''}/><span>极简版按需仅注待破锁契机</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-observerCompat" ${emo.observerCompat ? 'checked' : ''}/><span>观测者防误清洗保护</span></label>
+                  </div>
+                </div>
+
+                <div class="cg-emo-chan-box${emo.injectSubApi ? ' is-on' : ''}" id="emo-box-sub">
+                  <div class="cg-emo-chan-head">
+                    <span>🤖 副 API 注入（档案结算检索）</span>
+                    <label class="cg-check" style="font-size:0.9em;">
+                      <input type="checkbox" id="emo-injectSubApi" ${emo.injectSubApi ? 'checked' : ''}/><span>启用</span>
+                    </label>
+                  </div>
+                  <div class="cg-hint-line" style="margin-top:0;font-size:0.79em;line-height:1.68;color:var(--cg-text-muted);">
+                    • 开启后，每次使用 <strong>副 API 检索</strong> 或 <strong>手动主 API 静默同步</strong> 时，都会自动附带下方情感规则与全员好感/恶感/已破好感锁/护盾/破冰进度基线。<br/>
+                    • <strong>只想让副 API 算分</strong>、主 API 省流：关左开右即可。<br/>
+                    • <strong>只想让主 AI 在思维链里按规则演戏</strong>：开左关右即可。
+                  </div>
+                </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">误触通道或深度时可一键复位本区设置。</span>
+                <button type="button" class="cg-btn cg-btn-sm" id="emo-rst-sec-inj">↺ 恢复本区默认</button>
+              </div>
+            </div>
+          </details>
+
+          <!-- C. 覆盖角色卡变量与双向封锁阈值 -->
+          <details class="cg-fold" open>
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">⚖ 覆写角色卡变量与数学硬校验</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="emo-sum-guard">恶锁&gt;${threshold} · 好盾≥${affThreshold} · 硬校验:${emo.enforceMathGuard ? '开' : '关'}</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-form-grid">
+                <div class="cg-field">
+                  <label><span>恶感封锁阈值（超过即锁好感至归 0）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-emoThreshold">&gt; ${threshold}</span>${resetMiniBtnHtml('data-emo-rst="hostilityLockThreshold"', threshold !== DEFAULT_SETTINGS.emotion.hostilityLockThreshold, `恢复默认（> ${DEFAULT_SETTINGS.emotion.hostilityLockThreshold}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-threshold" min="0" max="60" step="5" value="${threshold}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>好感封锁阈值（先破对应锁即锁恶感）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-emoAffThreshold">≥ ${affThreshold}</span>${resetMiniBtnHtml('data-emo-rst="affinityLockThreshold"', affThreshold !== DEFAULT_SETTINGS.emotion.affinityLockThreshold, `恢复默认（≥ ${DEFAULT_SETTINGS.emotion.affinityLockThreshold}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-affThreshold" min="20" max="80" step="10" value="${affThreshold}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>破冰换算比（好感 +N 仅降 1 点恶感）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-emoRatio">${ratio} : 1</span>${resetMiniBtnHtml('data-emo-rst="icebreakRatio"', ratio !== DEFAULT_SETTINGS.emotion.icebreakRatio, `恢复默认（${DEFAULT_SETTINGS.emotion.icebreakRatio} : 1）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-ratio" min="1" max="6" step="1" value="${ratio}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>同性好感上限（默认 80）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-emoSameSex">${ssOn ? `≤ ${ssVal}` : '不限'}</span>${resetMiniBtnHtml(`data-emo-rst="sameSexCapValue" ${ssOn ? '' : 'disabled'}`, ssOn && ssVal !== DEFAULT_SETTINGS.emotion.sameSexCapValue, `恢复默认（≤ ${DEFAULT_SETTINGS.emotion.sameSexCapValue}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-sameSexVal" min="50" max="95" step="5" value="${ssVal}" ${ssOn ? '' : 'disabled'}/>
+                </div>
+                <div class="cg-field is-full">
+                  <label><span>单轮恶感最大直降上限（防 AI 跳过破冰暴降，0 = 不限）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-maxHosDrop">${maxHosDrop > 0 ? `≤ ${maxHosDrop}/轮` : '不限'}</span>${resetMiniBtnHtml('data-emo-rst="maxHosDropPerTurn"', maxHosDrop !== DEFAULT_SETTINGS.emotion.maxHosDropPerTurn, '恢复默认（不限）')}</span></label>
+                  <input class="cg-range" type="range" id="emo-maxHosDrop" min="0" max="15" step="1" value="${maxHosDrop}"/>
+                </div>
+                <div class="cg-field is-full">
+                  <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:9px;">
+                    <label class="cg-check"><input type="checkbox" id="emo-overrideCardRule" ${emo.overrideCardRule ? 'checked' : ''}/><span>Tier-0 提示词覆写角色卡 / 预设 / 外部世界书好感规则</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-forceDefaultZero" ${emo.forceDefaultZero ? 'checked' : ''}/><span>陌生新收录 / 新建羁绊缺省好感归 0（不影响既有亲友与补录初值）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-autoSeedLocks" ${emo.autoSeedBaselineLocks !== false ? 'checked' : ''}/><span>首次建档既有亲友（<code>isBaseline</code>）/ 漏记补录（<code>lateRegistered</code>）自动继承已跨过的好感锁</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-enforceMathGuard" ${emo.enforceMathGuard ? 'checked' : ''}/><span>代码层数学硬校验（拦截恶锁偷涨、偷破好感锁、越过护盾，并自动 <code>${ratio}:1</code> 累计破冰）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-strictEarlyIce" ${emo.strictEarlyIcebreak ? 'checked' : ''}/><span>早期破冰硬校验：恶感在 <code>1~${threshold}</code>（未封锁）期间，代码层也强制先按 <code>${ratio}:1</code> 抵消恶感</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-strictZeroLock" ${emo.strictZeroLock ? 'checked' : ''}/><span>严苛模式：只要恶感 &gt; 0 即锁死好感（不勾则为 &gt; ${threshold} 触发滞回锁）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-sameSexCap" ${ssOn ? 'checked' : ''}/><span>同性之间好感最高不超过 <strong>${ssVal}</strong>（后续为更进一步的阶段）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-overrideHostVars" ${emo.overrideHostVars ? 'checked' : ''}/><span>同步后反向覆写宿主 <code>stat_data</code> 对应角色的好感 / 恶感变量（自动避开关系网防误改）</span></label>
+                  </div>
+                </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <div class="cg-hint-line">说明：MVU 同步已加入消息哈希去重，重复点击「同步记录」不会再反复累计 <code>${ratio}:1</code> 破冰。</div>
+                <button type="button" class="cg-btn cg-btn-sm" id="emo-rst-sec-guard">↺ 恢复本区默认</button>
+              </div>
+            </div>
+          </details>
+
+          <!-- D. 六道好感锁与高阶情感动力学 -->
+          <details class="cg-fold" open>
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">🔑 好感锁与高阶情感机制（50~100 契机）</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="emo-sum-locks">${affLocksOn ? '6道锁:开' : '好感锁:关'} · 盾${cap50}/${cap80} · 98:${emo.enablePathological98 !== false ? (pathoMode === 'single' ? '单向' : '双向') : '关'}</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-form-grid">
+                <div class="cg-field is-full">
+                  <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:9px;">
+                    <label class="cg-check"><input type="checkbox" id="emo-enableAffLocks" ${affLocksOn ? 'checked' : ''}/><span>启用 <strong>50 - 60 - 70 - 80 - 90 - 100</strong> 六道好感锁（必须触发对应契机才能继续突破）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-affLockAutoCap" ${emo.affinityLockAutoCap !== false ? 'checked' : ''} ${affLocksOn ? '' : 'disabled'}/><span>代码层硬卡未破好感锁（需 AI 输出 <code>unlockLocks:[锁值]</code>，或在羁绊星图编辑弹窗手动解锁）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-proactiveConfess" ${emo.enableProactiveConfess !== false ? 'checked' : ''}/><span>💘 好感 &gt; 80（破 80 锁）且恶感 &lt; 30：依据角色性格有概率主动表露好感</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-hos100After90" ${emo.requireHos100After90 !== false ? 'checked' : ''}/><span>🛡 好感 ≥ 90 且破 90 锁：恶感必须达到 <strong>100</strong> 才会掉好感</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-patho98" ${emo.enablePathological98 !== false ? 'checked' : ''}/><span>🩸 双 90 病态癫狂（好感 &gt; 90 且恶感 &gt; 90）：关系变为又爱又恨、病态癫狂，好恶卡在 <strong>98</strong>（且锁住恶感下限），直到任一方与其他异性突破 80 好感锁才坠落至 0</span></label>
+                  </div>
+                </div>
+
+                <div class="cg-field is-full" id="emo-patho-mode-wrap" style="${emo.enablePathological98 !== false ? '' : 'display:none;'}">
+                  <label>🩸 双 90 病态 98 死锁触发方式</label>
+                  <select class="cg-select" id="emo-pathoMode">
+                    <option value="mutual" ${pathoMode === 'mutual' ? 'selected' : ''}>双向触发（推荐 · 双方均 &gt;90 才连锁双方；单方 &gt;90 仅锁该方，不误锁对方低好感）</option>
+                    <option value="single" ${pathoMode === 'single' ? 'selected' : ''}>单向连锁（任一方双 &gt;90 即同时将 AB 双方彼此好恶锁死在 98）</option>
+                  </select>
+                </div>
+
+                <div class="cg-field">
+                  <label><span>先破 ${affThreshold} 锁 · 恶感封锁上限</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-cap50">≤ ${cap50}</span>${resetMiniBtnHtml('data-emo-rst="hostilityCapAfter50"', cap50 !== DEFAULT_SETTINGS.emotion.hostilityCapAfter50, `恢复默认（≤ ${DEFAULT_SETTINGS.emotion.hostilityCapAfter50}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-cap50" min="20" max="90" step="5" value="${cap50}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>先破 80 锁 · 恶感封锁上限</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-cap80">≤ ${cap80}</span>${resetMiniBtnHtml('data-emo-rst="hostilityCapAfter80"', cap80 !== DEFAULT_SETTINGS.emotion.hostilityCapAfter80, `恢复默认（≤ ${DEFAULT_SETTINGS.emotion.hostilityCapAfter80}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-cap80" min="60" max="95" step="5" value="${cap80}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>破 80 崩塌 · 好感跌破阈值</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-colBelow">&lt; ${colBelow}</span>${resetMiniBtnHtml('data-emo-rst="collapseBelowAffinity"', colBelow !== DEFAULT_SETTINGS.emotion.collapseBelowAffinity, `恢复默认（< ${DEFAULT_SETTINGS.emotion.collapseBelowAffinity}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-colBelow" min="20" max="70" step="5" value="${colBelow}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>破 80 崩塌 · 恶感 − 好感差值</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-colDiff">≥ ${colDiff}</span>${resetMiniBtnHtml('data-emo-rst="collapseDiffThreshold"', colDiff !== DEFAULT_SETTINGS.emotion.collapseDiffThreshold, `恢复默认（≥ ${DEFAULT_SETTINGS.emotion.collapseDiffThreshold}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-colDiff" min="10" max="60" step="5" value="${colDiff}"/>
+                </div>
+                <div class="cg-field is-full">
+                  <label><span>💔 好感崩塌加速倍率（触发后加速掉落直至归 0）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-colMult">× ${colMult}</span>${resetMiniBtnHtml('data-emo-rst="collapseMultiplier"', colMult !== DEFAULT_SETTINGS.emotion.collapseMultiplier, `恢复默认（× ${DEFAULT_SETTINGS.emotion.collapseMultiplier}）`)}</span></label>
+                  <input class="cg-range" type="range" id="emo-colMult" min="1.5" max="4" step="0.5" value="${colMult}"/>
+                </div>
+              </div>
+
+              <div class="cg-inj-subbox" style="${affLocksOn ? '' : 'opacity:0.5;pointer-events:none;'}">
+                <div class="cg-inj-subttl">
+                  <span>🔑 自定义各档好感锁突破契机（实时注入提示词）</span>
+                  <button type="button" class="cg-btn cg-btn-sm" id="emo-btn-reset-conds">恢复默认契机</button>
+                </div>
+                <div class="cg-lock-cond-list">
+                  ${AFFINITY_LOCK_STAGES.map(st => {
+                    const k = String(st);
+                    const val = emo.affinityLockConditions[k] || DEFAULT_AFFINITY_LOCK_CONDITIONS[k] || '';
+                    return `
+                      <div class="cg-lock-cond-row">
+                        <span class="cg-lock-stage-tag${st >= 90 ? ' is-peak' : ''}">🔑 锁 ${st}</span>
+                        <div class="cg-lock-cond-input-wrap">
+                          <input class="cg-input" type="text" data-lock-cond="${k}" value="${esc(val)}" placeholder="填写突破好感 ${st} 所需的剧情契机…"/>
+                          ${resetMiniBtnHtml(`data-lock-cond-rst="${k}"`, String(val).trim() !== String(DEFAULT_AFFINITY_LOCK_CONDITIONS[k] || '').trim(), `恢复锁 ${st} 默认契机`)}
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+                <div class="cg-hint-line">
+                  提示：好感锁 <code>50/60/70/80/90</code> 卡在对应数值，<code>100</code> 终锁卡在 <code>99→100</code>。在「✦ 羁绊星图」点任意羁绊卡片的 <code>✎ 编辑</code> 可随时手动解锁或上锁。
+                </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">单项 <code>↺</code> 亮金表示已改动，点右侧可一键恢复本区全部开关与滑块。</span>
+                <button type="button" class="cg-btn cg-btn-sm" id="emo-rst-sec-locks">↺ 恢复本区默认</button>
+              </div>
+            </div>
+          </details>
+
+          <!-- E. 自定义规则正文 -->
+          <details class="cg-fold">
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">✒ 自定义情感规则正文（支持 XML 写法）</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="emo-sum-len">${String(emo.ruleText || '').length} 字 · 约 ~${preview.stats.estTokens} tok</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-field" style="margin-top:10px;">
+                <label>
+                  <span>规则正文（已启用 300ms 防抖保存，打字不卡顿）</span>
+                  <button type="button" class="cg-btn cg-btn-sm" id="emo-btn-reset-tpl">恢复当前模板原文</button>
+                </label>
+                <textarea class="cg-textarea cg-emo-editor" id="emo-ruleText" spellcheck="false">${esc(emo.ruleText || '')}</textarea>
+              </div>
+              <div class="cg-field" style="margin-top:10px;">
+                <label>
+                  <span>额外自定义补充要求（追加在规则末尾，如针对特定角色卡的补充禁忌）</span>
+                  <button type="button" class="cg-btn cg-btn-sm" id="emo-btn-clear-note">↺ 清空补充</button>
+                </label>
+                <textarea class="cg-textarea" id="emo-customNote" style="min-height:54px;" placeholder="例如：禁止角色因单次送礼增加超过 1 点好感；傲娇角色在好感 40 以下绝不主动道歉…">${esc(emo.customNote || '')}</textarea>
+              </div>
+            </div>
+          </details>
+
+          <!-- F. 🧮 情感结算模拟器（默认折叠） -->
+          <details class="cg-fold" id="fold-emo-sim">
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">🧮 情感结算模拟器（离线试算验证）</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary">不改真实存档 · 实时测试硬校验</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-form-grid">
+                <div class="cg-field">
+                  <label>旧好感（0~100）</label>
+                  <input class="cg-input" type="number" id="sim-oldAff" min="0" max="100" value="48"/>
+                </div>
+                <div class="cg-field">
+                  <label>旧恶感（0~100）</label>
+                  <input class="cg-input" type="number" id="sim-oldHos" min="0" max="100" value="25"/>
+                </div>
+                <div class="cg-field">
+                  <label>本轮 AI 返回好感</label>
+                  <input class="cg-input" type="number" id="sim-newAff" min="0" max="100" value="54"/>
+                </div>
+                <div class="cg-field">
+                  <label>本轮 AI 返回恶感</label>
+                  <input class="cg-input" type="number" id="sim-newHos" min="0" max="100" value="25"/>
+                </div>
+                <div class="cg-field">
+                  <label>旧破冰余数（0~${Math.max(0, ratio - 1)}）</label>
+                  <input class="cg-input" type="number" id="sim-oldProg" min="0" max="10" value="1"/>
+                </div>
+                <div class="cg-field">
+                  <label>本轮 AI 声明破锁（如 50,60）</label>
+                  <input class="cg-input" type="text" id="sim-unlock" value="" placeholder="留空或填 50 / 60 / 80"/>
+                </div>
+                <div class="cg-field is-full">
+                  <label>已有已破好感锁（点击切换）</label>
+                  <div class="cg-ed-lock-pills" id="sim-broken-pills">
+                    ${AFFINITY_LOCK_STAGES.map(st => `<label class="cg-ed-lock-pill"><input type="checkbox" value="${st}"/><span>🔑 ${st}</span></label>`).join('')}
+                  </div>
+                </div>
+                <div class="cg-field is-full">
+                  <div class="cg-check-row" style="gap:8px 14px;">
+                    <label class="cg-check"><input type="checkbox" id="sim-isNew"/><span>首次建档（无旧值）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="sim-isBase"/><span>标 <code>isBaseline/lateRegistered</code></span></label>
+                    <label class="cg-check"><input type="checkbox" id="sim-sameSex"/><span>同性角色</span></label>
+                    <label class="cg-check"><input type="checkbox" id="sim-hosLock" checked/><span>旧状态含恶感锁</span></label>
+                    <label class="cg-check"><input type="checkbox" id="sim-patho"/><span>旧状态含双90死锁</span></label>
+                  </div>
+                </div>
+              </div>
+              <div class="cg-emo-sim-out" id="sim-output"></div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">试算仅读取当前上方规则参数，不会改动真实角色存档。</span>
+                <button type="button" class="cg-btn cg-btn-sm" id="sim-btn-reset">↺ 重置试算参数</button>
+              </div>
+            </div>
+          </details>
+
+        </div>
+      </div>
+    `;
+
+    const bind = (sel, evt, fn) => { const el = container.querySelector(sel); if (el) el.addEventListener(evt, fn); };
+    const refreshLive = () => {
+      const p = buildEmotionRulePayload({ data: this.data, settings: this.settings, ctx: getSTContext(), forSubApi: false });
+      const ls = countLockedBonds(this.data, emo);
+      const tVal = Math.max(0, Math.min(99, Math.round(Number(emo.hostilityLockThreshold ?? 20))));
+      const aVal = Math.max(20, Math.min(90, Math.round(Number(emo.affinityLockThreshold ?? 50))));
+      const rVal = Math.max(1, Math.min(6, Math.round(Number(emo.icebreakRatio ?? 3))));
+      const c50 = Math.round(Number(emo.hostilityCapAfter50 ?? 50));
+      const c80 = Math.round(Number(emo.hostilityCapAfter80 ?? 90));
+      const pm = emo.pathologicalTriggerMode === 'single' ? '单向' : '双向';
+      const tokEl = container.querySelector('#emo-stat-tok');
+      if (tokEl) tokEl.textContent = emo.enabled ? `~${p.stats.estTokens}` : '0（已关）';
+      const lockEl = container.querySelector('#emo-stat-lock');
+      if (lockEl) lockEl.textContent = `${ls.locked} / ${ls.shieldCount} / ${ls.pathoCount}`;
+      const bdg = container.querySelector('#emo-tpl-badge');
+      if (bdg) bdg.textContent = p.stats.templateLabel;
+      const st = container.querySelector('#emo-sum-tpl');
+      if (st) st.textContent = `${p.stats.templateLabel} · 恶>${tVal} / 好≥${aVal} · ${rVal}:1`;
+      const si = container.querySelector('#emo-sum-inj');
+      if (si) si.textContent = `主API:${emo.injectMainApi ? '开' : '关'} · 副API:${emo.injectSubApi ? '开' : '关'}`;
+      const sg = container.querySelector('#emo-sum-guard');
+      if (sg) sg.textContent = `恶锁>${tVal} · 好盾≥${aVal} · 硬校验:${emo.enforceMathGuard ? '开' : '关'}`;
+      const slk = container.querySelector('#emo-sum-locks');
+      if (slk) slk.textContent = `${emo.enableAffinityLocks !== false ? '6道锁:开' : '好感锁:关'} · 盾${c50}/${c80} · 98:${emo.enablePathological98 !== false ? pm : '关'}`;
+      const sl = container.querySelector('#emo-sum-len');
+      if (sl) sl.textContent = `${String(emo.ruleText || '').length} 字 · 约 ~${p.stats.estTokens} tok`;
+      const bm = container.querySelector('#emo-box-main');
+      if (bm) bm.classList.toggle('is-on', !!emo.injectMainApi);
+      const bs = container.querySelector('#emo-box-sub');
+      if (bs) bs.classList.toggle('is-on', !!emo.injectSubApi);
+      const dEmo = DEFAULT_SETTINGS.emotion;
+      setResetDirty(container, '[data-emo-rst="mainDepth"]', Number(emo.mainDepth ?? dEmo.mainDepth) !== dEmo.mainDepth);
+      setResetDirty(container, '[data-emo-rst="hostilityLockThreshold"]', tVal !== dEmo.hostilityLockThreshold);
+      setResetDirty(container, '[data-emo-rst="affinityLockThreshold"]', aVal !== dEmo.affinityLockThreshold);
+      setResetDirty(container, '[data-emo-rst="icebreakRatio"]', rVal !== dEmo.icebreakRatio);
+      setResetDirty(container, '[data-emo-rst="sameSexCapValue"]', emo.sameSexCapEnabled !== false && Math.round(Number(emo.sameSexCapValue ?? dEmo.sameSexCapValue)) !== dEmo.sameSexCapValue);
+      setResetDirty(container, '[data-emo-rst="maxHosDropPerTurn"]', Math.round(Number(emo.maxHosDropPerTurn ?? 0)) !== dEmo.maxHosDropPerTurn);
+      setResetDirty(container, '[data-emo-rst="hostilityCapAfter50"]', c50 !== dEmo.hostilityCapAfter50);
+      setResetDirty(container, '[data-emo-rst="hostilityCapAfter80"]', c80 !== dEmo.hostilityCapAfter80);
+      setResetDirty(container, '[data-emo-rst="collapseBelowAffinity"]', Math.round(Number(emo.collapseBelowAffinity ?? dEmo.collapseBelowAffinity)) !== dEmo.collapseBelowAffinity);
+      setResetDirty(container, '[data-emo-rst="collapseDiffThreshold"]', Math.round(Number(emo.collapseDiffThreshold ?? dEmo.collapseDiffThreshold)) !== dEmo.collapseDiffThreshold);
+      setResetDirty(container, '[data-emo-rst="collapseMultiplier"]', Number(emo.collapseMultiplier ?? dEmo.collapseMultiplier) !== dEmo.collapseMultiplier);
+    };
+
+    const runSim = () => {
+      const outEl = container.querySelector('#sim-output');
+      if (!outEl) return;
+      const isNew = !!container.querySelector('#sim-isNew')?.checked;
+      const isBase = !!container.querySelector('#sim-isBase')?.checked;
+      const isSameSex = !!container.querySelector('#sim-sameSex')?.checked;
+      const oldHosLock = !!container.querySelector('#sim-hosLock')?.checked;
+      const oldPatho = !!container.querySelector('#sim-patho')?.checked;
+      const oldAff = Number(container.querySelector('#sim-oldAff')?.value) || 0;
+      const oldHos = Number(container.querySelector('#sim-oldHos')?.value) || 0;
+      const newAff = Number(container.querySelector('#sim-newAff')?.value) || 0;
+      const newHos = Number(container.querySelector('#sim-newHos')?.value) || 0;
+      const oldProg = Number(container.querySelector('#sim-oldProg')?.value) || 0;
+      const unlockStr = String(container.querySelector('#sim-unlock')?.value || '').trim();
+      const unlockLocks = unlockStr ? unlockStr.split(/[,，、\s]+/).map(Number).filter(Number.isFinite) : [];
+      const broken = Array.from(container.querySelectorAll('#sim-broken-pills input:checked')).map(x => Number(x.value));
+
+      const simCfg = { ...emo, enabled: true, enforceMathGuard: true };
+      const existBond = isNew ? null : {
+        affinity: oldAff,
+        hostility: oldHos,
+        hostilityLocked: oldHosLock && oldHos > 0,
+        icebreakProgress: oldProg,
+        brokenAffinityLocks: broken,
+        affinityShieldTier: computeFreshShieldTier(oldAff, broken, simCfg),
+        pathologicalLock: oldPatho && oldAff > 0 && oldHos > 0,
+      };
+      const res = applyEmotionMathGuard(existBond, newAff, newHos, simCfg, {
+        isSameSex,
+        rawBond: { unlockLocks, isBaseline: isBase },
+      });
+      const rNow = Math.max(1, Math.min(6, Math.round(Number(emo.icebreakRatio ?? 3))));
+      const flags = [];
+      if (res.pathologicalLock) flags.push('🩸98死锁');
+      if (res.collapsing) flags.push('💔崩塌加速');
+      if (res.hostilityLocked) flags.push(`🔒恶锁(破冰${res.icebreakProgress}/${rNow})`);
+      else if (res.icebreakProgress > 0) flags.push(`❄破冰${res.icebreakProgress}/${rNow}`);
+      if (res.affinityShieldTier >= 50) flags.push(`🛡${res.affinityShieldTier}盾`);
+      if (res.brokenAffinityLocks.length) flags.push(`🔓已破[${res.brokenAffinityLocks.join('/')}]`);
+      if (!flags.length) flags.push('正常无锁');
+
+      const rHtml = (res.reasons && res.reasons.length)
+        ? `<ul class="cg-emo-sim-reasons">${res.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+        : `<div style="color:#84e6b4;font-size:0.92em;">✓ 无拦截，按原值通过</div>`;
+      outEl.innerHTML = `
+        <div class="cg-emo-sim-nums">
+          <span>结算结果：好感 <strong style="color:var(--cg-love-bright);">${res.affinity}</strong> ／ 恶感 <strong style="color:var(--cg-enemy-bright);">${res.hostility}</strong></span>
+          <span class="cg-badge">${res.guarded ? '已触发硬校验' : '直接通过'}</span>
+          <span style="color:var(--cg-text-muted);font-weight:500;">${esc(flags.join(' · '))}</span>
+        </div>
+        ${rHtml}
+      `;
+    };
+
+    // 开关/滑块即时保存（不再每次重建顶部书签栏 DOM，避免移动端横向滚动条复位）
+    const persistEmo = ({ updateTabDot = false } = {}) => {
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+      if (updateTabDot) {
+        this._renderTabs();
+        this._updateHeaderMeta();
+      }
+      refreshLive();
+      runSim();
+    };
+
+    // 文本输入 300ms 防抖保存（修复低危 Bug：打字不卡顿、不重建 DOM）
+    const persistEmoDebounced = () => {
+      clearTimeout(this._emoDebounceTimer);
+      this._emoDebounceTimer = setTimeout(() => {
+        this._emoDebounceTimer = null;
+        if (this._destroyed) return;
+        saveSettings(this.settings);
+        syncMVUPromptInjection(this.settings, this.data);
+        if (container.isConnected) refreshLive();
+      }, 300);
+    };
+
+    bind('#emo-master-toggle', 'click', () => {
+      emo.enabled = !emo.enabled;
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+      this.render({ preserveScroll: true });
+      showToast(emo.enabled ? '♡ 外挂情感世界书已开启（正文生成前自动读取）' : '已关闭情感规则（零 Token 省流）');
+    });
+
+    container.querySelectorAll('[data-emo-tpl]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tid = btn.dataset.emoTpl;
+        const tpl = EMOTION_RULE_TEMPLATES[tid];
+        if (!tpl) return;
+        const curText = String(emo.ruleText || '').trim();
+        const isPresetSame = Object.values(EMOTION_RULE_TEMPLATES).some(x => x.content.trim() === curText);
+        const applyTpl = () => {
+          emo.templateId = tid;
+          emo.ruleText = tpl.content;
+          saveSettings(this.settings);
+          syncMVUPromptInjection(this.settings, this.data);
+          this.render({ preserveScroll: true });
+          showToast(`已载入模板：${tpl.label}`);
+        };
+        if (curText && !isPresetSame && curText !== tpl.content.trim()) {
+          this._openSubModal({
+            title: `切换为「${tpl.label}」？`,
+            saveLabel: '确认覆盖正文',
+            bodyHtml: `<div class="cg-hint-line" style="font-size:0.9em;color:var(--cg-text);">检测到您手动修改过当前情感规则正文。切换模板将替换为「<strong>${esc(tpl.label)}</strong>」的标准协议，是否继续？</div>`,
+            onSave: () => { applyTpl(); },
+          });
+        } else {
+          applyTpl();
+        }
+      });
+    });
+
+    bind('#emo-injectMainApi', 'change', (e) => { emo.injectMainApi = e.target.checked; persistEmo(); });
+    bind('#emo-mainChannel', 'change', (e) => { emo.mainChannel = e.target.value; persistEmo(); });
+    bind('#emo-mainPosition', 'change', (e) => {
+      emo.mainPosition = e.target.value;
+      const dw = container.querySelector('#emo-depth-wrap');
+      if (dw) dw.style.display = emo.mainPosition === 'depth' ? '' : 'none';
+      persistEmo();
+    });
+    bind('#emo-mainDepth', 'input', (e) => {
+      emo.mainDepth = Number(e.target.value);
+      const l = container.querySelector('#lbl-emoDepth');
+      if (l) l.textContent = String(emo.mainDepth);
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-cotPrefillAnchor', 'change', (e) => { emo.cotPrefillAnchor = e.target.checked; persistEmo(); });
+    bind('#emo-includeBondState', 'change', (e) => { emo.includeBondState = e.target.checked; persistEmo(); });
+    bind('#emo-onDemandLock', 'change', (e) => { emo.onDemandLockHint = e.target.checked; persistEmo(); });
+    bind('#emo-observerCompat', 'change', (e) => { emo.observerCompat = e.target.checked; persistEmo(); });
+    bind('#emo-injectSubApi', 'change', (e) => { emo.injectSubApi = e.target.checked; persistEmo(); });
+
+    bind('#emo-threshold', 'input', (e) => {
+      emo.hostilityLockThreshold = Number(e.target.value);
+      const l = container.querySelector('#lbl-emoThreshold');
+      if (l) l.textContent = `> ${emo.hostilityLockThreshold}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-threshold', 'change', () => this.render({ preserveScroll: true }));
+
+    bind('#emo-affThreshold', 'input', (e) => {
+      emo.affinityLockThreshold = Number(e.target.value);
+      const l = container.querySelector('#lbl-emoAffThreshold');
+      if (l) l.textContent = `≥ ${emo.affinityLockThreshold}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-affThreshold', 'change', () => this.render({ preserveScroll: true }));
+
+    bind('#emo-ratio', 'input', (e) => {
+      emo.icebreakRatio = Number(e.target.value);
+      const l = container.querySelector('#lbl-emoRatio');
+      if (l) l.textContent = `${emo.icebreakRatio} : 1`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-ratio', 'change', () => this.render({ preserveScroll: true }));
+
+    bind('#emo-sameSexVal', 'input', (e) => {
+      emo.sameSexCapValue = Number(e.target.value);
+      const l = container.querySelector('#lbl-emoSameSex');
+      if (l) l.textContent = `≤ ${emo.sameSexCapValue}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-sameSexVal', 'change', () => this.render({ preserveScroll: true }));
+
+    bind('#emo-maxHosDrop', 'input', (e) => {
+      emo.maxHosDropPerTurn = Number(e.target.value);
+      const l = container.querySelector('#lbl-maxHosDrop');
+      if (l) l.textContent = emo.maxHosDropPerTurn > 0 ? `≤ ${emo.maxHosDropPerTurn}/轮` : '不限';
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+
+    bind('#emo-overrideCardRule', 'change', (e) => { emo.overrideCardRule = e.target.checked; persistEmo(); });
+    bind('#emo-forceDefaultZero', 'change', (e) => { emo.forceDefaultZero = e.target.checked; persistEmo(); });
+    bind('#emo-autoSeedLocks', 'change', (e) => { emo.autoSeedBaselineLocks = e.target.checked; persistEmo(); });
+    bind('#emo-enforceMathGuard', 'change', (e) => { emo.enforceMathGuard = e.target.checked; persistEmo(); });
+    bind('#emo-strictEarlyIce', 'change', (e) => { emo.strictEarlyIcebreak = e.target.checked; persistEmo(); });
+    bind('#emo-strictZeroLock', 'change', (e) => { emo.strictZeroLock = e.target.checked; persistEmo(); });
+    bind('#emo-sameSexCap', 'change', (e) => {
+      emo.sameSexCapEnabled = e.target.checked;
+      persistEmo();
+      this.render({ preserveScroll: true });
+    });
+    bind('#emo-overrideHostVars', 'change', (e) => { emo.overrideHostVars = e.target.checked; persistEmo(); });
+
+    bind('#emo-enableAffLocks', 'change', (e) => {
+      emo.enableAffinityLocks = e.target.checked;
+      persistEmo();
+      this.render({ preserveScroll: true });
+    });
+    bind('#emo-affLockAutoCap', 'change', (e) => { emo.affinityLockAutoCap = e.target.checked; persistEmo(); });
+    bind('#emo-proactiveConfess', 'change', (e) => { emo.enableProactiveConfess = e.target.checked; persistEmo(); });
+    bind('#emo-hos100After90', 'change', (e) => { emo.requireHos100After90 = e.target.checked; persistEmo(); });
+    bind('#emo-patho98', 'change', (e) => {
+      emo.enablePathological98 = e.target.checked;
+      const pmw = container.querySelector('#emo-patho-mode-wrap');
+      if (pmw) pmw.style.display = e.target.checked ? '' : 'none';
+      persistEmo();
+    });
+    bind('#emo-pathoMode', 'change', (e) => { emo.pathologicalTriggerMode = e.target.value; persistEmo(); });
+
+    bind('#emo-cap50', 'input', (e) => {
+      emo.hostilityCapAfter50 = Number(e.target.value);
+      const l = container.querySelector('#lbl-cap50');
+      if (l) l.textContent = `≤ ${emo.hostilityCapAfter50}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-cap80', 'input', (e) => {
+      emo.hostilityCapAfter80 = Number(e.target.value);
+      const l = container.querySelector('#lbl-cap80');
+      if (l) l.textContent = `≤ ${emo.hostilityCapAfter80}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-colBelow', 'input', (e) => {
+      emo.collapseBelowAffinity = Number(e.target.value);
+      const l = container.querySelector('#lbl-colBelow');
+      if (l) l.textContent = `< ${emo.collapseBelowAffinity}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-colDiff', 'input', (e) => {
+      emo.collapseDiffThreshold = Number(e.target.value);
+      const l = container.querySelector('#lbl-colDiff');
+      if (l) l.textContent = `≥ ${emo.collapseDiffThreshold}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+    bind('#emo-colMult', 'input', (e) => {
+      emo.collapseMultiplier = Number(e.target.value);
+      const l = container.querySelector('#lbl-colMult');
+      if (l) l.textContent = `× ${emo.collapseMultiplier}`;
+      updateRangeFill(e.target);
+      persistEmo();
+    });
+
+    container.querySelectorAll('[data-lock-cond]').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        const k = inp.dataset.lockCond;
+        emo.affinityLockConditions[k] = e.target.value;
+        setResetDirty(container, `[data-lock-cond-rst="${k}"]`, String(e.target.value || '').trim() !== String(DEFAULT_AFFINITY_LOCK_CONDITIONS[k] || '').trim());
+        persistEmoDebounced();
+      });
+    });
+    container.querySelectorAll('[data-lock-cond-rst]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.lockCondRst;
+        const defVal = DEFAULT_AFFINITY_LOCK_CONDITIONS[k] || '';
+        emo.affinityLockConditions[k] = defVal;
+        const inp = container.querySelector(`[data-lock-cond="${k}"]`);
+        if (inp) inp.value = defVal;
+        btn.classList.remove('is-dirty');
+        persistEmo();
+        showToast(`好感锁 ${k} 契机已恢复默认`);
+      });
+    });
+    const emoSliderResetMap = {
+      mainDepth:              { sel: '#emo-mainDepth',    lbl: '#lbl-emoDepth',        fmt: v => String(v),                  name: '插入深度 @D' },
+      hostilityLockThreshold: { sel: '#emo-threshold',    lbl: '#lbl-emoThreshold',    fmt: v => `> ${v}`,                    name: '恶感封锁阈值', rerender: true },
+      affinityLockThreshold:  { sel: '#emo-affThreshold', lbl: '#lbl-emoAffThreshold', fmt: v => `≥ ${v}`,                    name: '好感封锁阈值', rerender: true },
+      icebreakRatio:          { sel: '#emo-ratio',        lbl: '#lbl-emoRatio',        fmt: v => `${v} : 1`,                  name: '破冰换算比',   rerender: true },
+      sameSexCapValue:        { sel: '#emo-sameSexVal',   lbl: '#lbl-emoSameSex',      fmt: v => `≤ ${v}`,                    name: '同性好感上限', rerender: true },
+      maxHosDropPerTurn:      { sel: '#emo-maxHosDrop',   lbl: '#lbl-maxHosDrop',      fmt: v => (v > 0 ? `≤ ${v}/轮` : '不限'), name: '单轮恶感降幅上限' },
+      hostilityCapAfter50:    { sel: '#emo-cap50',        lbl: '#lbl-cap50',           fmt: v => `≤ ${v}`,                    name: '先破锁恶感上限' },
+      hostilityCapAfter80:    { sel: '#emo-cap80',        lbl: '#lbl-cap80',           fmt: v => `≤ ${v}`,                    name: '破80锁恶感上限' },
+      collapseBelowAffinity:  { sel: '#emo-colBelow',     lbl: '#lbl-colBelow',        fmt: v => `< ${v}`,                    name: '崩塌跌破阈值' },
+      collapseDiffThreshold:  { sel: '#emo-colDiff',      lbl: '#lbl-colDiff',         fmt: v => `≥ ${v}`,                    name: '崩塌差值阈值' },
+      collapseMultiplier:     { sel: '#emo-colMult',      lbl: '#lbl-colMult',         fmt: v => `× ${v}`,                    name: '崩塌加速倍率' },
+    };
+    container.querySelectorAll('[data-emo-rst]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.emoRst;
+        const meta = emoSliderResetMap[key];
+        if (!meta) return;
+        const defVal = DEFAULT_SETTINGS.emotion[key];
+        emo[key] = defVal;
+        const rEl = container.querySelector(meta.sel);
+        if (rEl) { rEl.value = String(defVal); updateRangeFill(rEl); }
+        const lEl = container.querySelector(meta.lbl);
+        if (lEl) lEl.textContent = meta.fmt(defVal);
+        persistEmo();
+        if (meta.rerender) this.render({ preserveScroll: true });
+        showToast(`${meta.name}已恢复默认（${meta.fmt(defVal)}）`);
+      });
+    });
+    bind('#emo-rst-sec-inj', 'click', () => {
+      const d = DEFAULT_SETTINGS.emotion;
+      Object.assign(emo, {
+        injectMainApi: d.injectMainApi, mainChannel: d.mainChannel, mainPosition: d.mainPosition,
+        mainDepth: d.mainDepth, cotPrefillAnchor: d.cotPrefillAnchor, includeBondState: d.includeBondState,
+        onDemandLockHint: d.onDemandLockHint, observerCompat: d.observerCompat, injectSubApi: d.injectSubApi,
+      });
+      persistEmo();
+      this.render({ preserveScroll: true });
+      showToast('已恢复独立注入通道默认设置');
+    });
+    bind('#emo-rst-sec-guard', 'click', () => {
+      const d = DEFAULT_SETTINGS.emotion;
+      Object.assign(emo, {
+        hostilityLockThreshold: d.hostilityLockThreshold, affinityLockThreshold: d.affinityLockThreshold,
+        icebreakRatio: d.icebreakRatio, sameSexCapEnabled: d.sameSexCapEnabled, sameSexCapValue: d.sameSexCapValue,
+        maxHosDropPerTurn: d.maxHosDropPerTurn, overrideCardRule: d.overrideCardRule,
+        forceDefaultZero: d.forceDefaultZero, autoSeedBaselineLocks: d.autoSeedBaselineLocks,
+        enforceMathGuard: d.enforceMathGuard, strictEarlyIcebreak: d.strictEarlyIcebreak,
+        strictZeroLock: d.strictZeroLock, overrideHostVars: d.overrideHostVars,
+      });
+      persistEmo();
+      this.render({ preserveScroll: true });
+      showToast('已恢复覆写与数学硬校验默认参数');
+    });
+    bind('#emo-rst-sec-locks', 'click', () => {
+      const d = DEFAULT_SETTINGS.emotion;
+      Object.assign(emo, {
+        enableAffinityLocks: d.enableAffinityLocks, affinityLockAutoCap: d.affinityLockAutoCap,
+        enableProactiveConfess: d.enableProactiveConfess, requireHos100After90: d.requireHos100After90,
+        enablePathological98: d.enablePathological98, pathologicalTriggerMode: d.pathologicalTriggerMode,
+        hostilityCapAfter50: d.hostilityCapAfter50, hostilityCapAfter80: d.hostilityCapAfter80,
+        collapseBelowAffinity: d.collapseBelowAffinity, collapseDiffThreshold: d.collapseDiffThreshold,
+        collapseMultiplier: d.collapseMultiplier,
+        affinityLockConditions: { ...DEFAULT_AFFINITY_LOCK_CONDITIONS },
+      });
+      persistEmo();
+      this.render({ preserveScroll: true });
+      showToast('已恢复好感锁与高阶机制默认参数');
+    });
+    bind('#emo-btn-clear-note', 'click', () => {
+      emo.customNote = '';
+      const el = container.querySelector('#emo-customNote');
+      if (el) el.value = '';
+      persistEmo();
+      showToast('已清空额外补充要求');
+    });
+    bind('#sim-btn-reset', 'click', () => {
+      const setV = (s, v) => { const e = container.querySelector(s); if (e) e.value = String(v); };
+      const setC = (s, v) => { const e = container.querySelector(s); if (e) e.checked = !!v; };
+      setV('#sim-oldAff', 48); setV('#sim-oldHos', 25);
+      setV('#sim-newAff', 54); setV('#sim-newHos', 25);
+      setV('#sim-oldProg', 1); setV('#sim-unlock', '');
+      setC('#sim-isNew', false); setC('#sim-isBase', false);
+      setC('#sim-sameSex', false); setC('#sim-hosLock', true); setC('#sim-patho', false);
+      container.querySelectorAll('#sim-broken-pills input').forEach(inp => {
+        inp.checked = false;
+        const pill = inp.closest('.cg-ed-lock-pill');
+        if (pill) {
+          pill.classList.remove('is-broken');
+          const sp = pill.querySelector('span');
+          if (sp) sp.textContent = `🔑 ${inp.value}`;
+        }
+      });
+      runSim();
+      showToast('模拟器试算参数已重置');
+    });
+    bind('#emo-btn-reset-all', 'click', () => {
+      const keepEnabled = !!emo.enabled;
+      const curText = String(emo.ruleText || '').trim();
+      const isCustomBody = curText && !Object.values(EMOTION_RULE_TEMPLATES).some(x => x.content.trim() === curText);
+      const doReset = (resetBody) => {
+        const prevTpl = emo.templateId;
+        const prevBody = emo.ruleText;
+        this.settings.emotion = {
+          ...structuredCloneSafe(DEFAULT_SETTINGS.emotion),
+          enabled: keepEnabled,
+          affinityLockConditions: { ...DEFAULT_AFFINITY_LOCK_CONDITIONS },
+        };
+        if (!resetBody) {
+          this.settings.emotion.templateId = prevTpl;
+          this.settings.emotion.ruleText = prevBody;
+        }
+        saveSettings(this.settings);
+        syncMVUPromptInjection(this.settings, this.data);
+        this.render({ preserveScroll: true });
+        showToast(resetBody ? '已恢复全部情感规则与模板为默认' : '已恢复全部情感参数为默认（保留自定义正文）');
+      };
+      if (isCustomBody) {
+        this._openSubModal({
+          title: '恢复情感规则默认参数',
+          saveLabel: '全部恢复（含正文）',
+          bodyHtml: `<div class="cg-hint-line" style="font-size:0.9em;color:var(--cg-text);">检测到您自定义过情感规则正文。若仅想重置滑块与开关，请使用各折叠面板底部的「↺ 恢复本区默认」；点击下方将重置全部参数、契机与正文模板（保留总开关状态）。</div>`,
+          onSave: () => doReset(true),
+        });
+      } else {
+        doReset(true);
+      }
+    });
+
+    bind('#emo-btn-reset-conds', 'click', () => {
+      emo.affinityLockConditions = { ...DEFAULT_AFFINITY_LOCK_CONDITIONS };
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+      this.render({ preserveScroll: true });
+      showToast('已恢复六道好感锁默认契机条件');
+    });
+
+    bind('#emo-ruleText', 'input', (e) => {
+      emo.ruleText = e.target.value;
+      const trimmed = emo.ruleText.trim();
+      const matched = Object.values(EMOTION_RULE_TEMPLATES).find(x => x.content.trim() === trimmed);
+      emo.templateId = matched ? matched.id : 'custom';
+      persistEmoDebounced();
+    });
+    bind('#emo-customNote', 'input', (e) => { emo.customNote = e.target.value; persistEmoDebounced(); });
+
+    bind('#emo-btn-reset-tpl', 'click', () => {
+      const targetId = EMOTION_RULE_TEMPLATES[emo.templateId] ? emo.templateId : 'strict_compact';
+      emo.templateId = targetId;
+      emo.ruleText = EMOTION_RULE_TEMPLATES[targetId].content;
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+      this.render({ preserveScroll: true });
+      showToast(`已恢复「${EMOTION_RULE_TEMPLATES[targetId].label}」原文`);
+    });
+
+    // 🧮 模拟器事件
+    ['#sim-oldAff', '#sim-oldHos', '#sim-newAff', '#sim-newHos', '#sim-oldProg', '#sim-unlock'].forEach(sel => bind(sel, 'input', runSim));
+    ['#sim-isNew', '#sim-isBase', '#sim-sameSex', '#sim-hosLock', '#sim-patho'].forEach(sel => bind(sel, 'change', runSim));
+    container.querySelectorAll('#sim-broken-pills input').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const pill = inp.closest('.cg-ed-lock-pill');
+        if (pill) {
+          pill.classList.toggle('is-broken', inp.checked);
+          const sp = pill.querySelector('span');
+          if (sp) sp.textContent = `${inp.checked ? '🔓' : '🔑'} ${inp.value}`;
+        }
+        runSim();
+      });
+    });
+    runSim();
+
+    bind('#emo-btn-preview', 'click', () => this._openEmotionPreviewModal());
+
+    bind('#emo-btn-export-wb', 'click', () => {
+      try {
+        const wbObj = exportEmotionRuleAsWorldbook(this.settings);
+        const blob = new Blob([JSON.stringify(wbObj, null, 2)], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = getHostDoc().createElement('a');
+        a.href = url;
+        a.download = `星辉典籍-情感规则世界书-${emo.templateId || 'custom'}.json`;
+        getHostDoc().body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast('已导出标准 SillyTavern 世界书 JSON');
+      } catch (err) {
+        showToast('导出失败：' + (err?.message || ''), true);
+      }
+    });
+
+    bind('#emo-btn-zero-all', 'click', () => {
+      this._openSubModal({
+        title: '确认将全员好感度归 0？',
+        saveLabel: '确认好感归 0',
+        bodyHtml: `<div class="cg-hint-line" style="font-size:0.9em;color:var(--cg-text);">将把当前聊天记录册中所有角色羁绊的<strong>好感度、已破好感锁与好感护盾</strong>重置为 <code>0</code>（保留现有恶感度、恶感封锁与心理评价）。</div>`,
+        onSave: () => {
+          const res = resetBondsAffinityToZero(this.data, { resetHostility: false });
+          this.data = res.data;
+          saveChatData(this.data);
+          syncGrimoireToHostVars(this.data, this.settings)
+            .then(() => overrideHostBondVariables(this.data, this.settings))
+            .then((ov) => { if (ov?.count) saveChatData(this.data); })
+            .catch(() => {});
+          syncMVUPromptInjection(this.settings, this.data);
+          this.render({ preserveScroll: true });
+          showToast(`已将 ${res.count} 条羁绊好感度与好感锁归 0`);
+        },
+      });
+    });
+
+    bind('#emo-btn-zero-both', 'click', () => {
+      this._openSubModal({
+        title: '确认将全员好感与恶感全部归 0？',
+        saveLabel: '确认全部归 0',
+        bodyHtml: `<div class="cg-hint-line" style="font-size:0.9em;color:var(--cg-text);">将把当前聊天记录册中所有角色羁绊的<strong>好感度、恶感度与全部锁印（恶感锁 / 好感锁 / 护盾 / 98死锁 / 崩塌）</strong>重置为 <code>0</code>。</div>`,
+        onSave: () => {
+          const res = resetBondsAffinityToZero(this.data, { resetHostility: true });
+          this.data = res.data;
+          saveChatData(this.data);
+          syncGrimoireToHostVars(this.data, this.settings)
+            .then(() => overrideHostBondVariables(this.data, this.settings))
+            .then((ov) => { if (ov?.count) saveChatData(this.data); })
+            .catch(() => {});
+          syncMVUPromptInjection(this.settings, this.data);
+          this.render({ preserveScroll: true });
+          showToast(`已将 ${res.count} 条羁绊好恶感与锁印全部归 0`);
+        },
+      });
+    });
+
+    bind('#emo-btn-override-now', 'click', async () => {
+      const r = await overrideHostBondVariables(this.data, this.settings, { force: true });
+      if (!r.ok) {
+        showToast(r.reason || '当前无宿主变量可覆写', true);
+      } else {
+        showToast(r.count > 0 ? `已向宿主 stat_data 覆写 ${r.count} 项好感/恶感变量` : '未在宿主 stat_data 中匹配到可覆写的好感/恶感键');
+        this.render({ preserveScroll: true });
+      }
+    });
+  }
+
+  _openEmotionPreviewModal() {
+    const emo = this.settings.emotion || DEFAULT_SETTINGS.emotion;
+    const p = buildEmotionRulePayload({ data: this.data, settings: this.settings, ctx: getSTContext(), forSubApi: false });
+    const fullText = p.fullBlock || '（无内容）';
+    const prefillHtml = (emo.cotPrefillAnchor && p.prefillLine)
+      ? `<div style="margin-top:10px;font-size:0.78em;color:var(--cg-text-muted);margin-bottom:4px;">思维链预填（Prefill）轻校准片段（仅当预设含未闭合 &lt;thinking&gt;/&lt;thought&gt;/&lt;cot&gt;/&lt;liwe&gt; 时追加）：</div><pre class="cg-inj-preview-pre" style="max-height:90px;">${esc(p.prefillLine.trim())}</pre>`
+      : '';
+    this._openSubModal({
+      title: '♡ 情感规则实际注入预览 & Token 估算',
+      saveLabel: '复制注入文本',
+      bodyHtml: `
+        <div class="cg-inj-diag" style="margin-top:0;">
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">当前总开关</div><div class="cg-inj-stat-val" style="color:${emo.enabled ? '#84e6b4' : 'var(--cg-text-muted)'};">${emo.enabled ? '已开启' : '已关闭'}</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">预估 Token</div><div class="cg-inj-stat-val">~${p.stats.estTokens}</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">模板</div><div class="cg-inj-stat-val">${esc(p.stats.templateLabel)}</div></div>
+          <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">封锁羁绊</div><div class="cg-inj-stat-val">${p.stats.lockedCount} / ${p.stats.bondCount}</div></div>
+        </div>
+        <div class="cg-hint-line" style="margin:0 0 8px;">
+          主 API 注入：<strong>${emo.injectMainApi ? `${emo.mainChannel === 'hook' ? '底层 makeLast' : '原生扩展槽'} · ${emo.mainPosition === 'depth' ? `@D=${emo.mainDepth}` : emo.mainPosition === 'tail' ? '末尾' : '顶部'}` : '已关闭'}</strong> ｜ 副 API 注入：<strong>${emo.injectSubApi ? '开启' : '关闭'}</strong>
+        </div>
+        <pre class="cg-inj-preview-pre">${esc(fullText)}</pre>
+        ${prefillHtml}
+      `,
+      onSave: () => {
+        const fallbackCopy = () => {
+          try {
+            const doc = getHostDoc();
+            const ta = doc.createElement('textarea');
+            ta.value = fullText;
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+            doc.body.appendChild(ta);
+            ta.select();
+            const ok = doc.execCommand?.('copy');
+            ta.remove();
+            showToast(ok ? '已复制情感规则注入文本' : '复制失败，请手动选中复制', !ok);
+          } catch (_) {
+            showToast('复制失败，请手动选中复制', true);
+          }
+        };
+        const clip = getHostWin().navigator?.clipboard || navigator?.clipboard;
+        if (clip && typeof clip.writeText === 'function') {
+          clip.writeText(fullText).then(() => showToast('已复制情感规则注入文本')).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+        return false;
+      },
+    });
+  }
+
   _renderSettingsTab(container) {
     const s = this.settings;
     const wl = { ...DEFAULT_WORD_LIMITS, ...(s.wordLimits || {}) };
@@ -2237,7 +3935,27 @@ class ChronicleGrimoireApp {
                     <option value="hybrid" ${s.recordMode === 'hybrid' ? 'selected' : ''}>混合（优先 MVU + 副 API）</option>
                     <option value="mvu" ${s.recordMode === 'mvu' ? 'selected' : ''}>MVU 变量模式</option>
                     <option value="sub_api" ${s.recordMode === 'sub_api' ? 'selected' : ''}>副 API 检索模式</option>
+                    <option value="main_api" ${s.recordMode === 'main_api' ? 'selected' : ''}>酒馆主 API（简易 · 仅手动）</option>
                   </select>
+                </div>
+                <div class="cg-field is-full" id="main-api-box-wrap" style="${s.recordMode === 'main_api' ? '' : 'display:none;'}">
+                  <div class="cg-main-api-box${s.mainApi?.enabled ? ' is-unlocked' : ''}" id="main-api-box">
+                    <div class="cg-check-row" style="justify-content:space-between;">
+                      <label class="cg-check" style="font-weight:700;color:${s.mainApi?.enabled ? '#8ce8ba' : 'var(--cg-gold)'};">
+                        <input type="checkbox" id="set-mainApiEnabled" ${s.mainApi?.enabled ? 'checked' : ''}/>
+                        手动授权启用「酒馆主 API」单次同步（默认锁定，绝不自动关联）
+                      </label>
+                      <span class="cg-badge">${s.mainApi?.enabled ? '已手动解锁' : '未解锁'}</span>
+                    </div>
+                    <label class="cg-check">
+                      <input type="checkbox" id="set-mainApiTwoStage" ${s.mainApi?.twoStageDiscover ? 'checked' : ''}/>
+                      启用两阶段角色发现（默认关闭，仅消耗 1 次主 API 请求；开启则消耗 2 次）
+                    </label>
+                    <div class="cg-hint-line" style="margin-top:0;">
+                      • 安全保护：此模式<strong>不会</strong>随「AI 回复后自动同步」后台触发，也<strong>不会</strong>在副 API 缺失时自动回退；仅在您主动点顶部「↻ 同步记录」时消耗 1 次主 API 额度。<br/>
+                      • 省流建议：若不想多花一次 API 请求，推荐改用 <strong>MVU 变量模式</strong> + 下方「⚡ 典籍注入与省 Token」，让主 AI 写正文时顺带吐出 <code>&lt;grimoire_update&gt;</code> 增量块。
+                    </div>
+                  </div>
                 </div>
                 <div class="cg-field">
                   <label>物品记录范围</label>
@@ -2247,12 +3965,13 @@ class ChronicleGrimoireApp {
                   </select>
                 </div>
                 <div class="cg-field">
-                  <label><span>读取最近层数</span><span class="cg-val-chip" id="lbl-historyDepth">${s.historyDepth} 层</span></label>
+                  <label><span>读取最近层数</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-historyDepth">${s.historyDepth} 层</span>${resetMiniBtnHtml('id="rst-historyDepth"', Number(s.historyDepth) !== DEFAULT_SETTINGS.historyDepth, `恢复默认（${DEFAULT_SETTINGS.historyDepth} 层）`)}</span></label>
                   <input class="cg-range" type="range" id="set-historyDepth" min="2" max="40" step="1" value="${s.historyDepth}"/>
                 </div>
                 <div class="cg-field is-full">
                   <div class="cg-check-row">
-                    <label class="cg-check"><input type="checkbox" id="set-autoRecord" ${s.autoRecord ? 'checked' : ''}/>AI 回复后自动同步</label>
+                    <label class="cg-check"><input type="checkbox" id="set-autoRecord" ${s.autoRecord ? 'checked' : ''}/><span>AI 回复后自动同步</span></label>
+                    <label class="cg-check" title="重摇回复（Swipe）或删楼时，自动回溯到该楼层同步前的轻量化快照，避免好恶感重复叠加"><input type="checkbox" id="set-autoRollback" ${s.autoRollbackOnSwipe !== false ? 'checked' : ''}/><span>重摇 / 删楼自动回溯快照</span></label>
                     <label class="cg-check"><input type="checkbox" id="src-charCard" ${s.sources.charCard ? 'checked' : ''}/>角色卡参考</label>
                     <label class="cg-check"><input type="checkbox" id="src-chatBody" ${s.sources.chatBody ? 'checked' : ''}/>聊天正文</label>
                     <label class="cg-check"><input type="checkbox" id="src-cot" ${s.sources.cot ? 'checked' : ''}/>思维链</label>
@@ -2267,9 +3986,196 @@ class ChronicleGrimoireApp {
                   </label>
                 </div>
               </div>
-              <div class="cg-hint-line">主角规则：第 1 页固定为 {{user}} 人设预设；若与角色卡内主角名字冲突，以人设预设为准，自动舍弃剔除角色卡主角。</div>
+              <div class="cg-fold-foot-reset">
+                <div class="cg-hint-line">主角规则：第 1 页固定为 {{user}} 人设预设；若与角色卡内主角名字冲突，以人设预设为准，自动舍弃剔除角色卡主角。</div>
+                <button class="cg-btn cg-btn-sm" id="set-rst-basic" type="button">↺ 恢复本区默认</button>
+              </div>
             </div>
           </details>
+
+          <!-- 1b. 典籍注入与省 Token（观测者同款双通道底层拦截，默认折叠） -->
+          ${(() => {
+            const inj = { ...DEFAULT_SETTINGS.inject, ...(s.inject || {}) };
+            const f = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
+            const rt = getInjectRuntimeStats();
+            const curPrev = buildGrimoireInjectionPayload({ data: this.data, settings: s, ctx: getSTContext(), turnNumber: 1 });
+            const fullPrev = buildGrimoireInjectionPayload({ data: this.data, settings: s, ctx: getSTContext(), turnNumber: 1, forceFullCompare: true });
+            const savePct = fullPrev.stats.estTokens > 0
+              ? Math.max(0, Math.round((1 - curPrev.stats.estTokens / fullPrev.stats.estTokens) * 100))
+              : 0;
+            const presetLbl = TOKEN_INJECT_PRESETS[inj.tokenPreset]?.label || '自定义';
+            const modeShort = inj.outputMode === 'auto_adapt' ? '智能适配'
+              : inj.outputMode === 'state_and_rule' ? '状态+规则'
+              : inj.outputMode === 'state_only' ? '仅注状态' : '仅注规则';
+            const fieldDefs = [
+              ['basic', '基础身份'],
+              ['personality', '性格与心理'],
+              ['power', '力量 / 财富'],
+              ['outfit', '外形与着装'],
+              ['equipment', '武器装备'],
+              ['inventory', '物品 / 道具 / 技能'],
+              ['bonds', '羁绊好感'],
+              ['encounters', '命运邂逅'],
+              ['privateProfile', '私密档案'],
+              ['diary', '最新日记'],
+            ];
+            return `
+          <details class="cg-fold" id="fold-inject">
+            <summary>
+              <span class="cg-fold-left"><span class="cg-fold-title">⚡ 典籍注入与省 Token</span></span>
+              <span class="cg-fold-right">
+                <span class="cg-fold-summary" id="sum-inject">${inj.enabled ? `${modeShort} · ${presetLbl} · ~${curPrev.stats.estTokens} tok` : '已关闭'}</span>
+                <span class="cg-fold-arrow">▸</span>
+              </span>
+            </summary>
+            <div class="cg-fold-body">
+              <div class="cg-inj-diag">
+                <div class="cg-inj-stat">
+                  <div class="cg-inj-stat-lbl">当前预估注入</div>
+                  <div class="cg-inj-stat-val" id="inj-stat-tok">${inj.enabled ? `~${curPrev.stats.estTokens} tok` : '0 tok'}</div>
+                </div>
+                <div class="cg-inj-stat">
+                  <div class="cg-inj-stat-lbl">相比完整版节省</div>
+                  <div class="cg-inj-stat-val is-save" id="inj-stat-save">${inj.enabled ? `${savePct}%（↓${Math.max(0, fullPrev.stats.estTokens - curPrev.stats.estTokens)}）` : '—'}</div>
+                </div>
+                <div class="cg-inj-stat">
+                  <div class="cg-inj-stat-lbl">注入角色 / 拦截</div>
+                  <div class="cg-inj-stat-val is-ok" id="inj-stat-hit">${curPrev.stats.charsIncluded}/${curPrev.stats.charsTotal} 人 · ${rt.interceptCount} 次</div>
+                </div>
+                <div class="cg-inj-stat">
+                  <div class="cg-inj-stat-lbl">历史剥离已省</div>
+                  <div class="cg-inj-stat-val is-save" id="inj-stat-strip">~${rt.totalSavedTokens} tok</div>
+                </div>
+              </div>
+
+              <div class="cg-inj-banner" id="inj-var-banner">
+                <span>变量探测：<b>${esc(curPrev.stats.nativeVarSummary)}</b></span>
+                <span>通道：<code>${esc(inj.channel === 'hook' ? (rt.channelBound || 'makeLast 拦截') : '原生扩展槽')}</code></span>
+              </div>
+
+              <div class="cg-form-grid">
+                <div class="cg-field is-full">
+                  <div class="cg-check-row">
+                    <label class="cg-check"><input type="checkbox" id="inj-enabled" ${inj.enabled ? 'checked' : ''}/><b>启用典籍专属注入引擎</b>（观测者同款底层拦截，自动接管旧槽防重复）</label>
+                  </div>
+                </div>
+
+                <div class="cg-field is-full">
+                  <label>全适配注入模式</label>
+                  <div class="cg-seg" id="inj-mode-seg">
+                    <button type="button" class="cg-seg-btn${inj.outputMode === 'auto_adapt' ? ' is-active' : ''}" data-imode="auto_adapt" title="自动检测角色卡是否自带 MVU 变量：无自带变量时注入状态+增量协议，有自带变量时仅注状态避免重复输出">智能全适配（推荐）</button>
+                    <button type="button" class="cg-seg-btn${inj.outputMode === 'state_and_rule' ? ' is-active' : ''}" data-imode="state_and_rule" title="强制注入状态快照 + 要求 AI 末尾输出 <grimoire_update>">状态 + 更新规则</button>
+                    <button type="button" class="cg-seg-btn${inj.outputMode === 'state_only' ? ' is-active' : ''}" data-imode="state_only" title="仅注入精简档案记忆，不要求主 AI 输出标签（零输出 Token，适合搭配副 API）">仅注状态（零输出）</button>
+                    <button type="button" class="cg-seg-btn${inj.outputMode === 'rule_only' ? ' is-active' : ''}" data-imode="rule_only" title="仅要求 AI 输出 <grimoire_update>，不注入当前状态">仅注规则</button>
+                  </div>
+                </div>
+
+                <div class="cg-field">
+                  <label>注入通道</label>
+                  <div class="cg-seg" id="inj-chan-seg">
+                    <button type="button" class="cg-seg-btn${inj.channel === 'hook' ? ' is-active' : ''}" data-ichan="hook">底层拦截 makeLast</button>
+                    <button type="button" class="cg-seg-btn${inj.channel === 'extension_prompt' ? ' is-active' : ''}" data-ichan="extension_prompt">原生扩展槽兜底</button>
+                  </div>
+                </div>
+
+                <div class="cg-field">
+                  <label><span>注入位置</span><span class="cg-val-chip" id="inj-depth-wrap" style="display:${inj.position === 'depth' ? 'inline-flex' : 'none'};align-items:center;gap:4px;">倒数 <input class="cg-input cg-num-mini" type="number" id="inj-depth" min="0" max="20" value="${inj.depth}" style="width:48px;padding:1px 4px;"/> 层 ${resetMiniBtnHtml('id="rst-inj-depth"', Number(inj.depth) !== DEFAULT_SETTINGS.inject.depth, `恢复默认（${DEFAULT_SETTINGS.inject.depth} 层）`)}</span></label>
+                  <div class="cg-seg" id="inj-pos-seg">
+                    <button type="button" class="cg-seg-btn${inj.position === 'tail' ? ' is-active' : ''}" data-ipos="tail">末尾锚点</button>
+                    <button type="button" class="cg-seg-btn${inj.position === 'top' ? ' is-active' : ''}" data-ipos="top">顶部系统</button>
+                    <button type="button" class="cg-seg-btn${inj.position === 'depth' ? ' is-active' : ''}" data-ipos="depth">指定深度</button>
+                  </div>
+                </div>
+
+                <div class="cg-field is-full">
+                  <div class="cg-check-row">
+                    <label class="cg-check" title="若预设末尾含未闭合的 <thinking>/<thought>/<cot> 预填，自动追加一句极短的状态核对提醒"><input type="checkbox" id="inj-cotPrefill" ${inj.cotPrefillAnchor ? 'checked' : ''}/>思维链 Prefill 轻校准</label>
+                    <label class="cg-check" title="附加观测者 v5.4 识别的防清洗白名单标记，防止其预设清洗正则误改 JSON 协议"><input type="checkbox" id="inj-obsCompat" ${inj.observerCompat !== false ? 'checked' : ''}/>观测者防误清洗保护</label>
+                    <label class="cg-check" title="隐藏聊天气泡中 AI 输出的 <grimoire_update> 裸文本（兼容 DOMPurify 剥离标签形态）"><input type="checkbox" id="inj-hideInChat" ${inj.hideInChat !== false ? 'checked' : ''}/>隐藏气泡内更新标签</label>
+                    <label class="cg-check" title="隐藏标签后在消息底部展示极简「✦ 星辉典籍已收录」点击微条"><input type="checkbox" id="inj-showChip" ${inj.showChatChip !== false ? 'checked' : ''}/>显示同步微条</label>
+                    <label class="cg-check" title="同步把精简镜像写入宿主 stat_data.grimoire（仅写指定子路径，不覆盖角色卡原有变量）"><input type="checkbox" id="inj-syncVars" ${inj.syncToHostVars ? 'checked' : ''}/>镜像写入 stat_data</label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 节省 Token 专项 -->
+              <div class="cg-inj-subbox">
+                <div class="cg-inj-subttl">
+                  <span>🍃 节省 Token 专项策略</span>
+                  <span class="cg-inj-save-pill" id="inj-save-badge">较完整注入省 ${savePct}%</span>
+                </div>
+                <div class="cg-seg" id="inj-preset-seg" style="margin-bottom:9px;">
+                  <button type="button" class="cg-seg-btn${inj.tokenPreset === 'ultra' ? ' is-active' : ''}" data-ipreset="ultra">极限省流</button>
+                  <button type="button" class="cg-seg-btn${inj.tokenPreset === 'balanced' ? ' is-active' : ''}" data-ipreset="balanced">均衡推荐</button>
+                  <button type="button" class="cg-seg-btn${inj.tokenPreset === 'full' ? ' is-active' : ''}" data-ipreset="full">完整注入</button>
+                </div>
+                <div class="cg-check-row" style="margin-bottom:9px;">
+                  <label class="cg-check" title="发给模型前自动剥离历史 AI 回复里的旧 <grimoire_update>（最核心省流！）"><input type="checkbox" id="inj-stripHist" ${inj.stripHistoryBlocks !== false ? 'checked' : ''}/>剥离历史更新块</label>
+                  <label class="cg-check" title="扫描最近聊天文本，仅注入已出场/提及角色（始终保留主角与当前角色卡）"><input type="checkbox" id="inj-onlyActive" ${inj.onlyActiveChars !== false ? 'checked' : ''}/>仅注在场角色</label>
+                  <label class="cg-check" title="用紧凑单行协议替代 2700 字完整示例 JSON，每轮直省 ~700-1000 Token"><input type="checkbox" id="inj-compactSchema" ${inj.compactSchema !== false ? 'checked' : ''}/>紧凑单行协议</label>
+                  <label class="cg-check" title="指令要求 AI 仅在有新增或变化时才输出标签，无变化直接省略"><input type="checkbox" id="inj-onlyDelta" ${inj.onlyDeltaOutput !== false ? 'checked' : ''}/>仅变化时输出</label>
+                  <label class="cg-check" title="私密档案未勾选时，若最近 3 层正文出现亲密描写则按需临时注入"><input type="checkbox" id="inj-privWake" ${inj.privateAutoWake ? 'checked' : ''}/>亲密剧情唤醒私密</label>
+                  <label class="cg-check" title="剥离较早楼层的原生 <UpdateVariable>（始终保留最新 1 条，默认关闭）"><input type="checkbox" id="inj-stripUV" ${inj.stripHistoryUV ? 'checked' : ''}/>剥离较早 UpdateVariable</label>
+                </div>
+                <div class="cg-form-grid" style="margin-top:4px;">
+                  <div class="cg-field">
+                    <label><span>最多注入角色数</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-inj-maxChars">${inj.maxCharsCount} 人</span>${resetMiniBtnHtml('id="rst-inj-maxChars"', Number(inj.maxCharsCount) !== DEFAULT_SETTINGS.inject.maxCharsCount, `恢复默认（${DEFAULT_SETTINGS.inject.maxCharsCount} 人）`)}</span></label>
+                    <input class="cg-range" type="range" id="inj-maxChars" min="1" max="20" step="1" value="${inj.maxCharsCount}"/>
+                  </div>
+                  <div class="cg-field">
+                    <label><span>在场判定回溯</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-inj-lookback">最近 ${inj.activeLookback} 层</span>${resetMiniBtnHtml('id="rst-inj-lookback"', Number(inj.activeLookback) !== DEFAULT_SETTINGS.inject.activeLookback, `恢复默认（最近 ${DEFAULT_SETTINGS.inject.activeLookback} 层）`)}</span></label>
+                    <input class="cg-range" type="range" id="inj-lookback" min="2" max="20" step="1" value="${inj.activeLookback}"/>
+                  </div>
+                  <div class="cg-field">
+                    <label><span>快照字数预算（0=不限）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-inj-budget">${inj.maxCharBudget > 0 ? `${inj.maxCharBudget} 字` : '不限'}</span>${resetMiniBtnHtml('id="rst-inj-budget"', Number(inj.maxCharBudget) !== DEFAULT_SETTINGS.inject.maxCharBudget, `恢复默认（${DEFAULT_SETTINGS.inject.maxCharBudget} 字）`)}</span></label>
+                    <input class="cg-range" type="range" id="inj-budget" min="0" max="3600" step="100" value="${inj.maxCharBudget}"/>
+                  </div>
+                  <div class="cg-field">
+                    <label>更新规则注入频率</label>
+                    <select class="cg-select" id="inj-interval" style="padding:5px 8px;">
+                      <option value="1" ${inj.ruleInterval === 1 ? 'selected' : ''}>每轮注入（最稳）</option>
+                      <option value="2" ${inj.ruleInterval === 2 ? 'selected' : ''}>每 2 轮注入（省流）</option>
+                      <option value="3" ${inj.ruleInterval === 3 ? 'selected' : ''}>每 3 轮注入（超省）</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 按需勾选注入栏目 -->
+              <div class="cg-inj-subbox">
+                <div class="cg-inj-subttl"><span>📋 按需注入栏目（未穿戴库存已自动过滤）</span></div>
+                <div class="cg-inj-field-pills" id="inj-fields-wrap">
+                  ${fieldDefs.map(([k, lbl]) => `
+                    <label class="cg-inj-fpill${f[k] ? ' is-on' : ''}">
+                      <input type="checkbox" data-ifield="${k}" ${f[k] ? 'checked' : ''}/>
+                      <span>${f[k] ? '✓ ' : ''}${lbl}</span>
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+
+              <div class="cg-form-grid" style="margin-top:9px;">
+                <div class="cg-field is-full">
+                  <details class="cg-details">
+                    <summary>附加自定义状态栏注入提示（可选）</summary>
+                    <textarea class="cg-textarea" id="inj-customNote" rows="2" style="margin-top:6px;" placeholder="例如：角色更换衣物或受伤后务必第一时间更新；货币统一用金币记录...">${esc(inj.customNote || '')}</textarea>
+                    <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="rst-inj-note" type="button">↺ 清空自定义提示</button></div>
+                  </details>
+                </div>
+                <div class="cg-field is-full">
+                  <div class="cg-inline-row" style="flex-wrap:wrap;justify-content:space-between;">
+                    <div class="cg-inline-row" style="flex-wrap:wrap;">
+                      <button class="cg-btn cg-btn-primary cg-btn-sm" id="inj-preview" type="button">👁 预览注入内容 &amp; Token</button>
+                      <button class="cg-btn cg-btn-sm" id="inj-push-vars" type="button">⇄ 立即写入 MVU 变量</button>
+                    </div>
+                    <button class="cg-btn cg-btn-sm" id="inj-reset" type="button">↺ 恢复默认</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+            `;
+          })()}
 
           <!-- 2. 外观与字体显示（默认折叠隐藏，需要才点开） -->
           <details class="cg-fold">
@@ -2307,7 +4213,7 @@ class ChronicleGrimoireApp {
                   </select>
                 </div>
                 <div class="cg-field">
-                  <label>自定义字体名</label>
+                  <label><span>自定义字体名</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-customFont"', !!String(s.customFont || '').trim(), '清空自定义字体')}</span></label>
                   <input class="cg-input" id="ui-customFont" value="${esc(s.customFont)}" placeholder="选“自定义”时生效"/>
                 </div>
                 <div class="cg-field is-full">
@@ -2319,17 +4225,21 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field">
-                  <label><span>全局字号</span><span class="cg-val-chip" id="lbl-fontSize">${s.fontSize}px</span></label>
+                  <label><span>全局字号</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-fontSize">${s.fontSize}px</span>${resetMiniBtnHtml('id="rst-fontSize"', Number(s.fontSize) !== DEFAULT_SETTINGS.fontSize, `恢复默认（${DEFAULT_SETTINGS.fontSize}px）`)}</span></label>
                   <input class="cg-range" type="range" id="ui-fontSize" min="11" max="22" step="0.5" value="${s.fontSize}"/>
                 </div>
                 <div class="cg-field">
-                  <label><span>窗口缩放</span><span class="cg-val-chip" id="lbl-panelScale">${s.panelScale}%</span></label>
+                  <label><span>窗口缩放</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-panelScale">${s.panelScale}%</span>${resetMiniBtnHtml('id="rst-panelScale"', Number(s.panelScale) !== DEFAULT_SETTINGS.panelScale, `恢复默认（${DEFAULT_SETTINGS.panelScale}%）`)}</span></label>
                   <input class="cg-range" type="range" id="ui-panelScale" min="75" max="115" step="1" value="${s.panelScale}"/>
                 </div>
                 <div class="cg-field is-full">
-                  <label><span>窗口最大宽度</span><span class="cg-val-chip" id="lbl-panelWidth">${s.panelWidth}px</span></label>
+                  <label><span>窗口最大宽度</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-panelWidth">${s.panelWidth}px</span>${resetMiniBtnHtml('id="rst-panelWidth"', Number(s.panelWidth) !== DEFAULT_SETTINGS.panelWidth, `恢复默认（${DEFAULT_SETTINGS.panelWidth}px）`)}</span></label>
                   <input class="cg-range" type="range" id="ui-panelWidth" min="680" max="1220" step="20" value="${s.panelWidth}"/>
                 </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">可单独点滑块右侧 <code>↺</code>，或一键恢复主题/字体/窗口全部默认。</span>
+                <button class="cg-btn cg-btn-sm" id="ui-rst-look" type="button">↺ 恢复本区默认</button>
               </div>
             </div>
           </details>
@@ -2349,14 +4259,16 @@ class ChronicleGrimoireApp {
                   <button class="cg-seg-btn" type="button" data-wl-preset="${k}">${esc(p.label)}</button>
                 `).join('')}
                 <button class="cg-seg-btn" type="button" id="wl-unlimited">全部不限 (0)</button>
+                <button class="cg-seg-btn" type="button" id="wl-reset-all">↺ 恢复默认</button>
               </div>
               <div class="cg-form-grid">
                 ${WORD_LIMIT_FIELDS.map(f => {
                   const cur = Number(wl[f.key] ?? DEFAULT_WORD_LIMITS[f.key]);
+                  const defV = DEFAULT_WORD_LIMITS[f.key];
                   const disp = (!f.noZero && cur === 0) ? '不限' : `${cur} 字`;
                   return `
                     <div class="cg-field">
-                      <label><span>${esc(f.label)}</span><span class="cg-val-chip" data-wl-lbl="${f.key}">${disp}</span></label>
+                      <label><span>${esc(f.label)}</span><span class="cg-val-group"><span class="cg-val-chip" data-wl-lbl="${f.key}">${disp}</span>${resetMiniBtnHtml(`data-wl-reset="${f.key}"`, cur !== defV, `恢复默认（${defV} 字）`)}</span></label>
                       <div class="cg-range-row">
                         <input class="cg-range" type="range" data-wl-range="${f.key}" min="${f.min}" max="${f.max}" step="${f.step}" value="${cur}"/>
                         <input class="cg-input cg-num-mini" type="number" data-wl-num="${f.key}" min="${f.min}" max="${f.max}" step="${f.step}" value="${cur}"/>
@@ -2403,18 +4315,28 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field">
-                  <label><span>Temperature</span><span class="cg-val-chip" id="lbl-subTemp">${s.subApi.temperature}</span></label>
+                  <label><span>Temperature</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTemp">${s.subApi.temperature}</span>${resetMiniBtnHtml('id="rst-subTemp"', Number(s.subApi.temperature) !== DEFAULT_SETTINGS.subApi.temperature, `恢复默认（${DEFAULT_SETTINGS.subApi.temperature}）`)}</span></label>
                   <input class="cg-range" type="range" id="sub-temperature" min="0" max="1" step="0.05" value="${s.subApi.temperature}"/>
                 </div>
                 <div class="cg-field">
-                  <label>Max Tokens</label>
+                  <label><span>Max Tokens</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-subMaxTok"', Number(s.subApi.maxTokens) !== DEFAULT_SETTINGS.subApi.maxTokens, `恢复默认（${DEFAULT_SETTINGS.subApi.maxTokens}）`)}</span></label>
                   <input class="cg-input" type="number" id="sub-maxTokens" min="512" max="16000" step="100" value="${s.subApi.maxTokens}"/>
                 </div>
+                <div class="cg-field">
+                  <label><span>请求超时（防卡死）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTimeout">${s.subApi.timeoutSec || 60} 秒</span>${resetMiniBtnHtml('id="rst-subTimeout"', Number(s.subApi.timeoutSec ?? 60) !== DEFAULT_SETTINGS.subApi.timeoutSec, `恢复默认（${DEFAULT_SETTINGS.subApi.timeoutSec} 秒）`)}</span></label>
+                  <input class="cg-range" type="range" id="sub-timeoutSec" min="15" max="180" step="5" value="${s.subApi.timeoutSec || 60}"/>
+                </div>
                 <div class="cg-field is-full">
-                  <label class="cg-check">
-                    <input type="checkbox" id="sub-twoStage" ${s.subApi.twoStageDiscover !== false ? 'checked' : ''}/>
-                    <span>两阶段防污染检索（先仅从正文与状态栏甄别真实登场角色，再分类提取）</span>
-                  </label>
+                  <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:8px;">
+                    <label class="cg-check">
+                      <input type="checkbox" id="sub-twoStage" ${s.subApi.twoStageDiscover !== false ? 'checked' : ''}/>
+                      <span>两阶段防污染检索（先仅从正文与状态栏甄别真实登场角色，再分类提取）</span>
+                    </label>
+                    <label class="cg-check">
+                      <input type="checkbox" id="sub-autoGenOutfit" ${s.subApi.autoGenOutfit !== false ? 'checked' : ''}/>
+                      <span>👗 填入 API 时，穿着服饰在没有特别标注的情况下<strong>自动生成合理穿戴服饰</strong>（明写全裸/脱光时跳过）</span>
+                    </label>
+                  </div>
                 </div>
                 <div class="cg-field is-full">
                   <div class="cg-inline-row" style="flex-wrap:wrap;">
@@ -2423,12 +4345,22 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field is-full">
+                  ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
+                    <div class="cg-legacy-prompt-tip">
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「自动生成服饰 / 漏记补录 / 名分≠高好感」铁律）。</span>
+                      <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
+                    </div>
+                  ` : ''}
                   <details class="cg-details">
                     <summary>自定义提取提示词</summary>
                     <textarea class="cg-textarea" id="sub-sysPrompt" rows="6" style="margin-top:6px;">${esc(s.subApi.customSystemPrompt)}</textarea>
-                    <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="sub-reset-prompt" type="button">恢复默认</button></div>
+                    <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="sub-reset-prompt" type="button">↺ 恢复默认提示词</button></div>
                   </details>
                 </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">恢复参数默认会保留已填写的 Base URL、API Key 与模型名。</span>
+                <button class="cg-btn cg-btn-sm" id="sub-rst-params" type="button">↺ 恢复参数默认</button>
               </div>
             </div>
           </details>
@@ -2438,18 +4370,18 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">❖ MVU 变量规则</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">${s.mvuAutoInject ? '自动注入开' : '纯只读兼容'}</span>
+                <span class="cg-fold-summary" id="sum-mvu">${s.inject?.enabled ? '由注入引擎接管' : (s.mvuAutoInject ? '自动注入开' : '纯只读兼容')}</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
             <div class="cg-fold-body">
               <div class="cg-form-grid">
                 <div class="cg-field">
-                  <label>变量路径（自动递归兼容通用状态栏）</label>
+                  <label><span>变量路径（自动兼容通用状态栏）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-mvu-path"', String(s.mvuPath || '') !== DEFAULT_SETTINGS.mvuPath, `恢复默认（${DEFAULT_SETTINGS.mvuPath}）`)}</span></label>
                   <input class="cg-input" id="mvu-path" value="${esc(s.mvuPath)}" placeholder="stat_data.grimoire"/>
                 </div>
                 <div class="cg-field">
-                  <label>注入深度</label>
+                  <label><span>注入深度</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-mvu-depth"', Number(s.mvuInjectDepth ?? 2) !== DEFAULT_SETTINGS.mvuInjectDepth, `恢复默认（${DEFAULT_SETTINGS.mvuInjectDepth}）`)}</span></label>
                   <input class="cg-input" type="number" id="mvu-depth" min="0" max="20" value="${s.mvuInjectDepth}"/>
                 </div>
                 <div class="cg-field is-full">
@@ -2462,9 +4394,13 @@ class ChronicleGrimoireApp {
                   <details class="cg-details">
                     <summary>编辑 MVU 规范模板</summary>
                     <textarea class="cg-textarea" id="mvu-rulePrompt" rows="6" style="margin-top:6px;">${esc(s.mvuRulePrompt)}</textarea>
-                    <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="mvu-reset-rule" type="button">恢复默认</button></div>
+                    <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="mvu-reset-rule" type="button">↺ 恢复默认规范</button></div>
                   </details>
                 </div>
+              </div>
+              <div class="cg-fold-foot-reset">
+                <span class="cg-hint-line">重置路径、深度、开关与 MVU 规范模板。</span>
+                <button class="cg-btn cg-btn-sm" id="mvu-rst-sec" type="button">↺ 恢复本区默认</button>
               </div>
             </div>
           </details>
@@ -2474,7 +4410,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📖 悬浮书设置</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary" id="sum-book">${s.bookHidden ? '已完全隐藏' : (s.bookStowed ? `已贴边收纳（${s.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${s.bookSize}px`)}</span>
+                <span class="cg-fold-summary" id="sum-book">${this.floatingBook?.isExternallyCollected?.() ? '已由收纳盒托管' : (s.bookHidden ? '已完全隐藏' : (s.bookStowed ? `已贴边收纳（${s.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${s.bookSize}px`))}</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -2496,8 +4432,8 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field">
-                  <label><span>悬浮书尺寸</span><span class="cg-val-chip" id="lbl-bookSize">${s.bookSize}px</span></label>
-                  <input class="cg-range" type="range" id="ui-bookSize" min="56" max="130" step="2" value="${s.bookSize}"/>
+                  <label><span>悬浮书尺寸</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-bookSize">${s.bookSize}px</span>${resetMiniBtnHtml('id="rst-bookSize"', Number(s.bookSize || 84) !== DEFAULT_SETTINGS.bookSize, `恢复默认（${DEFAULT_SETTINGS.bookSize}px）`)}</span></label>
+                  <input class="cg-range" type="range" id="ui-bookSize" min="48" max="114" step="2" value="${Math.min(114, s.bookSize || 84)}"/>
                 </div>
                 <div class="cg-field" style="justify-content:flex-end;">
                   <div class="cg-check-row">
@@ -2512,8 +4448,9 @@ class ChronicleGrimoireApp {
                     <button class="cg-btn cg-btn-sm" id="ui-upload-cover" type="button">自定义封皮</button>
                     ${s.customCoverUrl ? '<button class="cg-btn cg-btn-sm" id="ui-clear-cover" type="button">恢复默认皮质封皮</button>' : ''}
                     <button class="cg-btn cg-btn-sm" id="ui-reset-pos" type="button">重置位置与显示</button>
+                    <button class="cg-btn cg-btn-sm" id="ui-rst-book" type="button">↺ 恢复悬浮书默认</button>
                   </div>
-                  <div class="cg-hint-line">提示：已同步注册酒馆输入框旁「魔法棒扩展菜单」入口（兼容第三方收纳插件）；贴边书签支持上下拖动调高度、向内拖出恢复悬浮书；若选「完全隐藏」可随时通过魔法棒菜单、扩展设置抽屉或酒馆助手按钮打开。</div>
+                  <div class="cg-hint-line">提示：已深度适配「观测者」悬浮收纳盒（保持「完整悬浮书」或「贴边收纳条」即可被自动扫描或手动拾取；若选「完全隐藏」会跳过扫描，请改从魔法棒菜单或扩展设置抽屉打开）。</div>
                 </div>
               </div>
             </div>
@@ -2524,7 +4461,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v1.2.7</span>
+                <span class="cg-fold-summary">v1.3.4</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -2533,6 +4470,30 @@ class ChronicleGrimoireApp {
                 <button class="cg-btn cg-btn-sm" id="data-export" type="button">⬇ 导出 JSON</button>
                 <button class="cg-btn cg-btn-sm" id="data-import" type="button">⬆ 导入 JSON</button>
                 <button class="cg-btn cg-btn-sm cg-btn-danger" id="data-clear" type="button">🗑 重置当前聊天</button>
+              </div>
+              <div class="cg-inj-subbox" style="margin-top:11px;">
+                <div class="cg-inj-subttl">
+                  <span>⏪ 楼层快照回滚（最多保留 8 份 · 自动排除大图头像省空间）</span>
+                  <div class="cg-inline-row" style="gap:5px;">
+                    <button class="cg-btn cg-btn-sm" id="snap-create" type="button">📸 立即备份</button>
+                    ${getChatSnapshots(this.data).length ? '<button class="cg-btn cg-btn-sm" id="snap-clear" type="button">清空快照</button>' : ''}
+                  </div>
+                </div>
+                ${(() => {
+                  const snaps = getChatSnapshots(this.data);
+                  if (!snaps.length) {
+                    return '<div class="cg-hint-line" style="margin-top:2px;">暂无快照。每次同步更新、删除角色或导入前会自动创建一份，用于重摇（Swipe）/ 删楼自动回溯或手动撤销。</div>';
+                  }
+                  return `<div class="cg-snap-list">${snaps.map(sn => `
+                    <div class="cg-snap-row">
+                      <div class="cg-snap-meta">
+                        <span class="cg-snap-title">${esc(sn.reason || '快照')}</span>
+                        <span class="cg-snap-sub">${esc(formatDateTime(new Date(sn.at || Date.now())))} · ${sn.charCount || 0} 位角色${sn.chatLen ? ` · 聊天 ${sn.chatLen} 层` : ''}</span>
+                      </div>
+                      <button class="cg-btn cg-btn-sm" type="button" data-snap-restore="${esc(sn.id)}">↺ 回滚到此</button>
+                    </div>
+                  `).join('')}</div>`;
+                })()}
               </div>
               <div class="cg-hint-line">数据独立保存在当前聊天 <code>chatMetadata.chronicle_grimoire_mvu</code>，不修改原有 MVU <code>stat_data</code>。</div>
             </div>
@@ -2554,8 +4515,33 @@ class ChronicleGrimoireApp {
       if (sw) sw.textContent = `背景 ${w.background || '不限'} / 私密 ${w.privatePart || '不限'} / 日记 ${w.diary}`;
       const ss = container.querySelector('#sum-sub');
       if (ss) ss.textContent = isSubApiReady(this.settings) ? this.settings.subApi.model : '未配置';
+      const si = container.querySelector('#sum-inject');
+      const injNow = { ...DEFAULT_SETTINGS.inject, ...(this.settings.inject || {}) };
+      const curPrevNow = buildGrimoireInjectionPayload({ data: this.data, settings: this.settings, ctx: getSTContext(), turnNumber: 1 });
+      const fullPrevNow = buildGrimoireInjectionPayload({ data: this.data, settings: this.settings, ctx: getSTContext(), turnNumber: 1, forceFullCompare: true });
+      const savePctNow = fullPrevNow.stats.estTokens > 0
+        ? Math.max(0, Math.round((1 - curPrevNow.stats.estTokens / fullPrevNow.stats.estTokens) * 100))
+        : 0;
+      const presetLblNow = TOKEN_INJECT_PRESETS[injNow.tokenPreset]?.label || '自定义';
+      const modeShortNow = injNow.outputMode === 'auto_adapt' ? '智能适配'
+        : injNow.outputMode === 'state_and_rule' ? '状态+规则'
+        : injNow.outputMode === 'state_only' ? '仅注状态' : '仅注规则';
+      if (si) si.textContent = injNow.enabled ? `${modeShortNow} · ${presetLblNow} · ~${curPrevNow.stats.estTokens} tok` : '已关闭';
+      const stTok = container.querySelector('#inj-stat-tok');
+      if (stTok) stTok.textContent = injNow.enabled ? `~${curPrevNow.stats.estTokens} tok` : '0 tok';
+      const stSave = container.querySelector('#inj-stat-save');
+      if (stSave) stSave.textContent = injNow.enabled ? `${savePctNow}%（↓${Math.max(0, fullPrevNow.stats.estTokens - curPrevNow.stats.estTokens)}）` : '—';
+      const stHit = container.querySelector('#inj-stat-hit');
+      const rtNow = getInjectRuntimeStats();
+      if (stHit) stHit.textContent = `${curPrevNow.stats.charsIncluded}/${curPrevNow.stats.charsTotal} 人 · ${rtNow.interceptCount} 次`;
+      const stStrip = container.querySelector('#inj-stat-strip');
+      if (stStrip) stStrip.textContent = `~${rtNow.totalSavedTokens} tok`;
+      const stBadge = container.querySelector('#inj-save-badge');
+      if (stBadge) stBadge.textContent = `较完整注入省 ${savePctNow}%`;
+      const smvu = container.querySelector('#sum-mvu');
+      if (smvu) smvu.textContent = injNow.enabled ? '由注入引擎接管' : (this.settings.mvuAutoInject ? '自动注入开' : '纯只读兼容');
       const sk = container.querySelector('#sum-book');
-      if (sk) sk.textContent = this.settings.bookHidden ? '已完全隐藏' : (this.settings.bookStowed ? `已贴边收纳（${this.settings.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${this.settings.bookSize}px`);
+      if (sk) sk.textContent = this.floatingBook?.isExternallyCollected?.() ? '已由收纳盒托管' : (this.settings.bookHidden ? '已完全隐藏' : (this.settings.bookStowed ? `已贴边收纳（${this.settings.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${this.settings.bookSize}px`));
     };
     const persist = () => {
       saveSettings(this.settings);
@@ -2573,15 +4559,70 @@ class ChronicleGrimoireApp {
         persist();
       });
     });
-    bind('#set-recordMode', 'change', (e) => { this.settings.recordMode = e.target.value; syncMVUPromptInjection(this.settings); persist(); });
+    bind('#set-recordMode', 'change', (e) => {
+      this.settings.recordMode = e.target.value;
+      const wrap = container.querySelector('#main-api-box-wrap');
+      if (wrap) wrap.style.display = this.settings.recordMode === 'main_api' ? '' : 'none';
+      if (this.settings.recordMode === 'main_api' && !this.settings.mainApi?.enabled) {
+        showToast('已选酒馆主 API 模式：请手动勾选下方授权开关后再点击同步', false, 3000);
+      }
+      syncMVUPromptInjection(this.settings, this.data);
+      persist();
+    });
+    bind('#set-mainApiEnabled', 'change', (e) => {
+      if (!this.settings.mainApi) this.settings.mainApi = { enabled: false, twoStageDiscover: false };
+      this.settings.mainApi.enabled = e.target.checked;
+      const box = container.querySelector('#main-api-box');
+      if (box) {
+        box.classList.toggle('is-unlocked', e.target.checked);
+        const badge = box.querySelector('.cg-badge');
+        if (badge) badge.textContent = e.target.checked ? '已手动解锁' : '未解锁';
+        const lbl = e.target.closest('label');
+        if (lbl) lbl.style.color = e.target.checked ? '#8ce8ba' : 'var(--cg-gold)';
+      }
+      persist();
+      showToast(e.target.checked ? '已手动解锁酒馆主 API（仅点击同步时触发）' : '已锁定酒馆主 API 同步');
+    });
+    bind('#set-mainApiTwoStage', 'change', (e) => {
+      if (!this.settings.mainApi) this.settings.mainApi = { enabled: false, twoStageDiscover: false };
+      this.settings.mainApi.twoStageDiscover = e.target.checked;
+      persist();
+    });
     bind('#set-inventoryScope', 'change', (e) => { this.settings.inventoryScope = e.target.value; persist(); });
     bind('#set-historyDepth', 'input', (e) => {
       this.settings.historyDepth = Number(e.target.value);
       container.querySelector('#lbl-historyDepth').textContent = `${this.settings.historyDepth} 层`;
+      setResetDirty(container, '#rst-historyDepth', this.settings.historyDepth !== DEFAULT_SETTINGS.historyDepth);
       updateRangeFill(e.target);
       persist();
     });
+    bind('#rst-historyDepth', 'click', () => {
+      const defV = DEFAULT_SETTINGS.historyDepth;
+      this.settings.historyDepth = defV;
+      const el = container.querySelector('#set-historyDepth');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      const lb = container.querySelector('#lbl-historyDepth');
+      if (lb) lb.textContent = `${defV} 层`;
+      setResetDirty(container, '#rst-historyDepth', false);
+      persist();
+      showToast(`读取最近层数已恢复默认（${defV} 层）`);
+    });
     bind('#set-autoRecord', 'change', (e) => { this.settings.autoRecord = e.target.checked; persist(); });
+    bind('#set-autoRollback', 'change', (e) => { this.settings.autoRollbackOnSwipe = e.target.checked; persist(); });
+    bind('#set-rst-basic', 'click', () => {
+      this.settings.recordMode = DEFAULT_SETTINGS.recordMode;
+      this.settings.archiveDetail = DEFAULT_SETTINGS.archiveDetail;
+      this.settings.inventoryScope = DEFAULT_SETTINGS.inventoryScope;
+      this.settings.historyDepth = DEFAULT_SETTINGS.historyDepth;
+      this.settings.autoRecord = DEFAULT_SETTINGS.autoRecord;
+      this.settings.autoRollbackOnSwipe = DEFAULT_SETTINGS.autoRollbackOnSwipe;
+      this.settings.showImmoralMark = DEFAULT_SETTINGS.showImmoralMark;
+      this.settings.sources = { ...DEFAULT_SETTINGS.sources };
+      this.settings.mainApi = { ...DEFAULT_SETTINGS.mainApi };
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('已恢复基础记录默认设置');
+    });
     bind('#set-showImmoralMark', 'change', (e) => {
       this.settings.showImmoralMark = e.target.checked;
       persist();
@@ -2590,6 +4631,262 @@ class ChronicleGrimoireApp {
     for (const k of ['charCard', 'chatBody', 'cot', 'worldInfo', 'persona']) {
       bind(`#src-${k}`, 'change', (e) => { this.settings.sources[k] = e.target.checked; persist(); });
     }
+
+    // 1b. 典籍注入与省 Token
+    const ensureInj = () => {
+      if (!this.settings.inject) this.settings.inject = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.inject));
+      if (!this.settings.inject.fields) this.settings.inject.fields = { ...DEFAULT_SETTINGS.inject.fields };
+      return this.settings.inject;
+    };
+    const markCustomPreset = () => {
+      ensureInj().tokenPreset = 'custom';
+      container.querySelectorAll('#inj-preset-seg .cg-seg-btn').forEach(x => x.classList.remove('is-active'));
+    };
+    const persistInj = () => {
+      syncMVUPromptInjection(this.settings, this.data);
+      persist();
+    };
+
+    bind('#inj-enabled', 'change', (e) => {
+      ensureInj().enabled = e.target.checked;
+      if (e.target.checked) this._bindPromptHooks();
+      persistInj();
+      showToast(e.target.checked ? '已启用典籍专属注入引擎' : '已关闭典籍专属注入引擎', false, 1600);
+    });
+
+    container.querySelectorAll('#inj-mode-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureInj().outputMode = btn.dataset.imode;
+        container.querySelectorAll('#inj-mode-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        persistInj();
+      });
+    });
+
+    container.querySelectorAll('#inj-chan-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureInj().channel = btn.dataset.ichan;
+        container.querySelectorAll('#inj-chan-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        if (btn.dataset.ichan === 'hook') this._bindPromptHooks();
+        persistInj();
+        const bannerCode = container.querySelector('#inj-var-banner code');
+        if (bannerCode) bannerCode.textContent = btn.dataset.ichan === 'hook' ? (getInjectRuntimeStats().channelBound || 'makeLast 拦截') : '原生扩展槽';
+      });
+    });
+
+    container.querySelectorAll('#inj-pos-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ensureInj().position = btn.dataset.ipos;
+        container.querySelectorAll('#inj-pos-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        const dw = container.querySelector('#inj-depth-wrap');
+        if (dw) dw.style.display = btn.dataset.ipos === 'depth' ? 'inline-flex' : 'none';
+        persistInj();
+      });
+    });
+
+    bind('#inj-depth', 'change', (e) => {
+      ensureInj().depth = Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))); setResetDirty(container, '#rst-inj-depth', ensureInj().depth !== DEFAULT_SETTINGS.inject.depth);
+      e.target.value = ensureInj().depth;
+      persistInj();
+    });
+
+    bind('#inj-cotPrefill', 'change', (e) => { ensureInj().cotPrefillAnchor = e.target.checked; persistInj(); });
+    bind('#inj-obsCompat', 'change', (e) => { ensureInj().observerCompat = e.target.checked; persistInj(); });
+    bind('#inj-hideInChat', 'change', (e) => { ensureInj().hideInChat = e.target.checked; this._scheduleChatTagHide(40, true); persistInj(); });
+    bind('#inj-showChip', 'change', (e) => { ensureInj().showChatChip = e.target.checked; this._scheduleChatTagHide(40, true); persistInj(); });
+    bind('#inj-syncVars', 'change', (e) => {
+      ensureInj().syncToHostVars = e.target.checked;
+      if (e.target.checked) syncGrimoireToHostVars(this.data, this.settings);
+      persistInj();
+    });
+
+    container.querySelectorAll('#inj-preset-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.dataset.ipreset;
+        const p = TOKEN_INJECT_PRESETS[pid];
+        if (!p) return;
+        const inj = ensureInj();
+        const keepPriv = !!inj.fields.privateProfile;
+        inj.tokenPreset = pid;
+        inj.stripHistoryBlocks = p.stripHistoryBlocks;
+        inj.stripHistoryUV = p.stripHistoryUV;
+        inj.onlyActiveChars = p.onlyActiveChars;
+        inj.activeLookback = p.activeLookback;
+        inj.maxCharsCount = p.maxCharsCount;
+        inj.maxCharBudget = p.maxCharBudget;
+        inj.ruleInterval = p.ruleInterval;
+        inj.compactSchema = p.compactSchema;
+        inj.onlyDeltaOutput = p.onlyDeltaOutput;
+        inj.fields = { ...p.fields, privateProfile: keepPriv };
+        saveSettings(this.settings);
+        syncMVUPromptInjection(this.settings, this.data);
+        // 刷新 DOM 控件状态（保持当前折叠栏展开）
+        container.querySelectorAll('#inj-preset-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        const setChk = (sel, v) => { const el = container.querySelector(sel); if (el) el.checked = !!v; };
+        setChk('#inj-stripHist', inj.stripHistoryBlocks);
+        setChk('#inj-stripUV', inj.stripHistoryUV);
+        setChk('#inj-onlyActive', inj.onlyActiveChars);
+        setChk('#inj-compactSchema', inj.compactSchema);
+        setChk('#inj-onlyDelta', inj.onlyDeltaOutput);
+        const setRng = (sel, lblSel, val, text) => {
+          const el = container.querySelector(sel);
+          if (el) { el.value = val; updateRangeFill(el); }
+          const lb = container.querySelector(lblSel);
+          if (lb) lb.textContent = text;
+        };
+        setRng('#inj-maxChars', '#lbl-inj-maxChars', inj.maxCharsCount, `${inj.maxCharsCount} 人`);
+        setRng('#inj-lookback', '#lbl-inj-lookback', inj.activeLookback, `最近 ${inj.activeLookback} 层`);
+        setRng('#inj-budget', '#lbl-inj-budget', inj.maxCharBudget, inj.maxCharBudget > 0 ? `${inj.maxCharBudget} 字` : '不限');
+        const ivEl = container.querySelector('#inj-interval');
+        if (ivEl) ivEl.value = String(inj.ruleInterval);
+        container.querySelectorAll('#inj-fields-wrap input[data-ifield]').forEach(cb => {
+          const fk = cb.dataset.ifield;
+          const on = !!inj.fields[fk];
+          cb.checked = on;
+          const pill = cb.closest('.cg-inj-fpill');
+          if (pill) {
+            pill.classList.toggle('is-on', on);
+            const sp = pill.querySelector('span');
+            if (sp) sp.textContent = (on ? '✓ ' : '') + sp.textContent.replace(/^✓\s*/, '');
+          }
+        });
+        refreshSummaries();
+        showToast(`已切换「${p.label}」省 Token 方案`, false, 1600);
+      });
+    });
+
+    bind('#inj-stripHist', 'change', (e) => { ensureInj().stripHistoryBlocks = e.target.checked; markCustomPreset(); persistInj(); });
+    bind('#inj-stripUV', 'change', (e) => { ensureInj().stripHistoryUV = e.target.checked; markCustomPreset(); persistInj(); });
+    bind('#inj-onlyActive', 'change', (e) => { ensureInj().onlyActiveChars = e.target.checked; markCustomPreset(); persistInj(); });
+    bind('#inj-compactSchema', 'change', (e) => { ensureInj().compactSchema = e.target.checked; markCustomPreset(); persistInj(); });
+    bind('#inj-onlyDelta', 'change', (e) => { ensureInj().onlyDeltaOutput = e.target.checked; markCustomPreset(); persistInj(); });
+    bind('#inj-privWake', 'change', (e) => { ensureInj().privateAutoWake = e.target.checked; persistInj(); });
+
+    bind('#rst-inj-depth', 'click', () => {
+      const defV = DEFAULT_SETTINGS.inject.depth;
+      ensureInj().depth = defV;
+      const el = container.querySelector('#inj-depth');
+      if (el) el.value = String(defV);
+      setResetDirty(container, '#rst-inj-depth', false);
+      persistInj();
+      showToast(`注入深度已恢复默认（${defV} 层）`);
+    });
+    bind('#inj-maxChars', 'input', (e) => {
+      const v = Number(e.target.value) || 1;
+      ensureInj().maxCharsCount = v;
+      const lb = container.querySelector('#lbl-inj-maxChars');
+      if (lb) lb.textContent = `${v} 人`;
+      setResetDirty(container, '#rst-inj-maxChars', v !== DEFAULT_SETTINGS.inject.maxCharsCount);
+      updateRangeFill(e.target);
+      markCustomPreset();
+      persistInj();
+    });
+    bind('#rst-inj-maxChars', 'click', () => {
+      const defV = DEFAULT_SETTINGS.inject.maxCharsCount;
+      ensureInj().maxCharsCount = defV;
+      const el = container.querySelector('#inj-maxChars');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      const lb = container.querySelector('#lbl-inj-maxChars');
+      if (lb) lb.textContent = `${defV} 人`;
+      setResetDirty(container, '#rst-inj-maxChars', false);
+      markCustomPreset();
+      persistInj();
+      showToast(`最多注入角色数已恢复默认（${defV} 人）`);
+    });
+    bind('#inj-lookback', 'input', (e) => {
+      const v = Number(e.target.value) || 2;
+      ensureInj().activeLookback = v;
+      const lb = container.querySelector('#lbl-inj-lookback');
+      if (lb) lb.textContent = `最近 ${v} 层`;
+      setResetDirty(container, '#rst-inj-lookback', v !== DEFAULT_SETTINGS.inject.activeLookback);
+      updateRangeFill(e.target);
+      markCustomPreset();
+      persistInj();
+    });
+    bind('#rst-inj-lookback', 'click', () => {
+      const defV = DEFAULT_SETTINGS.inject.activeLookback;
+      ensureInj().activeLookback = defV;
+      const el = container.querySelector('#inj-lookback');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      const lb = container.querySelector('#lbl-inj-lookback');
+      if (lb) lb.textContent = `最近 ${defV} 层`;
+      setResetDirty(container, '#rst-inj-lookback', false);
+      markCustomPreset();
+      persistInj();
+      showToast(`在场判定回溯已恢复默认（最近 ${defV} 层）`);
+    });
+    bind('#inj-budget', 'input', (e) => {
+      const v = Number(e.target.value) || 0;
+      ensureInj().maxCharBudget = v;
+      const lb = container.querySelector('#lbl-inj-budget');
+      if (lb) lb.textContent = v > 0 ? `${v} 字` : '不限';
+      setResetDirty(container, '#rst-inj-budget', v !== DEFAULT_SETTINGS.inject.maxCharBudget);
+      updateRangeFill(e.target);
+      markCustomPreset();
+      persistInj();
+    });
+    bind('#rst-inj-budget', 'click', () => {
+      const defV = DEFAULT_SETTINGS.inject.maxCharBudget;
+      ensureInj().maxCharBudget = defV;
+      const el = container.querySelector('#inj-budget');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      const lb = container.querySelector('#lbl-inj-budget');
+      if (lb) lb.textContent = defV > 0 ? `${defV} 字` : '不限';
+      setResetDirty(container, '#rst-inj-budget', false);
+      markCustomPreset();
+      persistInj();
+      showToast(`快照字数预算已恢复默认（${defV} 字）`);
+    });
+    bind('#rst-inj-note', 'click', () => {
+      ensureInj().customNote = '';
+      const el = container.querySelector('#inj-customNote');
+      if (el) el.value = '';
+      persistInj();
+      showToast('已清空自定义注入提示');
+    });
+    bind('#inj-interval', 'change', (e) => {
+      ensureInj().ruleInterval = Math.max(1, Math.min(5, Number(e.target.value) || 1));
+      markCustomPreset();
+      persistInj();
+    });
+
+    container.querySelectorAll('#inj-fields-wrap input[data-ifield]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const fk = cb.dataset.ifield;
+        const on = !!cb.checked;
+        ensureInj().fields[fk] = on;
+        const pill = cb.closest('.cg-inj-fpill');
+        if (pill) {
+          pill.classList.toggle('is-on', on);
+          const sp = pill.querySelector('span');
+          if (sp) sp.textContent = (on ? '✓ ' : '') + sp.textContent.replace(/^✓\s*/, '');
+        }
+        if (fk !== 'privateProfile') markCustomPreset();
+        persistInj();
+      });
+    });
+
+    bind('#inj-customNote', 'input', (e) => {
+      ensureInj().customNote = e.target.value;
+      persistInj();
+    });
+
+    bind('#inj-preview', 'click', () => this._openInjectPreviewModal());
+
+    bind('#inj-push-vars', 'click', async () => {
+      const r = await syncGrimoireToHostVars(this.data, this.settings, { force: true });
+      if (r.ok) showToast(`已镜像写入 ${r.path}（${r.count} 位角色，未改动原有变量）`, false, 2400);
+      else showToast(r.reason || '当前环境无宿主变量', true, 2200);
+    });
+
+    bind('#inj-reset', 'click', () => {
+      this.settings.inject = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.inject));
+      saveSettings(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
+      this.render({ preserveScroll: true });
+      const fld = this.overlay?.querySelector('#fold-inject');
+      if (fld) fld.open = true;
+      showToast('已恢复默认注入与省 Token 设置');
+    });
 
     // 2. 外观与字体
     container.querySelectorAll('.cg-swatch').forEach(btn => {
@@ -2600,7 +4897,7 @@ class ChronicleGrimoireApp {
       });
     });
     bind('#ui-fontFamily', 'change', (e) => { this.settings.fontFamily = e.target.value; persist(); });
-    bind('#ui-customFont', 'input', (e) => { this.settings.customFont = e.target.value; persist(); });
+    bind('#ui-customFont', 'input', (e) => { this.settings.customFont = e.target.value; setResetDirty(container, '#rst-customFont', !!this.settings.customFont.trim()); persist(); });
     container.querySelectorAll('#ui-fontWeight-seg .cg-seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         this.settings.fontWeight = btn.dataset.fw;
@@ -2622,27 +4919,82 @@ class ChronicleGrimoireApp {
       updateRangeFill(fsEl);
       container.querySelector('#lbl-fontSize').textContent = '14px';
       container.querySelector('#lbl-fontWeight').textContent = '默认';
+      setResetDirty(container, '#rst-fontSize', false);
+      setResetDirty(container, '#rst-customFont', false);
       container.querySelectorAll('#ui-fontWeight-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x.dataset.fw === 'default'));
       persist();
       showToast('字体已恢复默认');
     });
+    bind('#rst-customFont', 'click', () => {
+      this.settings.customFont = '';
+      const el = container.querySelector('#ui-customFont');
+      if (el) el.value = '';
+      setResetDirty(container, '#rst-customFont', false);
+      persist();
+      showToast('已清空自定义字体名');
+    });
     bind('#ui-fontSize', 'input', (e) => {
       this.settings.fontSize = Number(e.target.value);
       container.querySelector('#lbl-fontSize').textContent = `${this.settings.fontSize}px`;
+      setResetDirty(container, '#rst-fontSize', this.settings.fontSize !== DEFAULT_SETTINGS.fontSize);
       updateRangeFill(e.target);
       persist();
+    });
+    bind('#rst-fontSize', 'click', () => {
+      const defV = DEFAULT_SETTINGS.fontSize;
+      this.settings.fontSize = defV;
+      const el = container.querySelector('#ui-fontSize');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      container.querySelector('#lbl-fontSize').textContent = `${defV}px`;
+      setResetDirty(container, '#rst-fontSize', false);
+      persist();
+      showToast(`全局字号已恢复默认（${defV}px）`);
     });
     bind('#ui-panelScale', 'input', (e) => {
       this.settings.panelScale = Number(e.target.value);
       container.querySelector('#lbl-panelScale').textContent = `${this.settings.panelScale}%`;
+      setResetDirty(container, '#rst-panelScale', this.settings.panelScale !== DEFAULT_SETTINGS.panelScale);
       updateRangeFill(e.target);
       persist();
+    });
+    bind('#rst-panelScale', 'click', () => {
+      const defV = DEFAULT_SETTINGS.panelScale;
+      this.settings.panelScale = defV;
+      const el = container.querySelector('#ui-panelScale');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      container.querySelector('#lbl-panelScale').textContent = `${defV}%`;
+      setResetDirty(container, '#rst-panelScale', false);
+      persist();
+      showToast(`窗口缩放已恢复默认（${defV}%）`);
     });
     bind('#ui-panelWidth', 'input', (e) => {
       this.settings.panelWidth = Number(e.target.value);
       container.querySelector('#lbl-panelWidth').textContent = `${this.settings.panelWidth}px`;
+      setResetDirty(container, '#rst-panelWidth', this.settings.panelWidth !== DEFAULT_SETTINGS.panelWidth);
       updateRangeFill(e.target);
       persist();
+    });
+    bind('#rst-panelWidth', 'click', () => {
+      const defV = DEFAULT_SETTINGS.panelWidth;
+      this.settings.panelWidth = defV;
+      const el = container.querySelector('#ui-panelWidth');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      container.querySelector('#lbl-panelWidth').textContent = `${defV}px`;
+      setResetDirty(container, '#rst-panelWidth', false);
+      persist();
+      showToast(`窗口最大宽度已恢复默认（${defV}px）`);
+    });
+    bind('#ui-rst-look', 'click', () => {
+      this.settings.theme = DEFAULT_SETTINGS.theme;
+      this.settings.fontFamily = DEFAULT_SETTINGS.fontFamily;
+      this.settings.fontWeight = DEFAULT_SETTINGS.fontWeight;
+      this.settings.customFont = DEFAULT_SETTINGS.customFont;
+      this.settings.fontSize = DEFAULT_SETTINGS.fontSize;
+      this.settings.panelScale = DEFAULT_SETTINGS.panelScale;
+      this.settings.panelWidth = DEFAULT_SETTINGS.panelWidth;
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('外观与字体已全部恢复默认');
     });
 
     // 3. 字数要求
@@ -2660,8 +5012,9 @@ class ChronicleGrimoireApp {
       if (r) { r.value = String(n); updateRangeFill(r); }
       if (ni) ni.value = String(n);
       if (lbl) lbl.textContent = (!def.noZero && n === 0) ? '不限' : `${n} 字`;
+      setResetDirty(container, `[data-wl-reset="${key}"]`, n !== DEFAULT_WORD_LIMITS[key]);
       saveSettings(this.settings);
-      syncMVUPromptInjection(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
       refreshSummaries();
     };
     container.querySelectorAll('[data-wl-range]').forEach(el => el.addEventListener('input', () => setWl(el.dataset.wlRange, el.value)));
@@ -2677,6 +5030,18 @@ class ChronicleGrimoireApp {
     bind('#wl-unlimited', 'click', () => {
       WORD_LIMIT_FIELDS.forEach(f => { if (!f.noZero) setWl(f.key, 0); });
       showToast('档案字数已全部设为不限');
+    });
+    bind('#wl-reset-all', 'click', () => {
+      WORD_LIMIT_FIELDS.forEach(f => setWl(f.key, DEFAULT_WORD_LIMITS[f.key]));
+      showToast('记录字数要求已全部恢复默认');
+    });
+    container.querySelectorAll('[data-wl-reset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.wlReset;
+        const f = WORD_LIMIT_FIELDS.find(x => x.key === k);
+        setWl(k, DEFAULT_WORD_LIMITS[k]);
+        showToast(`${f?.label || k}已恢复默认（${DEFAULT_WORD_LIMITS[k]} 字）`);
+      });
     });
 
     // 4. 副 API
@@ -2706,11 +5071,73 @@ class ChronicleGrimoireApp {
     bind('#sub-temperature', 'input', (e) => {
       this.settings.subApi.temperature = Number(e.target.value);
       container.querySelector('#lbl-subTemp').textContent = String(this.settings.subApi.temperature);
+      setResetDirty(container, '#rst-subTemp', this.settings.subApi.temperature !== DEFAULT_SETTINGS.subApi.temperature);
       updateRangeFill(e.target);
       persist();
     });
-    bind('#sub-maxTokens', 'change', (e) => { this.settings.subApi.maxTokens = Number(e.target.value) || 3200; persist(); });
+    bind('#rst-subTemp', 'click', () => {
+      const defV = DEFAULT_SETTINGS.subApi.temperature;
+      this.settings.subApi.temperature = defV;
+      const el = container.querySelector('#sub-temperature');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      container.querySelector('#lbl-subTemp').textContent = String(defV);
+      setResetDirty(container, '#rst-subTemp', false);
+      persist();
+      showToast(`Temperature 已恢复默认（${defV}）`);
+    });
+    bind('#sub-maxTokens', 'change', (e) => {
+      this.settings.subApi.maxTokens = Number(e.target.value) || 3200;
+      setResetDirty(container, '#rst-subMaxTok', this.settings.subApi.maxTokens !== DEFAULT_SETTINGS.subApi.maxTokens);
+      persist();
+    });
+    bind('#rst-subMaxTok', 'click', () => {
+      const defV = DEFAULT_SETTINGS.subApi.maxTokens;
+      this.settings.subApi.maxTokens = defV;
+      const el = container.querySelector('#sub-maxTokens');
+      if (el) el.value = String(defV);
+      setResetDirty(container, '#rst-subMaxTok', false);
+      persist();
+      showToast(`Max Tokens 已恢复默认（${defV}）`);
+    });
+    bind('#sub-timeoutSec', 'input', (e) => {
+      this.settings.subApi.timeoutSec = Number(e.target.value) || 60;
+      const l = container.querySelector('#lbl-subTimeout');
+      if (l) l.textContent = `${this.settings.subApi.timeoutSec} 秒`;
+      setResetDirty(container, '#rst-subTimeout', this.settings.subApi.timeoutSec !== DEFAULT_SETTINGS.subApi.timeoutSec);
+      updateRangeFill(e.target);
+      persist();
+    });
+    bind('#rst-subTimeout', 'click', () => {
+      const defV = DEFAULT_SETTINGS.subApi.timeoutSec;
+      this.settings.subApi.timeoutSec = defV;
+      const el = container.querySelector('#sub-timeoutSec');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      const l = container.querySelector('#lbl-subTimeout');
+      if (l) l.textContent = `${defV} 秒`;
+      setResetDirty(container, '#rst-subTimeout', false);
+      persist();
+      showToast(`请求超时已恢复默认（${defV} 秒）`);
+    });
+    bind('#sub-upgrade-prompt', 'click', () => {
+      this.settings.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('✨ 已升级为新版副 API 提取提示词');
+    });
+    bind('#sub-rst-params', 'click', () => {
+      const d = DEFAULT_SETTINGS.subApi;
+      this.settings.subApi.temperature = d.temperature;
+      this.settings.subApi.maxTokens = d.maxTokens;
+      this.settings.subApi.timeoutSec = d.timeoutSec;
+      this.settings.subApi.twoStageDiscover = d.twoStageDiscover;
+      this.settings.subApi.autoGenOutfit = d.autoGenOutfit;
+      this.settings.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('已恢复副 API 参数默认（保留 URL / Key / 模型）');
+    });
     bind('#sub-twoStage', 'change', (e) => { this.settings.subApi.twoStageDiscover = e.target.checked; persist(); });
+    bind('#sub-autoGenOutfit', 'change', (e) => { this.settings.subApi.autoGenOutfit = e.target.checked; persist(); });
     bind('#sub-sysPrompt', 'input', (e) => { this.settings.subApi.customSystemPrompt = e.target.value; persist(); });
     bind('#sub-reset-prompt', 'click', () => {
       this.settings.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
@@ -2736,20 +5163,57 @@ class ChronicleGrimoireApp {
       } catch (err) { showToast(`连接失败：${err.message}`, true, 3600); }
     });
     bind('#sub-run-now', 'click', () => {
+      if (this.isSyncing) { showToast('当前正在同步中，请稍候或点顶部「取消同步」'); return; }
       const prev = this.settings.recordMode;
       this.settings.recordMode = 'sub_api';
       this.triggerSync('manual').finally(() => { this.settings.recordMode = prev; this._updateHeaderMeta(); });
     });
 
     // 5. MVU
-    bind('#mvu-path', 'input', (e) => { this.settings.mvuPath = e.target.value; persist(); });
-    bind('#mvu-depth', 'change', (e) => { this.settings.mvuInjectDepth = Number(e.target.value) || 0; syncMVUPromptInjection(this.settings); persist(); });
-    bind('#mvu-autoInject', 'change', (e) => { this.settings.mvuAutoInject = e.target.checked; syncMVUPromptInjection(this.settings); persist(); });
-    bind('#mvu-rulePrompt', 'input', (e) => { this.settings.mvuRulePrompt = e.target.value; syncMVUPromptInjection(this.settings); persist(); });
+    bind('#mvu-path', 'input', (e) => {
+      this.settings.mvuPath = e.target.value;
+      setResetDirty(container, '#rst-mvu-path', this.settings.mvuPath !== DEFAULT_SETTINGS.mvuPath);
+      persist();
+    });
+    bind('#rst-mvu-path', 'click', () => {
+      this.settings.mvuPath = DEFAULT_SETTINGS.mvuPath;
+      const el = container.querySelector('#mvu-path');
+      if (el) el.value = DEFAULT_SETTINGS.mvuPath;
+      setResetDirty(container, '#rst-mvu-path', false);
+      persist();
+      showToast(`变量路径已恢复默认（${DEFAULT_SETTINGS.mvuPath}）`);
+    });
+    bind('#mvu-depth', 'change', (e) => {
+      this.settings.mvuInjectDepth = Number(e.target.value) || 0;
+      setResetDirty(container, '#rst-mvu-depth', this.settings.mvuInjectDepth !== DEFAULT_SETTINGS.mvuInjectDepth);
+      syncMVUPromptInjection(this.settings, this.data);
+      persist();
+    });
+    bind('#rst-mvu-depth', 'click', () => {
+      this.settings.mvuInjectDepth = DEFAULT_SETTINGS.mvuInjectDepth;
+      const el = container.querySelector('#mvu-depth');
+      if (el) el.value = String(DEFAULT_SETTINGS.mvuInjectDepth);
+      setResetDirty(container, '#rst-mvu-depth', false);
+      syncMVUPromptInjection(this.settings, this.data);
+      persist();
+      showToast(`注入深度已恢复默认（${DEFAULT_SETTINGS.mvuInjectDepth}）`);
+    });
+    bind('#mvu-rst-sec', 'click', () => {
+      this.settings.mvuPath = DEFAULT_SETTINGS.mvuPath;
+      this.settings.mvuInjectDepth = DEFAULT_SETTINGS.mvuInjectDepth;
+      this.settings.mvuAutoInject = DEFAULT_SETTINGS.mvuAutoInject;
+      this.settings.mvuRulePrompt = DEFAULT_MVU_RULE_PROMPT;
+      syncMVUPromptInjection(this.settings, this.data);
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('已恢复 MVU 变量规则默认设置');
+    });
+    bind('#mvu-autoInject', 'change', (e) => { this.settings.mvuAutoInject = e.target.checked; syncMVUPromptInjection(this.settings, this.data); persist(); });
+    bind('#mvu-rulePrompt', 'input', (e) => { this.settings.mvuRulePrompt = e.target.value; syncMVUPromptInjection(this.settings, this.data); persist(); });
     bind('#mvu-reset-rule', 'click', () => {
       this.settings.mvuRulePrompt = DEFAULT_MVU_RULE_PROMPT;
       container.querySelector('#mvu-rulePrompt').value = DEFAULT_MVU_RULE_PROMPT;
-      syncMVUPromptInjection(this.settings);
+      syncMVUPromptInjection(this.settings, this.data);
       persist();
       showToast('已恢复默认 MVU 规范');
     });
@@ -2779,8 +5243,37 @@ class ChronicleGrimoireApp {
     bind('#ui-bookSize', 'input', (e) => {
       this.settings.bookSize = Number(e.target.value);
       container.querySelector('#lbl-bookSize').textContent = `${this.settings.bookSize}px`;
+      setResetDirty(container, '#rst-bookSize', this.settings.bookSize !== DEFAULT_SETTINGS.bookSize);
       updateRangeFill(e.target);
       persist();
+    });
+    bind('#rst-bookSize', 'click', () => {
+      const defV = DEFAULT_SETTINGS.bookSize;
+      this.settings.bookSize = defV;
+      const el = container.querySelector('#ui-bookSize');
+      if (el) { el.value = String(defV); updateRangeFill(el); }
+      container.querySelector('#lbl-bookSize').textContent = `${defV}px`;
+      setResetDirty(container, '#rst-bookSize', false);
+      persist();
+      showToast(`悬浮书尺寸已恢复默认（${defV}px）`);
+    });
+    bind('#ui-rst-book', 'click', () => {
+      this.settings.bookSize = DEFAULT_SETTINGS.bookSize;
+      this.settings.bookFloat = DEFAULT_SETTINGS.bookFloat;
+      this.settings.bookGlow = DEFAULT_SETTINGS.bookGlow;
+      this.settings.bookOpenAnim = DEFAULT_SETTINGS.bookOpenAnim;
+      this.settings.bookEdgeAutoStow = DEFAULT_SETTINGS.bookEdgeAutoStow;
+      this.settings.bookStowed = false;
+      this.settings.bookHidden = false;
+      this.settings.bookStowSide = DEFAULT_SETTINGS.bookStowSide;
+      this.settings.bookStowY = null;
+      this.settings.bookPos = null;
+      this.settings.bookPosMobile = null;
+      this.settings.bookPosDesktop = null;
+      this.settings.customCoverUrl = '';
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('悬浮书已全部恢复默认');
     });
     bind('#ui-bookFloat', 'change', (e) => { this.settings.bookFloat = e.target.checked; persist(); });
     bind('#ui-bookGlow', 'change', (e) => { this.settings.bookGlow = e.target.checked; persist(); });
@@ -2833,28 +5326,73 @@ class ChronicleGrimoireApp {
         const file = inp.files?.[0];
         if (!file) return;
         try {
-          const parsed = JSON.parse(await file.text());
-          if (!Array.isArray(parsed?.characters)) throw new Error('缺少 characters 数组');
+          const rawParsed = JSON.parse(await file.text());
+          const parsed = stripDangerousKeys(rawParsed);
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.characters)) throw new Error('缺少 characters 数组');
+          if ((this.data?.characters?.length || 0) >= 2 && !hostConfirm(`确认导入备份（${parsed.characters.length} 位角色）？当前记录会自动存为快照以便随时回滚。`)) return;
+          pushChatSnapshot(this.data, '导入备份前');
+          const keptSnapshots = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+          delete parsed._processedMvuHashes;
+          parsed._snapshots = keptSnapshots;
           this.data = parsed;
           ensureUserFirstAndNormalized(this.data);
           saveChatData(this.data);
+          syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+          syncMVUPromptInjection(this.settings, this.data);
           this.archiveIndex = 0;
           this.inventoryIndex = 0;
           this.starSelectedId = this.data.characters[0]?.id || null;
-          showToast(`导入成功（${this.data.characters.length} 位角色）`);
+          showToast(`导入成功（${this.data.characters.length} 位角色，原档已存入快照）`);
           this.render();
         } catch (err) { showToast(`导入失败：${err.message}`, true); }
       };
       inp.click();
     });
-    bind('#data-clear', 'click', () => {
-      if (!hostConfirm('确定重置当前聊天的记录册吗？此操作不可撤销。')) return;
-      this.data = initEmptyChatDataFromST(getSTContext());
+    bind('#snap-create', 'click', () => {
+      const curCtx = getSTContext();
+      const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
+      pushChatSnapshot(this.data, `手动备份${chatLen ? `(第${chatLen}层)` : ''}`, curCtx, { force: true });
       saveChatData(this.data);
+      this.render({ preserveScroll: true });
+      showToast('📸 已创建当前记录快照');
+    });
+    bind('#snap-clear', 'click', () => {
+      if (!hostConfirm('确定清空当前聊天的所有历史快照吗？')) return;
+      clearChatSnapshots(this.data);
+      saveChatData(this.data);
+      this.render({ preserveScroll: true });
+      showToast('已清空快照列表');
+    });
+    container.querySelectorAll('[data-snap-restore]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sid = btn.dataset.snapRestore;
+        if (!hostConfirm('确定回滚到此快照吗？当前状态会先自动留存一份备份快照。')) return;
+        const r = restoreChatSnapshot(this.data, sid, { keepBackup: true, backupReason: '回滚前备份' });
+        if (!r.ok || !r.data) { showToast(r.reason || '回滚失败', true); return; }
+        this.data = r.data;
+        saveChatData(this.data);
+        syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+        syncMVUPromptInjection(this.settings, this.data);
+        this.archiveIndex = 0;
+        this.inventoryIndex = 0;
+        this.starSelectedId = this.data.characters[0]?.id || null;
+        this.render({ preserveScroll: true });
+        showToast(`↺ 已回滚至「${r.snapshot?.reason || '快照'}」`);
+      });
+    });
+    bind('#data-clear', 'click', () => {
+      if (!hostConfirm('确定重置当前聊天的记录册吗？此操作会清空当前角色（保留一份重置前快照以便撤销）。')) return;
+      pushChatSnapshot(this.data, '重置聊天前', getSTContext(), { force: true });
+      const keptSnaps = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+      this.data = initEmptyChatDataFromST(getSTContext());
+      this.data._snapshots = keptSnaps;
+      saveChatData(this.data);
+      syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+      syncMVUPromptInjection(this.settings, this.data);
       this.archiveIndex = 0;
       this.inventoryIndex = 0;
       this.starSelectedId = this.data.characters[0]?.id || null;
-      showToast('已重置当前聊天记录册');
+      showToast('已重置当前聊天记录册（可从快照回滚）');
       this.render();
     });
   }
@@ -3211,8 +5749,24 @@ class ChronicleGrimoireApp {
 
   _openBondEditor(charObj, editIdx, onDone) {
     const isEdit = editIdx !== null && editIdx !== undefined;
-    const b = isEdit ? charObj.bonds[editIdx] : { targetId: '', targetName: '', relation: '', category: 'friend', affinity: 50, hostility: 0, comment: '' };
+    const emo = this.settings.emotion || DEFAULT_SETTINGS.emotion;
+    const defAff = (emo.enabled && emo.forceDefaultZero !== false) ? 0 : 50;
+    const b = isEdit
+      ? charObj.bonds[editIdx]
+      : {
+          targetId: '', targetName: '', relation: '',
+          category: defAff === 0 ? 'neutral' : 'friend',
+          affinity: defAff, hostility: 0,
+          hostilityLocked: false, icebreakProgress: 0,
+          brokenAffinityLocks: [], affinityShieldTier: 0,
+          collapsing: false, pathologicalLock: false, pathologicalBroken: false, pathologicalBreakerName: '',
+          comment: '',
+        };
     const others = this.data.characters.filter(c => c.id !== charObj.id);
+    const brokenSet = new Set(normalizeBrokenLocks(b.brokenAffinityLocks));
+    const initTarget = this.data.characters.find(x => (b.targetId && x.id === b.targetId) || (b.targetName && x.name === b.targetName)) || null;
+    const initSameSex = emo.sameSexCapEnabled !== false && initTarget && areSameSexChars(charObj, initTarget);
+    const ssVal = Math.max(50, Math.min(99, Math.round(Number(emo.sameSexCapValue ?? 80))));
 
     const bd = this._openSubModal({
       title: isEdit ? `编辑「${charObj.name} → ${b.targetName}」` : `为「${charObj.name}」添加羁绊`,
@@ -3235,34 +5789,136 @@ class ChronicleGrimoireApp {
           </div>
           <div class="cg-field is-full"><label>现实关系 *</label><input class="cg-input" name="relation" value="${esc(b.relation)}" placeholder="如：青梅竹马、队友、仇敌"/></div>
           <div class="cg-field">
-            <label><span>好感度</span><span class="cg-val-chip" id="ed-aff-lbl">${b.affinity}</span></label>
-            <input class="cg-range" type="range" name="affinity" min="0" max="100" value="${b.affinity}"/>
+            <label><span>好感度</span><span class="cg-val-group"><span class="cg-val-chip" id="ed-aff-lbl">${b.affinity ?? 0}</span>${resetMiniBtnHtml('id="rst-ed-aff"', false, `还原原值（${b.affinity ?? 0}）`)}</span></label>
+            <input class="cg-range" type="range" name="affinity" min="0" max="100" value="${b.affinity ?? 0}"/>
           </div>
           <div class="cg-field">
-            <label><span>恶感度</span><span class="cg-val-chip" id="ed-hos-lbl">${b.hostility}</span></label>
-            <input class="cg-range" type="range" name="hostility" min="0" max="100" value="${b.hostility}"/>
+            <label><span>恶感度</span><span class="cg-val-group"><span class="cg-val-chip" id="ed-hos-lbl">${b.hostility ?? 0}</span>${resetMiniBtnHtml('id="rst-ed-hos"', false, `还原原值（${b.hostility ?? 0}）`)}</span></label>
+            <input class="cg-range" type="range" name="hostility" min="0" max="100" value="${b.hostility ?? 0}"/>
           </div>
-          <div class="cg-field is-full"><label>心理评价 / 吐槽（第一人称）</label><textarea class="cg-textarea" name="comment" rows="3">${esc(b.comment)}</textarea></div>
+          <div class="cg-field is-full" id="ed-samesex-hint" style="${initSameSex ? '' : 'display:none;'}">
+            <div class="cg-hint-line" style="margin:0;color:#9cdfff;">🤝 提示：双方为同性，情感规则开启硬校验时好感最高上限为 <strong>${ssVal}</strong>（可在「♡ 情感规则」调整或关闭）。</div>
+          </div>
+          <div class="cg-field is-full">
+            <label>🔑 已突破的好感锁（点击手动解锁 / 上锁）</label>
+            <div class="cg-ed-lock-pills" id="ed-lock-pills">
+              ${AFFINITY_LOCK_STAGES.map(st => {
+                const on = brokenSet.has(st);
+                return `<label class="cg-ed-lock-pill${on ? ' is-broken' : ''}" data-ed-lock="${st}"><input type="checkbox" name="brokenLock" value="${st}" ${on ? 'checked' : ''}/><span>${on ? '🔓' : '🔑'} 锁 ${st}</span></label>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="cg-field is-full">
+            <div class="cg-check-row" style="gap:8px 14px;">
+              <label class="cg-check"><input type="checkbox" name="hostilityLocked" ${b.hostilityLocked ? 'checked' : ''}/><span>🔒 恶感封锁中</span></label>
+              <label class="cg-check"><input type="checkbox" name="collapsing" ${b.collapsing ? 'checked' : ''}/><span>💔 崩塌加速中</span></label>
+              <label class="cg-check"><input type="checkbox" name="pathologicalLock" ${b.pathologicalLock ? 'checked' : ''}/><span>🩸 双90病态98死锁</span></label>
+            </div>
+          </div>
+          <div class="cg-field is-full"><label><span>心理评价 / 吐槽（第一人称）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-ed-comment"', false, '还原原评价')}</span></label><textarea class="cg-textarea" name="comment" rows="3">${esc(b.comment || '')}</textarea></div>
         </div>
       `,
       onSave: (modal) => {
         const val = (n) => modal.querySelector(`[name="${n}"]`)?.value.trim() || '';
+        const chk = (n) => !!modal.querySelector(`[name="${n}"]`)?.checked;
         const targetName = val('targetName');
         if (!targetName) { showToast('请填写目标角色名', true); return false; }
-        const matched = this.data.characters.find(x => x.name === targetName);
+        const matched = this.data.characters.find(x => x.name === targetName) || null;
+        let aff = Math.max(0, Math.min(100, Number(val('affinity')) || 0));
+        let hos = Math.max(0, Math.min(100, Number(val('hostility')) || 0));
+        const brokenAffinityLocks = normalizeBrokenLocks(
+          Array.from(modal.querySelectorAll('input[name="brokenLock"]:checked')).map(x => Number(x.value))
+        );
+        // 按当前手动保存的好感与已破好感锁重新计算护盾等级（修复调低好感/取消锁后旧 90 护盾不降级）
+        const shieldTier = computeFreshShieldTier(aff, brokenAffinityLocks, emo);
+
         const nb = {
-          targetId: matched ? matched.id : '', targetName,
-          category: val('category') || 'neutral', relation: val('relation') || '相识',
-          affinity: Number(val('affinity')) || 0, hostility: Number(val('hostility')) || 0, comment: val('comment'),
+          targetId: matched ? matched.id : '',
+          targetName,
+          category: val('category') || 'neutral',
+          relation: val('relation') || '相识',
+          affinity: aff,
+          hostility: hos,
+          hostilityLocked: hos > 0 ? chk('hostilityLocked') : false,
+          icebreakProgress: hos > 0 ? Math.max(0, Math.round(Number(b.icebreakProgress) || 0)) : 0,
+          brokenAffinityLocks: aff === 0 ? [] : brokenAffinityLocks,
+          affinityShieldTier: shieldTier,
+          hostilityCappedByAffinity: !!b.hostilityCappedByAffinity && aff > 0,
+          collapsing: aff > 0 ? chk('collapsing') : false,
+          pathologicalLock: (aff > 0 && hos > 0) ? chk('pathologicalLock') : false,
+          pathologicalBroken: aff > 0 ? (chk('pathologicalLock') ? false : !!b.pathologicalBroken) : false,
+          pathologicalBreakerName: aff > 0 && !chk('pathologicalLock') ? String(b.pathologicalBreakerName || '') : '',
+          comment: val('comment'),
         };
-        if (isEdit) charObj.bonds[editIdx] = nb; else charObj.bonds.push(nb);
+        if (nb.pathologicalLock) {
+          nb.affinity = Math.min(nb.affinity, 98);
+          nb.hostility = Math.min(nb.hostility, 98);
+        }
+        if (isEdit) charObj.bonds[editIdx] = nb;
+        else charObj.bonds.push(nb);
+        if (emo.enabled && emo.enforceMathGuard) {
+          reconcileAllBondsEmotionState(this.data, emo);
+        }
+        charObj.updatedAt = Date.now();
         saveChatData(this.data);
+        syncGrimoireToHostVars(this.data, this.settings)
+          .then(() => overrideHostBondVariables(this.data, this.settings))
+          .then((ov) => { if (ov?.count) saveChatData(this.data); })
+          .catch(() => {});
+        syncMVUPromptInjection(this.settings, this.data);
         onDone?.();
         showToast('已保存关系');
       },
     });
-    bd.querySelector('[name="affinity"]').addEventListener('input', (e) => { bd.querySelector('#ed-aff-lbl').textContent = e.target.value; updateRangeFill(e.target); });
-    bd.querySelector('[name="hostility"]').addEventListener('input', (e) => { bd.querySelector('#ed-hos-lbl').textContent = e.target.value; updateRangeFill(e.target); });
+    const origAff = Number(b.affinity ?? 0);
+    const origHos = Number(b.hostility ?? 0);
+    const origComment = String(b.comment || '');
+    const edAffInp = bd.querySelector('[name="affinity"]');
+    const edHosInp = bd.querySelector('[name="hostility"]');
+    const edCmtInp = bd.querySelector('[name="comment"]');
+    edAffInp.addEventListener('input', (e) => {
+      bd.querySelector('#ed-aff-lbl').textContent = e.target.value;
+      setResetDirty(bd, '#rst-ed-aff', Number(e.target.value) !== origAff);
+      updateRangeFill(e.target);
+    });
+    edHosInp.addEventListener('input', (e) => {
+      bd.querySelector('#ed-hos-lbl').textContent = e.target.value;
+      setResetDirty(bd, '#rst-ed-hos', Number(e.target.value) !== origHos);
+      updateRangeFill(e.target);
+    });
+    edCmtInp?.addEventListener('input', (e) => {
+      setResetDirty(bd, '#rst-ed-comment', e.target.value !== origComment);
+    });
+    bd.querySelector('#rst-ed-aff')?.addEventListener('click', () => {
+      edAffInp.value = String(origAff);
+      bd.querySelector('#ed-aff-lbl').textContent = String(origAff);
+      setResetDirty(bd, '#rst-ed-aff', false);
+      updateRangeFill(edAffInp);
+    });
+    bd.querySelector('#rst-ed-hos')?.addEventListener('click', () => {
+      edHosInp.value = String(origHos);
+      bd.querySelector('#ed-hos-lbl').textContent = String(origHos);
+      setResetDirty(bd, '#rst-ed-hos', false);
+      updateRangeFill(edHosInp);
+    });
+    bd.querySelector('#rst-ed-comment')?.addEventListener('click', () => {
+      if (edCmtInp) edCmtInp.value = origComment;
+      setResetDirty(bd, '#rst-ed-comment', false);
+    });
+    bd.querySelector('[name="targetName"]').addEventListener('input', (e) => {
+      const m = this.data.characters.find(x => x.name === e.target.value.trim()) || null;
+      const hint = bd.querySelector('#ed-samesex-hint');
+      if (hint) hint.style.display = (emo.sameSexCapEnabled !== false && m && areSameSexChars(charObj, m)) ? '' : 'none';
+    });
+    bd.querySelectorAll('#ed-lock-pills input[type="checkbox"]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const pill = inp.closest('.cg-ed-lock-pill');
+        if (!pill) return;
+        pill.classList.toggle('is-broken', inp.checked);
+        const sp = pill.querySelector('span');
+        if (sp) sp.textContent = `${inp.checked ? '🔓' : '🔑'} 锁 ${inp.value}`;
+      });
+    });
   }
 
   _pickImageFile(onLoad) {
@@ -3286,7 +5942,8 @@ class ChronicleGrimoireApp {
           const c = doc.createElement('canvas');
           c.width = w; c.height = h;
           c.getContext('2d').drawImage(img, 0, 0, w, h);
-          onLoad(c.toDataURL('image/webp', 0.85));
+          const webpUrl = c.toDataURL('image/webp', 0.85);
+          onLoad(webpUrl.startsWith('data:image/webp') ? webpUrl : c.toDataURL('image/jpeg', 0.86));
         };
         img.src = reader.result;
       };
@@ -3342,7 +5999,7 @@ function mountAppOnce() {
 }
 
 function bootstrap() {
-  waitForTauriTavernReady(4000).finally(mountAppOnce);
+  waitForTauriTavernReady(1800).finally(mountAppOnce);
 }
 
 if (typeof window !== 'undefined') {

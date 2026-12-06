@@ -1,4 +1,4 @@
-// star-map.js — 交互式 3D 羁绊星图 v1.2.7
+// star-map.js — 交互式 3D 羁绊星图 v1.3.4
 // 支持：长按空白平移移动整个星图 / 长按星核拖动调整节点位置 / 短拖3D旋转 / 滚轮与双指缩放 / 点击聚焦 / 点击空白复位
 
 const CATEGORY_COLORS = {
@@ -313,10 +313,17 @@ export class BondStarMap {
   _inferCategory(bond) {
     const aff = Number(bond.affinity) || 0;
     const hos = Number(bond.hostility) || 0;
-    const rel = (bond.relation || '').toLowerCase();
-    if (/仇|敌|恨|杀|死敌/.test(rel) || (hos >= 60 && aff < 35)) return 'enemy';
+    const rel = String(bond.relation || '');
+    if (/仇|敌|恨|杀|死敌|宿敌/.test(rel) || (hos >= 60 && aff < 35)) return 'enemy';
     if (aff >= 55 && hos >= 45) return 'complex';
-    if (/夫妻|恋人|爱|妻|夫|暗恋|暧昧|伴侣|未婚/.test(rel) || aff >= 80) return 'love';
+    if (/夫妻|配偶|恋人|爱|妻|夫|暗恋|暧昧|伴侣|未婚|道侣/.test(rel)) {
+      if (hos >= 35 && aff < 35) return 'enemy';
+      if (hos >= 20 && (aff < 50 || hos >= 35)) return 'complex';
+      if (aff < 25) return 'neutral';
+      return 'love';
+    }
+    if (/情/.test(rel) && !/情敌|无情|冷情/.test(rel) && aff >= 45 && hos < 30) return 'love';
+    if (aff >= 80) return 'love';
     if (/友|兄|姐|弟|妹|父|母|师|徒|盟|搭档|信任/.test(rel) || aff >= 50) return 'friend';
     return 'neutral';
   }
@@ -623,7 +630,7 @@ export class BondStarMap {
 
     const _RO = this.canvas?.ownerDocument?.defaultView?.ResizeObserver || window.ResizeObserver;
     this._resizeObserver = _RO ? new _RO(() => this.resize()) : null;
-    if (this.canvas.parentElement) {
+    if (this.canvas.parentElement && this._resizeObserver) {
       this._resizeObserver.observe(this.canvas.parentElement);
     }
 
