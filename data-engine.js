@@ -1,4 +1,76 @@
-// data-engine.js — v1.3.5 精简防污染读取引擎（禁用正文/人设乱提取变量 + 严格物品/技能分类过滤）
+// data-engine.js — v1.4.0 稳固版引擎（3 独立数据源开关 + 3 级权威 MVU 链 + 五维归属锁 + 副 API 双通路/重试/9 级 JSON 抢救）
+
+import {
+  CG_VERSION,
+  captureOwnershipToken,
+  copyTextSafe,
+  getCurrentChatIdSafe,
+  getHostDoc,
+  getHostStorage,
+  getHostWin,
+  getHostWindows,
+  getLastAiAnchor,
+  getMvuApi,
+  getSTContext,
+  getTavernHelper,
+  verifyOwnershipToken,
+} from './host.js';
+import {
+  diagnoseBraceBalance,
+  rescueParseJsonDetailed,
+  safeParseJSON,
+  stripDangerousKeys,
+} from './json-rescue.js';
+import {
+  clearConsoleLines,
+  clearDebugLog,
+  fetchSubApiModelsWithFallback,
+  formatErrorReport,
+  formatSyncRecord,
+  getConsoleLines,
+  getLatestDebugLog,
+  isDirectDegraded,
+  normalizeBaseUrl,
+  patchDebugLog,
+  probeSubApiConnection,
+  recordConsoleLine,
+  redactUrl,
+  requestAndValidateJson,
+  requestChatCompletion,
+  resetDirectDegraded,
+  startNewDebugLog,
+} from './sub-api-client.js';
+
+export {
+  CG_VERSION,
+  captureOwnershipToken,
+  clearConsoleLines,
+  clearDebugLog,
+  copyTextSafe,
+  diagnoseBraceBalance,
+  formatErrorReport,
+  formatSyncRecord,
+  getConsoleLines,
+  getCurrentChatIdSafe,
+  getHostDoc,
+  getHostStorage,
+  getHostWin,
+  getLastAiAnchor,
+  getLatestDebugLog,
+  getSTContext,
+  isDirectDegraded,
+  normalizeBaseUrl,
+  patchDebugLog,
+  probeSubApiConnection,
+  recordConsoleLine,
+  redactUrl,
+  rescueParseJsonDetailed,
+  resetDirectDegraded,
+  safeParseJSON,
+  startNewDebugLog,
+  stripDangerousKeys,
+  verifyOwnershipToken,
+};
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -60,6 +132,12 @@ export const DEFAULT_SETTINGS = {
     cot: true,
     worldInfo: true,
     persona: true,
+  },
+  // v1.4.0 三个独立数据源开关（彻底区分宿主变量 / 专属协议标签 / 副 API 物品写入，绝不扫裸正文）
+  dataSources: {
+    readHostStat: true,          // ① 读取宿主结构化 stat_data（三级权威读取链）
+    readGrimoireTag: true,       // ② 解析显式 <grimoire_update> 协议块（绝不扫裸正文）
+    allowSubApiInventory: false, // ③ 允许副 API / 主 API 写入物品/道具/技能（默认关，开启后仍走严苛过滤）
   },
   // 记录要求字数（0 = 不限）
   wordLimits: { ...DEFAULT_WORD_LIMITS },
@@ -160,13 +238,19 @@ export const DEFAULT_SETTINGS = {
     baseUrl: '',
     apiKey: '',
     model: '',
+    direct: true,                      // 默认浏览器直连，CORS/网络不通时自动降级酒馆转发
+    stream: false,                     // SSE 流式输出（长输出更不易被网关掐断）
+    prefill: false,                    // JSON 起手预填充 `{`
+    retryCount: 2,                     // 接受闸原样重试次数（0~5，默认 2 次 = 最多 3 轮）
     temperature: 0.25,
-    maxTokens: 3200,
-    timeoutSec: 60,
+    maxTokens: 16000,                  // 抬高默认上限，避免思考模型推理链耗尽正文
+    timeoutSec: 120,
     twoStageDiscover: true,
     autoGenOutfit: true,               // 填入 API 且未特别标注服饰时自动生成合理穿戴服饰
     customSystemPrompt: DEFAULT_SUB_API_SYSTEM_PROMPT,
   },
+  // 命名接口预设（可保存/切换多套 Base URL + Key + 模型 + 参数）
+  apiPresets: {},
   // 外观与字体
   theme: 'sapphire',      // 'sapphire' | 'parchment' | 'crimson' | 'moonlight'
   fontFamily: 'default',  // 'default' | 'serif' | 'kai' | 'sans' | 'system' | 'custom'
@@ -195,36 +279,7 @@ export const DEFAULT_SETTINGS = {
 // 顶层宿主 Window / Document 桥接（同时支持标准扩展与酒馆助手隐藏 iframe）
 // =========================================================================
 
-export function getHostWin() {
-  try {
-    if (window.top && window.top.document) return window.top;
-  } catch (_) {}
-  return window;
-}
-
-export function getHostDoc() {
-  const w = getHostWin();
-  return (w && w.document) ? w.document : document;
-}
-
-export function getHostStorage() {
-  try {
-    const w = getHostWin();
-    if (w && w.localStorage) return w.localStorage;
-  } catch (_) {}
-  try {
-    if (window.localStorage) return window.localStorage;
-  } catch (_) {}
-  return null;
-}
-
-function getHostWindows() {
-  const wins = [window];
-  try {
-    if (window.top && window.top !== window) wins.push(window.top);
-  } catch (_) {}
-  return wins;
-}
+// 宿主桥接函数已统一收口至 ./host.js 并由顶部导出
 
 // =========================================================================
 // 性别规范化 & 严苛角色名防污染校验
@@ -2442,16 +2497,7 @@ export function createDemoData(userName = '林澈') {
 // SillyTavern / TauriTavern 上下文与存储
 // =========================================================================
 
-export function getSTContext() {
-  for (const w of getHostWindows().slice().reverse()) {
-    try {
-      if (w.SillyTavern && typeof w.SillyTavern.getContext === 'function') {
-        return w.SillyTavern.getContext();
-      }
-    } catch (_) {}
-  }
-  return null;
-}
+// getSTContext 已由 ./host.js 统一提供并导出
 
 export function isPreviewMode() {
   return !getSTContext() || !!window.__CG_PREVIEW_MODE__ || !!getHostWin().__CG_PREVIEW_MODE__;
@@ -2645,10 +2691,28 @@ export function loadSettings() {
   }
   merged.emotion = emo;
 
-  // 规范化副 API 超时与自动服饰补全
+  // 规范化 v1.4.0 三个独立数据源开关
+  const ds = (merged.dataSources && typeof merged.dataSources === 'object') ? merged.dataSources : {};
+  merged.dataSources = {
+    readHostStat: ds.readHostStat !== false,
+    readGrimoireTag: ds.readGrimoireTag !== false,
+    allowSubApiInventory: ds.allowSubApiInventory === true,
+  };
+
+  // 规范化命名接口预设
+  merged.apiPresets = (merged.apiPresets && typeof merged.apiPresets === 'object' && !Array.isArray(merged.apiPresets))
+    ? stripDangerousKeys(merged.apiPresets)
+    : {};
+
+  // 规范化副 API 参数（兼容旧版已填值，不强改用户已有 maxTokens）
   merged.subApi = { ...DEFAULT_SETTINGS.subApi, ...(merged.subApi || {}) };
+  merged.subApi.direct = merged.subApi.direct !== false;
+  merged.subApi.stream = merged.subApi.stream === true;
+  merged.subApi.prefill = merged.subApi.prefill === true;
+  merged.subApi.retryCount = Math.max(0, Math.min(5, Math.round(numOr(merged.subApi.retryCount, 2))));
   merged.subApi.temperature = Math.max(0, Math.min(2, numOr(merged.subApi.temperature, 0.25)));
-  merged.subApi.timeoutSec = Math.max(15, Math.min(180, Math.round(numOr(merged.subApi.timeoutSec, 60))));
+  merged.subApi.maxTokens = Math.max(256, Math.min(131072, Math.round(numOr(merged.subApi.maxTokens, 16000))));
+  merged.subApi.timeoutSec = Math.max(15, Math.min(420, Math.round(numOr(merged.subApi.timeoutSec, 120))));
   merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
   merged.autoRollbackOnSwipe = merged.autoRollbackOnSwipe !== false;
 
@@ -2656,6 +2720,58 @@ export function loadSettings() {
     merged.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
   }
 
+  _settingsBaseline = structuredCloneSafe(merged);
+  return merged;
+}
+
+let _settingsBaseline = null;
+
+function isPlainObj(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function computeSettingsDiff(base, next, path = []) {
+  if (next === undefined) return { changed: false, patch: undefined, removals: [] };
+  if (isPlainObj(base) && isPlainObj(next)) {
+    const patch = {};
+    const removals = [];
+    let changed = false;
+    for (const [k, v] of Object.entries(next)) {
+      const sub = computeSettingsDiff(base[k], v, [...path, k]);
+      if (sub.changed) { patch[k] = sub.patch; changed = true; }
+      if (sub.removals.length) removals.push(...sub.removals);
+    }
+    for (const k of Object.keys(base)) {
+      if (!(k in next) && base[k] !== undefined) {
+        removals.push([...path, k]);
+        changed = true;
+      }
+    }
+    return { changed, patch, removals };
+  }
+  const same = (() => {
+    try { return JSON.stringify(base) === JSON.stringify(next); }
+    catch (_) { return base === next; }
+  })();
+  return { changed: !same, patch: structuredCloneSafe(next), removals: [] };
+}
+
+function applySettingsDiff(target, patch, removals = []) {
+  const merge = (dst, src) => {
+    if (!isPlainObj(dst) || !isPlainObj(src)) return structuredCloneSafe(src);
+    const out = structuredCloneSafe(dst);
+    for (const [k, v] of Object.entries(src)) {
+      if (v === undefined) continue;
+      out[k] = isPlainObj(out[k]) && isPlainObj(v) ? merge(out[k], v) : structuredCloneSafe(v);
+    }
+    return out;
+  };
+  const merged = merge(isPlainObj(target) ? target : {}, isPlainObj(patch) ? patch : {});
+  for (const p of removals) {
+    let cur = merged;
+    for (let i = 0; i < p.length - 1; i++) cur = isPlainObj(cur) ? cur[p[i]] : undefined;
+    if (isPlainObj(cur)) delete cur[p[p.length - 1]];
+  }
   return merged;
 }
 
@@ -2669,15 +2785,34 @@ export function saveSettings(settings) {
   delete clean.flipInterval;
   delete clean.bookAutoFlip;
 
+  const diff = _settingsBaseline ? computeSettingsDiff(_settingsBaseline, clean) : null;
   const ctx = getSTContext();
   if (ctx?.extensionSettings) {
-    ctx.extensionSettings[EXT_KEY] = clean;
+    const existing = ctx.extensionSettings[EXT_KEY];
+    if (diff && isPlainObj(existing)) {
+      ctx.extensionSettings[EXT_KEY] = diff.changed ? applySettingsDiff(existing, diff.patch, diff.removals) : existing;
+    } else {
+      ctx.extensionSettings[EXT_KEY] = clean;
+    }
     try { ctx.saveSettingsDebounced?.(); } catch (_) {}
   }
   try {
     const ls = getHostStorage();
-    if (ls) ls.setItem(`${EXT_KEY}_settings`, JSON.stringify(clean));
+    if (ls) {
+      let nextToStore = clean;
+      if (diff) {
+        try {
+          const prevRaw = ls.getItem(`${EXT_KEY}_settings`);
+          const prevObj = prevRaw ? JSON.parse(prevRaw) : null;
+          if (isPlainObj(prevObj)) {
+            nextToStore = diff.changed ? applySettingsDiff(prevObj, diff.patch, diff.removals) : prevObj;
+          }
+        } catch (_) {}
+      }
+      ls.setItem(`${EXT_KEY}_settings`, JSON.stringify(nextToStore));
+    }
   } catch (_) {}
+  _settingsBaseline = structuredCloneSafe(clean);
 }
 
 function getChatStorageKey(ctx = getSTContext()) {
@@ -2796,8 +2931,13 @@ export function loadChatData() {
   return data;
 }
 
-export function saveChatData(data) {
+export function saveChatData(data, { bumpRevision = true } = {}) {
   const ctx = getSTContext();
+  if (data && typeof data === 'object') {
+    if (!Number.isFinite(Number(data._generation))) data._generation = 0;
+    const prevRev = Number.isFinite(Number(data._revision)) ? Number(data._revision) : 0;
+    data._revision = bumpRevision ? (prevRev + 1) : prevRev;
+  }
   const clean = structuredCloneSafe(data);
   clean.version = CHAT_DATA_VERSION;
   delete clean.deletedNames;
@@ -3192,43 +3332,82 @@ export function splitMessageBodyAndCoT(msg) {
 // 异步深度递归 MVU 变量读取器（核心参考《档案阁》读取逻辑）
 // =========================================================================
 
+/**
+ * 三级权威 MVU 变量读取链（参考 ST-UniPhone）：
+ *  1) Mvu.getMvuData() 最新权威快照
+ *  2) TavernHelper.getVariables({ type: 'message' }) / 最新楼层 m.variables[swipe_id]
+ *  3) TavernHelper.getVariables({ type: 'chat' }) / chatMetadata.variables 兜底
+ * 不再把最近 8 层旧楼层顺次 deepMerge，防止已被最新楼层删除的键“复活”。
+ */
 export async function readAllHostVariables(ctx = getSTContext()) {
-  const merged = {};
-  const absorb = (obj) => {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
-    deepMergePlain(merged, obj);
+  const hasMeaningfulStat = (obj) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const root = (obj.stat_data && typeof obj.stat_data === 'object' && !Array.isArray(obj.stat_data)) ? obj.stat_data : obj;
+    return Object.keys(root).some((k) => !k.startsWith('$') && !k.startsWith('_') && root[k] !== undefined && root[k] !== null && root[k]?._cgMirror !== true);
+  };
+  const wrapStat = (obj) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+    const cloned = structuredCloneSafe(stripDangerousKeys(obj));
+    return (cloned.stat_data && typeof cloned.stat_data === 'object') ? cloned : { stat_data: cloned };
   };
 
-  try { if (ctx?.chatMetadata?.variables) absorb(ctx.chatMetadata.variables); } catch (_) {}
+  // Tier 1: 官方 MVU 运行时接口（若已安装）
+  try {
+    const mvu = getMvuApi();
+    if (mvu && typeof mvu.getMvuData === 'function') {
+      const d = await Promise.resolve(mvu.getMvuData({ type: 'message', message_id: 'latest' })).catch(() => null)
+        || await Promise.resolve(mvu.getMvuData({ type: 'chat' })).catch(() => null);
+      if (hasMeaningfulStat(d)) return wrapStat(d);
+    }
+  } catch (_) {}
 
+  // Tier 2: TavernHelper 当前楼层变量（只取最新一条，不跨旧层合并）
+  try {
+    const th = getTavernHelper();
+    if (th && typeof th.getVariables === 'function') {
+      const msgVars = await Promise.resolve(th.getVariables({ type: 'message', message_id: 'latest' })).catch(() => null)
+        || await Promise.resolve(th.getVariables({ type: 'message' })).catch(() => null);
+      if (hasMeaningfulStat(msgVars)) return wrapStat(msgVars);
+    }
+  } catch (_) {}
+
+  // Tier 3: 逆序扫描 ctx.chat，仅取最近一条包含有效 stat_data / 变量的当前 swipe
   try {
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) {
+    for (let i = chat.length - 1; i >= 0; i--) {
       const m = chat[i];
       if (!m || m.is_system) continue;
       const sid = m.swipe_id ?? 0;
-      if (m.variables?.[sid]) absorb(m.variables[sid]);
-      else if (m.variables?.[0]) absorb(m.variables[0]);
+      const mv = m.variables?.[sid] ?? m.variables?.[0];
+      if (hasMeaningfulStat(mv)) return wrapStat(mv);
+    }
+  } catch (_) {}
+
+  // 兜底：聊天级变量（chatMetadata.variables / TavernHelper chat / 全局 getVariables）
+  try {
+    const th = getTavernHelper();
+    if (th && typeof th.getVariables === 'function') {
+      const chatVars = await Promise.resolve(th.getVariables({ type: 'chat' })).catch(() => null);
+      if (hasMeaningfulStat(chatVars)) return wrapStat(chatVars);
+    }
+  } catch (_) {}
+
+  try {
+    if (hasMeaningfulStat(ctx?.chatMetadata?.variables)) {
+      return wrapStat(ctx.chatMetadata.variables);
     }
   } catch (_) {}
 
   for (const w of getHostWindows()) {
     try {
-      if (typeof w.getAllVariables === 'function') absorb(await Promise.resolve(w.getAllVariables()));
-    } catch (_) {}
-    try {
-      if (typeof w.getVariables === 'function') absorb(await Promise.resolve(w.getVariables()));
-    } catch (_) {}
-    try {
-      const th = w.TavernHelper;
-      if (th && typeof th.getVariables === 'function') {
-        absorb(await Promise.resolve(th.getVariables({ type: 'chat' })).catch(() => null));
-        absorb(await Promise.resolve(th.getVariables({ type: 'message' })).catch(() => null));
+      if (typeof w.getVariables === 'function') {
+        const gv = await Promise.resolve(w.getVariables({ type: 'chat' })).catch(() => null);
+        if (hasMeaningfulStat(gv)) return wrapStat(gv);
       }
     } catch (_) {}
   }
 
-  return merged;
+  return {};
 }
 
 function getStatRoot(vars) {
@@ -3528,7 +3707,7 @@ export function extractMvuDataDeep(root, settings, ctx = getSTContext()) {
   const userName = resolvePlayerName(ctx);
 
   const dedicated = getByPath(root, settings?.mvuPath?.replace(/^stat_data\./, '')) || root.grimoire;
-  if (dedicated && dedicated._cgMirror !== true && dedicated.version !== '1.3.5' && dedicated.version !== '1.3.4' && dedicated.version !== '1.3.3' && dedicated.version !== '1.3.2' && dedicated.version !== '1.3.1' && dedicated.version !== '1.3.0' && dedicated.version !== '1.2.9' && Array.isArray(dedicated.characters) && dedicated.characters.length) {
+  if (dedicated && dedicated._cgMirror !== true && Array.isArray(dedicated.characters) && dedicated.characters.length) {
     const clean = [];
     for (const rawC of dedicated.characters) {
       if (!rawC || typeof rawC !== 'object') continue;
@@ -3815,30 +3994,69 @@ function parseLooseJsValue(raw) {
   return s.replace(/^['"]|['"]$/g, '');
 }
 
-function computeMvuTagHash(msgIdx, kind, rawInner) {
+export function computeMvuTagHash(msgIdx, kind, rawInner) {
   const s = String(rawInner || '').trim();
   return `${kind}:${msgIdx}:${s.length}:${hashTextSeed(s)}`;
 }
 
 export async function extractMVUUpdateFromST(settings, currentData, { forceReprocess = false } = {}) {
   const ctx = getSTContext();
-  if (!ctx || isPreviewMode()) return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0 };
+  if (!ctx || isPreviewMode()) {
+    return { found: false, data: currentData, source: '', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0, guardDetails: [] };
+  }
+
+  const ds = {
+    readHostStat: settings?.dataSources?.readHostStat !== false,
+    readGrimoireTag: settings?.dataSources?.readGrimoireTag !== false,
+  };
+  if (!ds.readHostStat && !ds.readGrimoireTag) {
+    return { found: false, data: currentData, source: '数据源已全部关闭', added: 0, updated: 0, discardedHeroName: '', guardIntercepts: 0, guardDetails: [] };
+  }
 
   const working = structuredCloneSafe(currentData);
-  const processedList = Array.isArray(working._processedMvuHashes) ? working._processedMvuHashes.slice(-60) : [];
+  const processedList = Array.isArray(working._processedMvuHashes) ? working._processedMvuHashes.slice(-80) : [];
   const processedSet = forceReprocess ? new Set() : new Set(processedList);
   const newHashes = [];
 
   const sources = [];
-  const hostVars = await readAllHostVariables(ctx);
-  const statRoot = structuredCloneSafe(getStatRoot(hostVars));
-  const hasHostStat = !!(statRoot && Object.keys(statRoot).length);
-  if (hasHostStat) sources.push('stat_data');
+  let statRoot = {};
+  let hasHostStat = false;
+  if (ds.readHostStat) {
+    const hostVars = await readAllHostVariables(ctx);
+    statRoot = structuredCloneSafe(getStatRoot(hostVars));
+    hasHostStat = !!(statRoot && Object.keys(statRoot).length);
+    if (hasHostStat) sources.push('stat_data');
+  }
 
-  // v1.3.5：彻底禁止从聊天正文 m.mes 扫取变量（仅读取宿主结构化 stat_data / m.variables / TavernHelper 变量）
+  // 开关 ②：仅解析显式 <grimoire_update>...</grimoire_update> 专属协议标签，绝不扫描裸正文或 <details>
   const grimoireBatches = [];
   const hasNewUv = false;
-  const sawAnyGrimoireTag = false;
+  let sawAnyGrimoireTag = false;
+  if (ds.readGrimoireTag) {
+    const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+    const scanDepth = Math.max(4, Math.min(20, Number(settings?.historyDepth) || 12));
+    const startIdx = Math.max(0, chat.length - scanDepth);
+    for (let i = startIdx; i < chat.length; i++) {
+      const m = chat[i];
+      if (!m || m.is_user || m.is_system || typeof m.mes !== 'string') continue;
+      if (!/<grimoire_update\b/i.test(m.mes)) continue;
+      const gRe = /<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/gi;
+      let gm;
+      while ((gm = gRe.exec(m.mes)) !== null) {
+        const inner = String(gm[1] || '').trim();
+        if (!inner) continue;
+        sawAnyGrimoireTag = true;
+        const h = computeMvuTagHash(i, 'gu', inner);
+        if (processedSet.has(h)) continue;
+        const chars = parseGrimoireUpdatePayload(inner);
+        if (chars.length) {
+          grimoireBatches.push({ msgIdx: i, hash: h, chars });
+          newHashes.push(h);
+          if (!sources.includes('<grimoire_update>')) sources.push('<grimoire_update>');
+        }
+      }
+    }
+  }
 
   let statHash = '';
   if (hasHostStat || hasNewUv) {
@@ -3895,18 +4113,20 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
   let totalAdded = 0;
   let totalUpdated = 0;
   let totalGuards = 0;
+  const totalGuardDetails = [];
 
   if (statPatchChars.length) {
     const rStat = mergePatchIntoData(
       accData,
       { characters: statPatchChars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
     );
     accData = rStat.data;
     totalAdded += rStat.added;
     totalUpdated += rStat.updated;
     totalGuards += (rStat.guardIntercepts || 0);
+    if (rStat.guardDetails?.length) totalGuardDetails.push(...rStat.guardDetails);
   }
 
   for (const batch of grimoireBatches) {
@@ -3914,21 +4134,21 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       accData,
       { characters: batch.chars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
     );
     accData = rBat.data;
     totalAdded += rBat.added;
     totalUpdated += rBat.updated;
     totalGuards += (rBat.guardIntercepts || 0);
+    if (rBat.guardDetails?.length) totalGuardDetails.push(...rBat.guardDetails);
   }
 
   // 记录已处理哈希（即使数值被硬校验拦住未变，也要记录以防再次重复触发 3:1 破冰！）
-  const mergedHashes = Array.from(new Set([...processedList, ...newHashes])).slice(-60);
+  const mergedHashes = Array.from(new Set([...processedList, ...newHashes])).slice(-80);
   accData._processedMvuHashes = mergedHashes;
 
   if (totalAdded === 0 && totalUpdated === 0 && !removedHero) {
     if (totalGuards > 0) {
-      // 虽然净字段未变，但发生过硬校验拦截，仍保存去重哈希并返回提示
       return {
         found: true,
         data: accData,
@@ -3937,6 +4157,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
         updated: 0,
         discardedHeroName,
         guardIntercepts: totalGuards,
+        guardDetails: totalGuardDetails,
       };
     }
     return {
@@ -3949,6 +4170,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       updated: 0,
       discardedHeroName,
       guardIntercepts: 0,
+      guardDetails: [],
     };
   }
 
@@ -3962,6 +4184,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
     updated: totalUpdated,
     discardedHeroName,
     guardIntercepts: totalGuards,
+    guardDetails: totalGuardDetails,
   };
 }
 
@@ -5772,8 +5995,28 @@ export async function overrideHostBondVariables(data, settings, { force = false 
     console.warn('[ChronicleGrimoire] 覆写 chatMetadata 好感变量异常:', err);
   }
 
-  const hw = getHostWin();
-  const th = window.TavernHelper || hw?.TavernHelper || null;
+  // 同步覆写最新 AI 楼层的 m.variables[swipe_id].stat_data（避免楼层快照遮盖聊天级变量）
+  try {
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+      const m = chat[i];
+      if (!m || m.is_user || m.is_system) continue;
+      const sid = m.swipe_id ?? 0;
+      const mv = m.variables?.[sid] ?? m.variables?.[0];
+      if (mv?.stat_data && typeof mv.stat_data === 'object') {
+        const floorHits = patchTree(mv.stat_data);
+        if (floorHits > 0) {
+          totalHits = Math.max(totalHits, floorHits);
+          try { ctx.saveChatDebounced?.(); } catch (_) {}
+        }
+        break;
+      }
+    }
+  } catch (err) {
+    console.warn('[ChronicleGrimoire] 覆写最新楼层好感变量异常:', err);
+  }
+
+  const th = getTavernHelper();
   try {
     if (th && typeof th.getVariables === 'function' && typeof th.insertOrAssignVariables === 'function') {
       const chatVars = await Promise.resolve(th.getVariables({ type: 'chat' })).catch(() => null);
@@ -5783,6 +6026,15 @@ export async function overrideHostBondVariables(data, settings, { force = false 
         if (thHits > 0) {
           await Promise.resolve(th.insertOrAssignVariables({ stat_data: clone }, { type: 'chat' }));
           totalHits = Math.max(totalHits, thHits);
+        }
+      }
+      const msgVars = await Promise.resolve(th.getVariables({ type: 'message', message_id: 'latest' })).catch(() => null);
+      if (msgVars?.stat_data && typeof msgVars.stat_data === 'object') {
+        const mClone = structuredCloneSafe(msgVars.stat_data);
+        const mHits = patchTree(mClone);
+        if (mHits > 0) {
+          await Promise.resolve(th.insertOrAssignVariables({ stat_data: mClone }, { type: 'message', message_id: 'latest' }));
+          totalHits = Math.max(totalHits, mHits);
         }
       }
     }
@@ -6167,7 +6419,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '1.3.5',
+    version: '1.4.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -6338,46 +6590,20 @@ async function safeApiFetch(url, options = {}, actionName = '副 API 请求', { 
   }
 }
 
-export async function callOpenAICompatible(subApi, messages, { maxTokens, temperature, signal = null, timeoutMs = null } = {}) {
-  const baseUrl = String(subApi.baseUrl || '').trim().replace(/\/+$/, '');
-  if (!baseUrl) throw new Error('请先在设置中心填写副 API Base URL');
-  if (!subApi.model?.trim()) throw new Error('请先在设置中心填写或选择模型名称');
-  const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
-  const headers = { 'Content-Type': 'application/json' };
-  if (subApi.apiKey?.trim()) headers['Authorization'] = `Bearer ${subApi.apiKey.trim()}`;
-  const effTimeout = timeoutMs ?? (Math.max(15, Math.min(180, Math.round(numOr(subApi.timeoutSec, 60)))) * 1000);
-
-  const resp = await safeApiFetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: subApi.model.trim(),
-      messages,
-      temperature: temperature !== undefined && temperature !== null ? numOr(temperature, 0.25) : numOr(subApi.temperature, 0.25),
-      max_tokens: maxTokens !== undefined && maxTokens !== null ? numOr(maxTokens, 3200) : numOr(subApi.maxTokens, 3200),
-    }),
-  }, '副 API 调用', { timeoutMs: effTimeout, signal });
-
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(`副 API 返回 ${resp.status}: ${errText.slice(0, 220)}`);
-  }
-  const json = await resp.json();
-  const content = json?.choices?.[0]?.message?.content;
-  if (!content) throw new Error('副 API 返回内容为空');
-  return content;
+export async function callOpenAICompatible(subApi, messages, { maxTokens, temperature, signal = null, timeoutMs = null, stream = undefined, onDegrade = null } = {}) {
+  const res = await requestChatCompletion(subApi, messages, {
+    maxTokens: maxTokens !== undefined && maxTokens !== null ? numOr(maxTokens, 16000) : undefined,
+    temperature: temperature !== undefined && temperature !== null ? numOr(temperature, 0.25) : undefined,
+    timeoutMs: timeoutMs ?? undefined,
+    stream,
+    signal,
+    onDegrade,
+  });
+  return res.text;
 }
 
-export async function fetchSubApiModels(subApi) {
-  const baseUrl = String(subApi.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
-  if (!baseUrl) throw new Error('请先填写 Base URL');
-  const headers = {};
-  if (subApi.apiKey?.trim()) headers['Authorization'] = `Bearer ${subApi.apiKey.trim()}`;
-  const timeoutMs = Math.max(15, Math.min(60, Math.round(numOr(subApi.timeoutSec, 30)))) * 1000;
-  const resp = await safeApiFetch(`${baseUrl}/models`, { headers }, '拉取模型', { timeoutMs });
-  if (!resp.ok) throw new Error(`拉取模型失败 (${resp.status})`);
-  const json = await resp.json();
-  const list = (Array.isArray(json?.data) ? json.data : []).map(x => x.id).filter(Boolean).sort();
+export async function fetchSubApiModels(subApi, opts = {}) {
+  const list = await fetchSubApiModelsWithFallback(subApi, opts);
   if (list.length) saveModelList(list);
   return list;
 }
@@ -6385,7 +6611,9 @@ export async function fetchSubApiModels(subApi) {
 function estimateTokens(wordLimits, charCount, configuredMax) {
   const wl = { ...DEFAULT_WORD_LIMITS, ...(wordLimits || {}) };
   const perChar = (Number(wl.personality) || 50) + (Number(wl.innerThoughts) || 50) + (Number(wl.mentalState) || 45) + (Number(wl.appearance) || 90) + (Number(wl.outfit) || 70) + (Number(wl.background) || 140) + (Number(wl.privatePart) || 55) * 6 + (Number(wl.bondComment) || 45) * 3 + 180;
-  return Math.min(16000, Math.max(Number(configuredMax) || 3200, Math.min(12000, Math.round(perChar * Math.max(1, charCount) * 1.45))));
+  const userMax = Math.max(256, Math.min(131072, Math.round(Number(configuredMax) || 16000)));
+  const est = Math.min(12000, Math.round(perChar * Math.max(1, charCount) * 1.45));
+  return Math.min(131072, Math.max(userMax, est));
 }
 
 export function isMainApiAvailable(ctx = getSTContext()) {
@@ -6536,12 +6764,12 @@ export async function autoCompleteClothingViaApi({ character, settings, worldHin
   return { skipped: false, addedCount, character };
 }
 
-async function runLlmExtractionInternal(settings, currentData, { provider = 'sub_api' } = {}) {
+async function runLlmExtractionInternal(settings, currentData, { provider = 'sub_api', onProgress = null, onDegrade = null, onRequestReady = null, onAttemptUpdate = null } = {}) {
   const ctx = getSTContext();
   const isMain = provider === 'main_api';
 
   if (isMain) {
-    if (settings?.recordMode !== 'main_api' || settings?.mainApi?.enabled !== true) {
+    if (settings?.mainApi?.enabled !== true) {
       throw new Error('酒馆主 API 简易模式未手动解锁（请在设置中心 → 基础记录设置中手动开启授权）');
     }
     if (!isMainApiAvailable(ctx)) {
@@ -6685,11 +6913,59 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
 
   const maxTok = estimateTokens(settings.wordLimits, targetNames.length + 1, settings.subApi?.maxTokens);
   const sysPrompt = settings.subApi?.customSystemPrompt || DEFAULT_SUB_API_SYSTEM_PROMPT;
-  const rawOut = await invokeModel(sysPrompt, extractUserMsg, { maxTokens: maxTok });
+  const requestText = `【system】\n${sysPrompt}\n\n【user】\n${extractUserMsg}`;
+  onRequestReady?.(requestText);
 
-  const parsed = safeParseJSON(rawOut);
-  if (!parsed || !Array.isArray(parsed.characters)) {
-    throw new Error(`${isMain ? '酒馆主 API' : '副 API'} 返回的 JSON 格式不符合规范，请重试`);
+  let parsed = null;
+  let rawOut = '';
+  let attempts = [];
+  let transport = isMain ? '酒馆主API' : '';
+  let durationMs = 0;
+  let recovered = false;
+
+  if (isMain) {
+    const t0 = Date.now();
+    rawOut = await invokeModel(sysPrompt, extractUserMsg, { maxTokens: maxTok });
+    durationMs = Date.now() - t0;
+    const pr = rescueParseJsonDetailed(rawOut, { preferGrimoire: true, allowArray: false });
+    if (!pr.ok || !Array.isArray(pr.data?.characters)) {
+      const msg = pr.ok ? '酒馆主 API 返回的 JSON 缺少 characters 数组' : `酒馆主 API ${pr.error}`;
+      const e = new Error(msg);
+      e.attempts = [{ attempt: 1, raw: rawOut, error: msg }];
+      e.transport = transport;
+      e.durationMs = durationMs;
+      throw e;
+    }
+    parsed = pr.data;
+    attempts = [{ attempt: 1, raw: rawOut, error: null }];
+  } else {
+    const res = await requestAndValidateJson({
+      subApi: settings.subApi,
+      messages: [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: extractUserMsg },
+      ],
+      maxTokens: maxTok,
+      temperature: settings.subApi?.temperature,
+      maxRetries: settings.subApi?.retryCount ?? 2,
+      prefill: !!settings.subApi?.prefill,
+      signal: extractCtrl.signal,
+      onProgress,
+      onDegrade,
+      onAttemptUpdate,
+      validate: (obj) => {
+        if (!obj || typeof obj !== 'object' || !Array.isArray(obj.characters)) {
+          throw new Error('顶层缺少 characters 数组');
+        }
+        return obj;
+      },
+    });
+    parsed = res.data;
+    rawOut = res.raw;
+    attempts = res.attempts;
+    transport = res.transport;
+    durationMs = res.durationMs;
+    recovered = res.recovered;
   }
 
   let filtered = parsed.characters.filter(c => {
@@ -6716,11 +6992,12 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     }
   }
 
-  const { data: nextData, added, updated, guardIntercepts } = mergePatchIntoData(
+  const allowSubInv = settings?.dataSources?.allowSubApiInventory === true;
+  const { data: nextData, added, updated, guardIntercepts, guardDetails } = mergePatchIntoData(
     working,
     { characters: filtered },
     settings.inventoryScope,
-    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: false }
+    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: allowSubInv }
   );
 
   // 副 API 模式下：若开启「未特别标注自动生成穿戴服饰」，对仍完全缺失穿戴服饰的角色自动补全一次（最多 4 人，跳过明确全裸）
@@ -6760,22 +7037,30 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       added,
       updated,
       guardIntercepts: guardIntercepts || 0,
+      guardDetails: guardDetails || [],
       autoClothChars,
+      requestText,
+      rawResponse: rawOut,
+      attempts,
+      transport,
+      durationMs,
+      recovered,
+      allowSubInv,
     },
   };
 }
 
-export async function runSubApiExtraction(settings, currentData) {
+export async function runSubApiExtraction(settings, currentData, callbacks = {}) {
   try {
-    return await runLlmExtractionInternal(settings, currentData, { provider: 'sub_api' });
+    return await runLlmExtractionInternal(settings, currentData, { provider: 'sub_api', ...callbacks });
   } finally {
     _activeExtractController = null;
   }
 }
 
-export async function runMainApiExtraction(settings, currentData) {
+export async function runMainApiExtraction(settings, currentData, callbacks = {}) {
   try {
-    return await runLlmExtractionInternal(settings, currentData, { provider: 'main_api' });
+    return await runLlmExtractionInternal(settings, currentData, { provider: 'main_api', ...callbacks });
   } finally {
     _activeExtractController = null;
   }
@@ -6964,6 +7249,7 @@ export function mergePatchIntoData(
   { ctx = getSTContext(), preserveUserPersona = true, overwriteRawPersona = false, emotionSettings = null, allowBodyInventory = true } = {}
 ) {
   let guardIntercepts = 0;
+  const guardDetails = [];
   const next = structuredCloneSafe(currentData);
   if (!Array.isArray(next.characters)) next.characters = [];
   if (!next.ignoredNames || typeof next.ignoredNames !== 'object') next.ignoredNames = {};
@@ -7275,7 +7561,11 @@ export function mergePatchIntoData(
         targetChar: targetObj,
         rawBond: b,
       });
-      if (checked.guarded) guardIntercepts++;
+      if (checked.guarded) {
+        guardIntercepts++;
+        const rs = (Array.isArray(checked.reasons) ? checked.reasons : []).filter(Boolean).join('；');
+        guardDetails.push(`${target.name} → ${tName}（好 ${rawAff}→${checked.affinity} / 恶 ${rawHos}→${checked.hostility}）：${rs || '已触发硬校验'}`);
+      }
       const aff = checked.affinity;
       const hos = checked.hostility;
       const cleanBond = {
@@ -7325,7 +7615,7 @@ export function mergePatchIntoData(
     if (recHits > 0) guardIntercepts += recHits;
   }
   if (guardIntercepts > 0) EMOTION_RUNTIME_STATS.lastGuardIntercepts += guardIntercepts;
-  return { data: next, added, updated, guardIntercepts };
+  return { data: next, added, updated, guardIntercepts, guardDetails };
 }
 
 function inferBondCategory(relation, affinity, hostility, explicit) {
@@ -7352,43 +7642,7 @@ function inferBondCategory(relation, affinity, hostility, explicit) {
 
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function stripDangerousKeys(value, depth = 0) {
-  if (depth > 12 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map(item => stripDangerousKeys(item, depth + 1));
-  }
-  const clean = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (DANGEROUS_PROTO_KEYS.has(k)) continue;
-    clean[k] = stripDangerousKeys(v, depth + 1);
-  }
-  return clean;
-}
-
-export function safeParseJSON(text) {
-  if (!text) return null;
-  const s = String(text)
-    .replace(/<(?:think|thinking|thought)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought)>/gi, '')
-    .trim();
-  if (!s) return null;
-  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  for (const c of [fenced?.[1]?.trim(), s].filter(Boolean)) {
-    const cleaned = c.replace(/,\s*([}\]])/g, '$1');
-    try { return JSON.parse(cleaned); } catch (_) {}
-    const firstObj = cleaned.indexOf('{');
-    const lastObj = cleaned.lastIndexOf('}');
-    const firstArr = cleaned.indexOf('[');
-    const lastArr = cleaned.lastIndexOf(']');
-    const slices = [];
-    if (firstObj !== -1 && lastObj > firstObj) slices.push([firstObj, lastObj]);
-    if (firstArr !== -1 && lastArr > firstArr) slices.push([firstArr, lastArr]);
-    slices.sort((a, b) => a[0] - b[0]);
-    for (const [st, en] of slices) {
-      try { return JSON.parse(cleaned.slice(st, en + 1)); } catch (__) {}
-    }
-  }
-  return null;
-}
+// stripDangerousKeys 与 safeParseJSON 已统一收口至 ./json-rescue.js（9 级容错解析）并由顶部导出
 
 function getByPath(obj, path) {
   if (!obj || !path) return undefined;

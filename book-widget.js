@@ -1,4 +1,6 @@
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.3.4
+import { getFloatingDockEntry, prefersReducedMotion } from './host.js';
+
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.4.0
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
@@ -992,7 +994,9 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   const isExternallyCollected = () => (
     btn.classList.contains('st-obs-hidden-orb') ||
     btn.classList.contains('st-obs-click-pass') ||
-    !!btn.closest?.('.st-obs-hidden-orb')
+    btn.hasAttribute('data-floating-dock-hidden') ||
+    !!btn.closest?.('.st-obs-hidden-orb') ||
+    !!getFloatingDockEntry(['chronicle-grimoire', 'cg-floating-book'])
   );
 
   const stopAnim = () => {
@@ -1028,8 +1032,8 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   const triggerOpenWithUnfold = ({ external = false } = {}) => {
     if (opening) return;
     const ext = !!external || isExternallyCollected();
-    // 外部收纳盒触发、贴边收纳、隐藏状态或关闭动画开关时：跳过空位 3D 翻书，直接响应开关
-    if (ext || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
+    // 外部收纳盒触发、贴边收纳、隐藏状态、关闭动画开关或系统减少动效时：跳过空位 3D 翻书，直接响应开关
+    if (ext || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden || prefersReducedMotion()) {
       onOpen?.({ external: ext });
       return;
     }
@@ -1242,7 +1246,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     },
     triggerCloseShut(onDone) {
       stopAnim();
-      if (isExternallyCollected() || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
+      if (isExternallyCollected() || latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden || prefersReducedMotion()) {
         btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
         onDone?.();
         return;

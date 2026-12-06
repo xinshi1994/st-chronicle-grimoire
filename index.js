@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v1.3.5（禁用正文/人设乱提取变量 + 严格物品/技能分类）
+// index.js — 星辉典籍 · MVU 通用记录册 v1.4.0 稳固版（三独立开关 + 五维归属锁 + ID 认领编辑 + 副 API 双通路/重试 + 日志诊断页）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -93,6 +93,25 @@ import {
   saveSettings,
   syncGrimoireToHostVars,
   syncMVUPromptInjection,
+  CG_VERSION,
+  captureOwnershipToken,
+  clearConsoleLines,
+  clearDebugLog,
+  computeMvuTagHash,
+  copyTextSafe,
+  formatErrorReport,
+  formatSyncRecord,
+  getConsoleLines,
+  getCurrentChatIdSafe,
+  getLastAiAnchor,
+  getLatestDebugLog,
+  isDirectDegraded,
+  patchDebugLog,
+  probeSubApiConnection,
+  recordConsoleLine,
+  resetDirectDegraded,
+  startNewDebugLog,
+  verifyOwnershipToken,
 } from './data-engine.js';
 
 const FONT_MAP = {
@@ -146,6 +165,7 @@ const TABS = [
   { id: 'starmap',   label: '羁绊星图', icon: '✦' },
   { id: 'diary',     label: '人物日记', icon: '✒' },
   { id: 'emotion',   label: '情感规则', icon: '♡' },
+  { id: 'logs',      label: '日志诊断', icon: '📜' },
   { id: 'settings',  label: '设置中心', icon: '⚙' },
 ];
 
@@ -252,11 +272,7 @@ function showToast(msg, isError = false, duration = 2600) {
   }, duration);
 }
 
-function hostConfirm(msg) {
-  const hw = getHostWin();
-  try { if (hw && typeof hw.confirm === 'function') return hw.confirm(msg); } catch (_) {}
-  try { return window.confirm(msg); } catch (_) { return true; }
-}
+// v1.4.0：已全面移除原生 window.confirm()，改用 ChronicleGrimoireApp._confirmAction 内联弹窗
 
 class ChronicleGrimoireApp {
   constructor() {
@@ -303,6 +319,11 @@ class ChronicleGrimoireApp {
     this._overlayHideTimer = null;
     this._closeFailsafeTimer = null;
     this.isSyncing = false;
+    this.syncProgressText = '';
+    this.subProbeResult = null;
+    this.selectedApiPreset = '';
+    this.logCollapsed = { request: true, response: true, attempts: true, error: false };
+    this._consoleRestore = null;
     this.isAnimatingDeck = false;
 
     this.starMap = null;
@@ -322,7 +343,37 @@ class ChronicleGrimoireApp {
     this._docClickHandler = null;
   }
 
+  _installConsoleCapture() {
+    if (this._consoleRestore) return;
+    const orig = { info: console.info, warn: console.warn, error: console.error };
+    const fmtArgs = (args) => args.map((a) => {
+      if (typeof a === 'string') return a;
+      if (a instanceof Error) return a.message;
+      try { return JSON.stringify(a); } catch (_) { return String(a); }
+    }).join(' ');
+    const wrap = (level) => (...args) => {
+      try {
+        const text = fmtArgs(args);
+        if (text.includes('[ChronicleGrimoire]') || text.includes('[星辉典籍]')) {
+          recordConsoleLine(level, text);
+        }
+      } catch (_) {}
+      return orig[level].apply(console, args);
+    };
+    console.info = wrap('info');
+    console.warn = wrap('warn');
+    console.error = wrap('error');
+    this._consoleRestore = () => {
+      console.info = orig.info;
+      console.warn = orig.warn;
+      console.error = orig.error;
+      this._consoleRestore = null;
+    };
+    recordConsoleLine('info', `[星辉典籍] 已加载 v${CG_VERSION}`);
+  }
+
   init() {
+    this._installConsoleCapture();
     const doc = getHostDoc();
     doc.getElementById('cg-floating-book')?.remove();
     doc.getElementById('cg-overlay')?.remove();
@@ -345,6 +396,7 @@ class ChronicleGrimoireApp {
   destroy() {
     this._flushPendingEmotionSave();
     this._destroyed = true;
+    try { this._consoleRestore?.(); } catch (_) {}
     clearTimeout(this._autoTimer);
     try {
       const ctx = getSTContext();
@@ -523,7 +575,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v1.3.5</b>
+        <b>星辉典籍 · MVU通用记录册 v1.4.0</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -765,7 +817,8 @@ class ChronicleGrimoireApp {
         if (!mesTextEl) continue;
 
         const rawMes = (msg && !msg.is_user && typeof msg.mes === 'string') ? msg.mes : '';
-        const cacheSig = `${hideEnabled ? 1 : 0}:${chipEnabled ? 1 : 0}:${rawMes.length}:${rawMes.slice(-48)}:${mesTextEl.childElementCount}`;
+        const procVer = `${this.settings?.dataSources?.readGrimoireTag !== false ? 1 : 0}:${(this.data?._processedMvuHashes || []).length}:${(this.data?._processedMvuHashes || []).at(-1) || ''}`;
+        const cacheSig = `${hideEnabled ? 1 : 0}:${chipEnabled ? 1 : 0}:${procVer}:${rawMes.length}:${rawMes.slice(-48)}:${mesTextEl.childElementCount}`;
         if (!forceFull && mesEl.dataset.cgGuSig === cacheSig) continue;
         mesEl.dataset.cgGuSig = cacheSig;
 
@@ -832,27 +885,49 @@ class ChronicleGrimoireApp {
         }
 
         const gRe = /<grimoire_update\b[^>]*>([\s\S]*?)<\/grimoire_update>/gi;
+        const processedSet = new Set(Array.isArray(this.data?._processedMvuHashes) ? this.data._processedMvuHashes : []);
         let gm, parsedChars = [];
+        const blockHashes = [];
         while ((gm = gRe.exec(msg.mes)) !== null) {
-          const arr = gm[1] ? parseGrimoireUpdatePayload(gm[1]) : [];
+          const inner = String(gm[1] || '').trim();
+          if (!inner) continue;
+          blockHashes.push(computeMvuTagHash(mid, 'gu', inner));
+          const arr = parseGrimoireUpdatePayload(inner);
           if (arr.length) parsedChars = arr;
         }
-        const sig = `${mid}:${parsedChars.map(x => x.name || '').join(',')}`;
+        const tagReadOn = this.settings?.dataSources?.readGrimoireTag !== false;
+        const isProcessed = blockHashes.length > 0 && blockHashes.every((h) => processedSet.has(h));
+        const chipState = isProcessed ? 'done' : (tagReadOn ? 'pending' : 'disabled');
+        const sig = `${mid}:${chipState}:${parsedChars.map(x => x.name || '').join(',')}`;
         if (existingChip && existingChip.dataset.sig === sig) continue;
         if (existingChip) existingChip.remove();
 
         const chip = doc.createElement('button');
         chip.type = 'button';
-        chip.className = 'cg-chat-sync-chip';
+        chip.className = `cg-chat-sync-chip${isProcessed ? '' : ' is-pending'}`;
         chip.dataset.sig = sig;
         const namesNote = parsedChars.length
           ? `${parsedChars.slice(0, 3).map(x => x.name || '角色').join('、')}${parsedChars.length > 3 ? ` 等${parsedChars.length}人` : ''}`
           : '状态增量';
-        chip.innerHTML = `<span>✦ 星辉典籍已收录</span><span style="opacity:.78;">（${esc(namesNote)}）</span><span style="opacity:.65;">· 点击翻阅</span>`;
-        chip.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          this.open('archive');
-        });
+        if (isProcessed) {
+          chip.innerHTML = `<span>✦ 星辉典籍已收录</span><span style="opacity:.78;">（${esc(namesNote)}）</span><span style="opacity:.65;">· 点击翻阅</span>`;
+          chip.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.open('archive');
+          });
+        } else if (!tagReadOn) {
+          chip.innerHTML = `<span>○ 检测到典籍标签</span><span style="opacity:.72;">（标签解析已关）</span><span style="opacity:.65;">· 点击设置</span>`;
+          chip.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.open('settings');
+          });
+        } else {
+          chip.innerHTML = `<span>○ 待同步典籍增量</span><span style="opacity:.78;">（${esc(namesNote)}）</span><span style="opacity:.65;">· 点击同步</span>`;
+          chip.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.triggerSync('manual');
+          });
+        }
         mesTextEl.appendChild(chip);
       }
     } catch (_) {}
@@ -890,27 +965,9 @@ class ChronicleGrimoireApp {
         ${prefillHtml}
       `,
       onSave: () => {
-        const fallbackCopy = () => {
-          try {
-            const doc = getHostDoc();
-            const ta = doc.createElement('textarea');
-            ta.value = fullText;
-            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-            doc.body.appendChild(ta);
-            ta.select();
-            const ok = doc.execCommand?.('copy');
-            ta.remove();
-            showToast(ok ? '已复制实际注入文本' : '复制失败，请手动选中复制', !ok);
-          } catch (_) {
-            showToast('复制失败，请手动选中复制', true);
-          }
-        };
-        const clip = getHostWin().navigator?.clipboard || navigator?.clipboard;
-        if (clip && typeof clip.writeText === 'function') {
-          clip.writeText(fullText).then(() => showToast('已复制实际注入文本')).catch(fallbackCopy);
-        } else {
-          fallbackCopy();
-        }
+        copyTextSafe(fullText).then((ok) => {
+          showToast(ok ? '已复制实际注入文本' : '复制失败，请手动选中复制', !ok);
+        });
         return false;
       },
     });
@@ -1128,7 +1185,7 @@ class ChronicleGrimoireApp {
       syncBtn.title = this.isSyncing ? '点击取消当前同步请求' : '同步记录';
       const iconSp = syncBtn.querySelector('span:first-child');
       if (iconSp) iconSp.textContent = this.isSyncing ? '✕' : '↻';
-      syncLbl.textContent = this.isSyncing ? '取消同步' : '同步记录';
+      syncLbl.textContent = this.isSyncing ? (this.syncProgressText || '取消同步') : '同步记录';
     }
     const stowBtn = this.overlay?.querySelector('#cg-btn-stow');
     const stowIcon = this.overlay?.querySelector('#cg-stow-icon');
@@ -1148,11 +1205,20 @@ class ChronicleGrimoireApp {
     }
   }
 
-  async triggerSync(reason = 'manual') {
+  async triggerSync(reason = 'manual', { forceMode = null } = {}) {
     if (this.isSyncing) return;
-    const mode = this.settings.recordMode;
+    const mode = forceMode || this.settings.recordMode;
+    const startCtx = getSTContext();
+    const startChatId = getCurrentChatIdSafe(startCtx);
+    const startAnchor = getLastAiAnchor(startCtx);
     let mvuHit = false;
     let mvuSkippedDup = false;
+    let degradedNotified = false;
+    const notifyDegrade = () => {
+      if (degradedNotified) return;
+      degradedNotified = true;
+      showToast('直连不通（多半不支持浏览器跨域 CORS），本次已自动改走酒馆转发', false, 4200);
+    };
 
     // 简易模式：酒馆主 API（绝对禁止自动关联或后台自动触发，必须用户手动解锁并手动点同步！）
     if (mode === 'main_api') {
@@ -1169,33 +1235,78 @@ class ChronicleGrimoireApp {
         showToast('未检测到酒馆主 API 静默接口（generateRaw / generateQuietPrompt）', true, 3400);
         return;
       }
+      const token = captureOwnershipToken(this.data, startCtx);
+      startNewDebugLog(startChatId, {
+        mode: '酒馆主API（手动）',
+        model: '酒馆当前主模型',
+        transport: '酒馆主API',
+        floor: startAnchor.floor,
+        status: '请求中',
+      });
       this.isSyncing = true;
+      this.syncProgressText = '主API请求中…';
       this.floatingBook?.setStatus('syncing');
       this._updateHeaderMeta();
       try {
-        const curCtx = getSTContext();
-        const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-        const { data, stats } = await runMainApiExtraction(this.settings, this.data);
+        const chatLen = Array.isArray(startCtx?.chat) ? startCtx.chat.length : 0;
+        const { data, stats } = await runMainApiExtraction(this.settings, this.data, {
+          onRequestReady: (reqText) => patchDebugLog({ request: reqText }),
+        });
+        const check = verifyOwnershipToken(token, this.data, getSTContext());
+        if (!check.ok) {
+          patchDebugLog({ status: '已作废', error: '', notes: [check.reason], response: stats.rawResponse || '', attempts: stats.attempts || [], durationMs: stats.durationMs || 0 });
+          this.floatingBook?.setStatus('idle');
+          showToast(check.reason, false, 3000);
+          return;
+        }
         if (stats.added > 0 || stats.updated > 0) {
-          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, curCtx);
+          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, startCtx);
           data._snapshots = this.data._snapshots;
         }
+        data._revision = this.data._revision || 0;
+        data._generation = this.data._generation || 0;
         this.data = data;
         await syncGrimoireToHostVars(this.data, this.settings);
         const ovRes = await overrideHostBondVariables(this.data, this.settings);
         saveChatData(this.data);
         syncMVUPromptInjection(this.settings, this.data);
+        this._scheduleChatTagHide(60, true);
+        const gNote = stats.guardIntercepts ? ` · 拦截好感 ${stats.guardIntercepts} 次` : '';
+        const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
+        patchDebugLog({
+          status: '成功',
+          error: '',
+          added: stats.added,
+          updated: stats.updated,
+          durationMs: stats.durationMs || 0,
+          guardDetails: stats.guardDetails || [],
+          response: stats.rawResponse || '',
+          attempts: stats.attempts || [],
+          summary: `新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`,
+          notes: [`物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`],
+        });
         if (this.isOpen) this.render({ preserveScroll: true });
         else this.floatingBook?.setStatus('updated');
-        const gNote = stats.guardIntercepts ? ` · 拦截好感上涨 ${stats.guardIntercepts} 次` : '';
-        const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
         showToast(`主 API 手动同步完成：新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`);
       } catch (err) {
-        console.error('[ChronicleGrimoire] 主 API 同步失败:', err);
-        this.floatingBook?.setStatus('error');
-        showToast(err.message || '酒馆主 API 检索失败', true, 3800);
+        if (err?.isUserCancel) {
+          patchDebugLog({ status: '已取消', error: '', notes: ['用户手动中断了本次同步（不是失败）'] });
+          this.floatingBook?.setStatus('idle');
+          showToast('已取消同步');
+        } else {
+          console.error('[ChronicleGrimoire] 主 API 同步失败:', err);
+          patchDebugLog({
+            status: '失败',
+            error: err instanceof Error ? (err.stack || err.message) : String(err),
+            attempts: err?.attempts || [],
+            durationMs: err?.durationMs || 0,
+          });
+          this.floatingBook?.setStatus('error');
+          showToast(err.message || '酒馆主 API 检索失败', true, 3800);
+        }
       } finally {
         this.isSyncing = false;
+        this.syncProgressText = '';
         this._updateHeaderMeta();
       }
       return;
@@ -1203,8 +1314,14 @@ class ChronicleGrimoireApp {
 
     if (mode === 'mvu' || mode === 'hybrid' || reason === 'mvu_silent') {
       try {
+        const mvuToken = captureOwnershipToken(this.data, startCtx);
         const res = await extractMVUUpdateFromST(this.settings, this.data);
         if (res.found) {
+          const check = verifyOwnershipToken(mvuToken, this.data, getSTContext());
+          if (!check.ok) {
+            recordConsoleLine('warn', `[星辉典籍] MVU 同步结果作废：${check.reason}`);
+            return;
+          }
           mvuHit = true;
           if (res.added > 0 || res.updated > 0 || res.discardedHeroName) {
             const curCtx = getSTContext();
@@ -1212,11 +1329,29 @@ class ChronicleGrimoireApp {
             pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx);
             res.data._snapshots = this.data._snapshots;
           }
+          res.data._revision = this.data._revision || 0;
+          res.data._generation = this.data._generation || 0;
           this.data = res.data;
           await syncGrimoireToHostVars(this.data, this.settings);
           const ovRes = await overrideHostBondVariables(this.data, this.settings);
           saveChatData(this.data);
           syncMVUPromptInjection(this.settings, this.data);
+          this._scheduleChatTagHide(60, true);
+          startNewDebugLog(startChatId, {
+            mode: `MVU（${res.source || 'stat_data'}）`,
+            model: '本地结构化解析',
+            transport: '宿主变量/协议块',
+            floor: startAnchor.floor,
+            status: '成功',
+            added: res.added,
+            updated: res.updated,
+            guardDetails: res.guardDetails || [],
+            summary: `新增 ${res.added} / 更新 ${res.updated}${res.discardedHeroName ? `（已舍弃冲突主角「${res.discardedHeroName}」）` : ''}`,
+            notes: [
+              `数据源：stat_data=${this.settings?.dataSources?.readHostStat !== false ? '开' : '关'} · <grimoire_update>=${this.settings?.dataSources?.readGrimoireTag !== false ? '开' : '关'}`,
+              ...(ovRes?.count ? [`反向覆写宿主变量 ${ovRes.count} 项`] : []),
+            ],
+          });
           if (this.isOpen) this.render({ preserveScroll: true });
           else this.floatingBook?.setStatus('updated');
           if (reason === 'manual') {
@@ -1228,12 +1363,21 @@ class ChronicleGrimoireApp {
           if (mode === 'mvu' || reason === 'mvu_silent') return;
         } else {
           if (res.hashesUpdated && res.data) {
-            this.data = res.data;
-            saveChatData(this.data);
+            const check = verifyOwnershipToken(mvuToken, this.data, getSTContext());
+            if (check.ok) {
+              res.data._revision = this.data._revision || 0;
+              res.data._generation = this.data._generation || 0;
+              this.data = res.data;
+              saveChatData(this.data, { bumpRevision: false });
+              this._scheduleChatTagHide(60, true);
+            }
           }
           if (res.skippedDuplicate) mvuSkippedDup = true;
           if (mode === 'mvu') {
-            if (reason === 'manual') showToast(mvuSkippedDup ? '当前楼层 MVU 已同步过（已防重复结算）' : '未检测到新的 MVU 角色变量');
+            if (reason === 'manual') {
+              const allOff = this.settings?.dataSources?.readHostStat === false && this.settings?.dataSources?.readGrimoireTag === false;
+              showToast(allOff ? '数据源开关均已关闭，请在设置中心开启 stat_data 或 <grimoire_update>' : (mvuSkippedDup ? '当前楼层 MVU 已同步过（已防重复结算）' : '未检测到新的 MVU 角色变量或 <grimoire_update> 标签'));
+            }
             return;
           }
         }
@@ -1260,39 +1404,108 @@ class ChronicleGrimoireApp {
         return;
       }
 
+      const subCtx = getSTContext();
+      const token = captureOwnershipToken(this.data, subCtx);
+      const subChatId = getCurrentChatIdSafe(subCtx);
+      const subAnchor = getLastAiAnchor(subCtx);
+      startNewDebugLog(subChatId, {
+        mode: forceMode === 'sub_api' ? '副API（手动立即检索）' : (reason === 'auto' ? '副API（自动）' : '副API（手动）'),
+        model: this.settings.subApi?.model || '(未选)',
+        transport: this.settings.subApi?.direct === false || isDirectDegraded() ? '酒馆转发' : '直连',
+        floor: subAnchor.floor,
+        status: '请求中',
+      });
+
       this.isSyncing = true;
+      this.syncProgressText = '副API检索中…';
       this.floatingBook?.setStatus('syncing');
       this._updateHeaderMeta();
       try {
-        const curCtx = getSTContext();
-        const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-        const { data, stats } = await runSubApiExtraction(this.settings, this.data);
+        const chatLen = Array.isArray(subCtx?.chat) ? subCtx.chat.length : 0;
+        const { data, stats } = await runSubApiExtraction(this.settings, this.data, {
+          onProgress: (txt) => {
+            this.syncProgressText = txt.includes('重试') ? txt.replace('正在原样', '') : '取消同步';
+            this._updateHeaderMeta();
+          },
+          onDegrade: notifyDegrade,
+          onRequestReady: (reqText) => patchDebugLog({ request: reqText }),
+          onAttemptUpdate: (atts) => patchDebugLog({ attempts: atts }),
+        });
+        const check = verifyOwnershipToken(token, this.data, getSTContext());
+        if (!check.ok) {
+          patchDebugLog({
+            status: '已作废',
+            error: '',
+            transport: stats.transport || '',
+            durationMs: stats.durationMs || 0,
+            response: stats.rawResponse || '',
+            attempts: stats.attempts || [],
+            notes: [check.reason],
+          });
+          this.floatingBook?.setStatus('idle');
+          if (reason === 'manual') showToast(check.reason, false, 3000);
+          return;
+        }
         if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0) {
-          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, curCtx);
+          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx);
           data._snapshots = this.data._snapshots;
         }
+        data._revision = this.data._revision || 0;
+        data._generation = this.data._generation || 0;
         this.data = data;
         await syncGrimoireToHostVars(this.data, this.settings);
         const ovRes = await overrideHostBondVariables(this.data, this.settings);
         saveChatData(this.data);
         syncMVUPromptInjection(this.settings, this.data);
-        if (this.isOpen) this.render({ preserveScroll: true });
-        else this.floatingBook?.setStatus('updated');
+        this._scheduleChatTagHide(60, true);
         const gNote = stats.guardIntercepts ? ` · 拦截好感 ${stats.guardIntercepts} 次` : '';
         const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
         const acNote = stats.autoClothChars ? ` · 自动补全服饰 ${stats.autoClothChars} 人` : '';
-        showToast(`同步完成：新增 ${stats.added} / 更新 ${stats.updated}（正文 ${stats.messages} · 思维链 ${stats.cotCount} · 世界书 ${stats.worldInfo}${acNote}${gNote}${ovNote}）`);
+        const notes = [
+          `上下文：正文 ${stats.messages} 条 · 思维链 ${stats.cotCount} 条 · 世界书 ${stats.worldInfo} 条`,
+          `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`,
+        ];
+        if (stats.recovered) notes.unshift(`前序尝试未通过校验，原样重试后成功（共 ${stats.attempts?.length || 1} 次，本轮已正常落盘，非失败）`);
+        if (ovRes?.count) notes.push(`反向覆写宿主变量 ${ovRes.count} 项`);
+        if (stats.autoClothChars) notes.push(`自动补全穿戴服饰 ${stats.autoClothChars} 人`);
+        // 重试恢复成功清空 error，杜绝假红灯
+        patchDebugLog({
+          status: stats.recovered ? '成功（重试恢复）' : '成功',
+          error: '',
+          transport: stats.transport || '',
+          durationMs: stats.durationMs || 0,
+          added: stats.added,
+          updated: stats.updated,
+          guardDetails: stats.guardDetails || [],
+          notes,
+          response: stats.rawResponse || '',
+          attempts: stats.attempts || [],
+          summary: `新增 ${stats.added} / 更新 ${stats.updated}${acNote}${gNote}${ovNote}`,
+        });
+        if (this.isOpen) this.render({ preserveScroll: true });
+        else this.floatingBook?.setStatus('updated');
+        showToast(`同步完成：新增 ${stats.added} / 更新 ${stats.updated}（${stats.transport || '副API'} · 正文 ${stats.messages} · 思维链 ${stats.cotCount} · 世界书 ${stats.worldInfo}${acNote}${gNote}${ovNote}）`);
       } catch (err) {
         if (err?.isUserCancel) {
+          patchDebugLog({ status: '已取消', error: '', notes: ['用户手动中断了本次同步（不是失败）'] });
           this.floatingBook?.setStatus('idle');
           if (reason === 'manual') showToast('已取消同步');
         } else {
           console.error('[ChronicleGrimoire] 同步失败:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          patchDebugLog({
+            status: '失败',
+            error: err instanceof Error ? (err.stack || err.message) : msg,
+            transport: err?.transport || '',
+            durationMs: err?.durationMs || 0,
+            attempts: err?.attempts || [],
+          });
           this.floatingBook?.setStatus('error');
-          if (reason === 'manual') showToast(err.message || '副 API 检索失败', true, 3800);
+          if (reason === 'manual') showToast(msg || '副 API 检索失败（详见「日志诊断」页）', true, 4200);
         }
       } finally {
         this.isSyncing = false;
+        this.syncProgressText = '';
         this._updateHeaderMeta();
       }
     }
@@ -1322,6 +1535,7 @@ class ChronicleGrimoireApp {
       case 'starmap':   this._renderStarMapTab(content); break;
       case 'diary':     this._renderDiaryTab(content); break;
       case 'emotion':   this._renderEmotionTab(content); break;
+      case 'logs':      this._renderLogsTab(content); break;
       case 'settings':  this._renderSettingsTab(content); break;
       default:          this._renderArchiveTab(content);
     }
@@ -1357,7 +1571,7 @@ class ChronicleGrimoireApp {
     const prevLeft = bar.scrollLeft;
     bar.innerHTML = TABS.map(t => `
       <button class="cg-tab-btn${t.id === this.activeTab ? ' is-active' : ''}" data-tab="${t.id}">
-        <span>${t.icon}</span><span>${t.label}</span>${t.id === 'emotion' && this.settings.emotion?.enabled ? '<span class="cg-tab-dot" title="外挂情感世界书已开启"></span>' : ''}
+        <span>${t.icon}</span><span>${t.label}</span>${t.id === 'emotion' && this.settings.emotion?.enabled ? '<span class="cg-tab-dot" title="外挂情感世界书已开启"></span>' : ''}${t.id === 'logs' && getLatestDebugLog(getCurrentChatIdSafe())?.error ? '<span class="cg-tab-dot is-err" title="最近一次同步有报错，点击查看"></span>' : ''}
       </button>
     `).join('');
     bar.querySelectorAll('.cg-tab-btn').forEach(btn => {
@@ -1801,29 +2015,38 @@ class ChronicleGrimoireApp {
     });
 
     cardEl.querySelector('[data-action="del-char"]')?.addEventListener('click', () => {
-      if (!hostConfirm(`确定删除角色「${c.name}」吗？（已自动留存快照，可在设置中心回滚）`)) return;
-      pushChatSnapshot(this.data, `删除「${c.name}」前`);
-      if (!this.data.ignoredNames || typeof this.data.ignoredNames !== 'object') this.data.ignoredNames = {};
-      if (c.name) this.data.ignoredNames[c.name] = 'deleted';
-      this.data.characters = this.data.characters.filter(x => x.id !== c.id);
-      for (const other of this.data.characters) {
-        if (Array.isArray(other.bonds)) {
-          other.bonds = other.bonds.filter(b => b.targetId !== c.id && (!c.name || b.targetName !== c.name));
-        }
-      }
-      if (this.data.starPositions && typeof this.data.starPositions === 'object') {
-        delete this.data.starPositions[c.id];
-      }
-      if (this.starSelectedId === c.id) this.starSelectedId = this.data.characters[0]?.id || null;
-      if (this.diaryCharId === c.id) this.diaryCharId = this.data.characters[1]?.id || this.data.characters[0]?.id || 'user';
-      if (this.archiveIndex >= this.data.characters.length) this.archiveIndex = Math.max(0, this.data.characters.length - 1);
-      if (this.inventoryIndex >= this.data.characters.length) this.inventoryIndex = Math.max(0, this.data.characters.length - 1);
-      this.archiveFlipped = false;
-      saveChatData(this.data);
-      syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
-      syncMVUPromptInjection(this.settings, this.data);
-      this.render();
-      showToast(`已删除「${c.name}」并清理关联羁绊`);
+      const targetId = c.id;
+      const targetName = c.name;
+      this._confirmAction({
+        title: `删除角色「${targetName}」？`,
+        message: '删除前会自动留存一份快照，随时可在「设置中心 → 数据导入与导出」中回滚恢复。关联羁绊也会同步清理。',
+        confirmLabel: '确认删除',
+        danger: true,
+        onConfirm: () => {
+          pushChatSnapshot(this.data, `删除「${targetName}」前`);
+          if (!this.data.ignoredNames || typeof this.data.ignoredNames !== 'object') this.data.ignoredNames = {};
+          if (targetName) this.data.ignoredNames[targetName] = 'deleted';
+          this.data.characters = this.data.characters.filter(x => x.id !== targetId);
+          for (const other of this.data.characters) {
+            if (Array.isArray(other.bonds)) {
+              other.bonds = other.bonds.filter(b => b.targetId !== targetId && (!targetName || b.targetName !== targetName));
+            }
+          }
+          if (this.data.starPositions && typeof this.data.starPositions === 'object') {
+            delete this.data.starPositions[targetId];
+          }
+          if (this.starSelectedId === targetId) this.starSelectedId = this.data.characters[0]?.id || null;
+          if (this.diaryCharId === targetId) this.diaryCharId = this.data.characters[1]?.id || this.data.characters[0]?.id || 'user';
+          if (this.archiveIndex >= this.data.characters.length) this.archiveIndex = Math.max(0, this.data.characters.length - 1);
+          if (this.inventoryIndex >= this.data.characters.length) this.inventoryIndex = Math.max(0, this.data.characters.length - 1);
+          this.archiveFlipped = false;
+          saveChatData(this.data);
+          syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+          syncMVUPromptInjection(this.settings, this.data);
+          this.render();
+          showToast(`已删除「${targetName}」并清理关联羁绊`);
+        },
+      });
     });
 
     cardEl.querySelectorAll('[data-jump-star]').forEach(tag => {
@@ -2226,10 +2449,13 @@ class ChronicleGrimoireApp {
           </div>
         `,
         onSave: (modal) => {
-          c.outfit = modal.querySelector('[name="oo"]')?.value.trim() || composeOutfitProse(c);
-          c.outfitComment = modal.querySelector('[name="oc"]')?.value.trim() || '';
+          const live = this.data.characters.find(x => x.id === c.id);
+          if (!live) { showToast('该角色已被移除，未能保存', true); return; }
+          live.outfit = modal.querySelector('[name="oo"]')?.value.trim() || composeOutfitProse(live);
+          live.outfitComment = modal.querySelector('[name="oc"]')?.value.trim() || '';
           saveChatData(this.data);
-          this._fillInventoryCard(cardEl, c, index);
+          if (cardEl.isConnected) this._fillInventoryCard(cardEl, live, index);
+          else this.render({ preserveScroll: true });
           showToast('已更新着装概览与评价');
         },
       });
@@ -2749,16 +2975,28 @@ class ChronicleGrimoireApp {
       btn.addEventListener('click', async () => {
         const t = active.diaries.find(x => x.id === btn.dataset.copyDiary);
         if (!t) return;
-        try { await getHostWin().navigator.clipboard.writeText(`《${t.title}》\n${t.dateLabel}\n\n${t.content}`); showToast('已复制日记'); }
-        catch (_) { showToast('复制失败', true); }
+        const ok = await copyTextSafe(`《${t.title}》\n${t.dateLabel}\n\n${t.content}`);
+        showToast(ok ? '已复制日记' : '复制失败，请手动选中复制', !ok);
       });
     });
     container.querySelectorAll('[data-del-diary]').forEach(btn => {
       btn.addEventListener('click', () => {
-        if (!hostConfirm('确定删除这篇日记吗？')) return;
-        active.diaries = active.diaries.filter(x => x.id !== btn.dataset.delDiary);
-        saveChatData(this.data);
-        this._renderDiaryTab(container);
+        const diaryId = btn.dataset.delDiary;
+        const ownerId = active.id;
+        this._confirmAction({
+          title: '删除这篇日记？',
+          message: '确定删除这篇已封存的私密日记及其评论吗？',
+          confirmLabel: '确认删除',
+          danger: true,
+          onConfirm: () => {
+            const liveOwner = this.data.characters.find(x => x.id === ownerId);
+            if (!liveOwner) return;
+            liveOwner.diaries = (liveOwner.diaries || []).filter(x => x.id !== diaryId);
+            saveChatData(this.data);
+            this._renderDiaryTab(container);
+            showToast('已删除日记');
+          },
+        });
       });
     });
     container.querySelectorAll('[data-gen-comments]').forEach(btn => {
@@ -2835,8 +3073,12 @@ class ChronicleGrimoireApp {
             }
             const text = modal.querySelector('[name="cm_text"]')?.value.trim() || '';
             if (!authorName || !text) { showToast('请填写角色名与评论内容', true); return false; }
+            const liveOwner = this.data.characters.find(x => x.id === active.id);
+            const liveDiary = liveOwner?.diaries?.find(x => x.id === diary.id);
+            if (!liveDiary) { showToast('原日记已不存在，未能保存评论', true); return; }
+            liveDiary.comments = Array.isArray(liveDiary.comments) ? liveDiary.comments : [];
             const matched = relList.find(r => r.name === authorName);
-            diary.comments.push({
+            liveDiary.comments.push({
               id: `dcm_${Date.now().toString(36)}`,
               authorId: matched?.id || '',
               authorName,
@@ -2845,7 +3087,7 @@ class ChronicleGrimoireApp {
               content: text,
               timeLabel: modal.querySelector('[name="cm_time"]')?.value.trim() || '页边批注',
             });
-            diary.comments = diary.comments.slice(0, 5);
+            liveDiary.comments = liveDiary.comments.slice(0, 5);
             saveChatData(this.data);
             this._renderDiaryTab(container);
             showToast(`已添加「${authorName}」的评论`);
@@ -3875,29 +4117,156 @@ class ChronicleGrimoireApp {
         ${prefillHtml}
       `,
       onSave: () => {
-        const fallbackCopy = () => {
-          try {
-            const doc = getHostDoc();
-            const ta = doc.createElement('textarea');
-            ta.value = fullText;
-            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-            doc.body.appendChild(ta);
-            ta.select();
-            const ok = doc.execCommand?.('copy');
-            ta.remove();
-            showToast(ok ? '已复制情感规则注入文本' : '复制失败，请手动选中复制', !ok);
-          } catch (_) {
-            showToast('复制失败，请手动选中复制', true);
-          }
-        };
-        const clip = getHostWin().navigator?.clipboard || navigator?.clipboard;
-        if (clip && typeof clip.writeText === 'function') {
-          clip.writeText(fullText).then(() => showToast('已复制情感规则注入文本')).catch(fallbackCopy);
-        } else {
-          fallbackCopy();
-        }
+        copyTextSafe(fullText).then((ok) => {
+          showToast(ok ? '已复制情感规则注入文本' : '复制失败，请手动选中复制', !ok);
+        });
         return false;
       },
+    });
+  }
+
+  // =========================================================================
+  // 📜 日志诊断页（v1.4.0 · 完整取证 / 每次重试原文 / 情感硬校验明细 / 消除假红）
+  // =========================================================================
+  _renderLogsTab(container) {
+    const chatId = getCurrentChatIdSafe();
+    const log = getLatestDebugLog(chatId);
+    const consoleLines = getConsoleLines();
+    const statusCls = !log ? '' : (log.error ? 'is-err' : (log.status === '已取消' || log.status === '已作废' ? 'is-warn' : 'is-ok'));
+    const failedAttempts = (log?.attempts || []).filter((a) => !!a.error).length;
+
+    container.innerHTML = `
+      <div class="cg-scroll-pane">
+        <div class="cg-log-layout">
+          <section class="cg-log-card">
+            <div class="cg-log-head">
+              <div>
+                <div style="font-weight:700;color:var(--cg-gold);font-size:1.02em;">📜 最近一次同步诊断记录</div>
+                <div class="cg-log-meta">版本 v${esc(CG_VERSION)} · 按聊天独立保存最近 8 份 · 新一轮彻底隔离不串台</div>
+              </div>
+              ${log ? `<span class="cg-log-status ${statusCls}">${esc(log.status || '—')}</span>` : ''}
+            </div>
+
+            ${log ? `
+              <div class="cg-inj-diag" style="margin:8px 0;">
+                <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">模式 / 通路</div><div class="cg-inj-stat-val" title="${esc(log.mode)}">${esc(log.transport || log.mode || '—')}</div></div>
+                <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">模型</div><div class="cg-inj-stat-val" title="${esc(log.model)}">${esc(log.model || '—')}</div></div>
+                <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">耗时 / 尝试</div><div class="cg-inj-stat-val is-ok">${((log.durationMs || 0) / 1000).toFixed(1)}s · ${Math.max(1, (log.attempts || []).length)} 次</div></div>
+                <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">新增 / 更新</div><div class="cg-inj-stat-val is-save">+${log.added || 0} / ~${log.updated || 0}</div></div>
+              </div>
+              <div class="cg-log-meta" style="margin-bottom:6px;">
+                时间：${esc(formatDateTime(new Date(log.time || Date.now())))} ｜ 模式：${esc(log.mode || '—')} ｜ 锚点楼层：${log.floor >= 0 ? `#${log.floor}` : '—'}
+              </div>
+              ${log.summary ? `<div class="cg-log-summary">${esc(log.summary)}</div>` : ''}
+              ${(log.notes || []).length ? `
+                <div class="cg-log-notes">
+                  ${log.notes.map((n) => `<div>· ${esc(n)}</div>`).join('')}
+                </div>
+              ` : ''}
+
+              ${(log.guardDetails || []).length ? `
+                <div class="cg-inj-subbox" style="margin-top:8px;">
+                  <div class="cg-inj-subttl"><span>⚖ 情感硬校验逐条拦截明细（${log.guardDetails.length} 条）</span></div>
+                  <div class="cg-log-notes">
+                    ${log.guardDetails.map((g) => `<div>· ${esc(g)}</div>`).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
+              ${log.error ? `
+                <div class="cg-log-sec">
+                  <button type="button" class="cg-log-toggle" data-ltog="error">${this.logCollapsed.error ? '▸' : '▾'} 报错详情</button>
+                  ${this.logCollapsed.error ? '' : `<pre class="cg-log-pre is-error">${esc(log.error)}</pre>`}
+                </div>
+              ` : ''}
+
+              ${(log.attempts || []).length > 1 ? `
+                <div class="cg-log-sec">
+                  <button type="button" class="cg-log-toggle" data-ltog="attempts">${this.logCollapsed.attempts ? '▸' : '▾'} 每次尝试完整原文（共 ${log.attempts.length} 次，失败 ${failedAttempts} 次 · 不截断）</button>
+                  ${this.logCollapsed.attempts ? '' : `
+                    <div class="cg-log-attempts">
+                      ${log.attempts.map((a) => `
+                        <div class="cg-log-attempt">
+                          <div class="cg-log-meta" style="color:${a.error ? 'var(--cg-enemy-bright)' : '#8ce8ba'};">
+                            第 ${a.attempt} 次 · ${a.error ? `失败：${esc(a.error)}` : '✓ 校验通过'}
+                          </div>
+                          <pre class="cg-log-pre${a.error ? ' is-error' : ''}">${esc(a.raw ?? '（本次未拿到响应正文）')}</pre>
+                        </div>
+                      `).join('')}
+                    </div>
+                  `}
+                </div>
+              ` : ''}
+
+              <div class="cg-log-sec">
+                <button type="button" class="cg-log-toggle" data-ltog="request">${this.logCollapsed.request ? '▸' : '▾'} 发送给模型的完整请求（${(log.request || '').length} 字）</button>
+                ${this.logCollapsed.request ? '' : `<pre class="cg-log-pre">${esc(log.request || '（本次为本地 MVU 解析，无模型请求）')}</pre>`}
+              </div>
+
+              <div class="cg-log-sec">
+                <button type="button" class="cg-log-toggle" data-ltog="response">${this.logCollapsed.response ? '▸' : '▾'} 模型最终原始输出（${(log.response || '').length} 字）</button>
+                ${this.logCollapsed.response ? '' : `<pre class="cg-log-pre">${esc(log.response || '（空）')}</pre>`}
+              </div>
+
+              <div class="cg-inline-row" style="flex-wrap:wrap;margin-top:10px;">
+                <button type="button" class="cg-btn cg-btn-primary cg-btn-sm" id="log-copy-err">📋 复制脱敏报错发给助手</button>
+                <button type="button" class="cg-btn cg-btn-sm" id="log-copy-rec">复制完整同步记录</button>
+                <button type="button" class="cg-btn cg-btn-sm" id="log-preview-inj">👁 预览当前注入</button>
+                <button type="button" class="cg-btn cg-btn-sm cg-btn-danger" id="log-clear">清空本聊天日志</button>
+              </div>
+            ` : `
+              <div class="cg-empty-state" style="padding:24px 10px;">
+                当前聊天还没有同步诊断记录。<br/>点击右上角 <b>↻ 同步记录</b> 后，请求、输出、每次重试原文与情感硬校验明细都会留档在这里。
+                <div style="margin-top:10px;">
+                  <button type="button" class="cg-btn cg-btn-sm" id="log-preview-inj">👁 预览当前注入内容</button>
+                </div>
+              </div>
+            `}
+          </section>
+
+          <section class="cg-log-card">
+            <div class="cg-log-head">
+              <div style="font-weight:700;color:var(--cg-gold);font-size:0.95em;">🖥 插件控制台输出（最近 ${consoleLines.length} / 150 条）</div>
+              <button type="button" class="cg-btn cg-btn-sm" id="log-clear-console">清空</button>
+            </div>
+            <div class="cg-console-box">
+              ${consoleLines.length ? consoleLines.map((ln) => `
+                <div class="cg-console-line is-${esc(ln.level)}">
+                  <span class="cg-console-time">${esc(new Date(ln.time).toLocaleTimeString('zh-CN', { hour12: false }))}</span>
+                  <span>${esc(ln.text)}</span>
+                </div>
+              `).join('') : '<div class="cg-empty-text" style="font-size:0.85em;">（暂无插件控制台输出）</div>'}
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll('[data-ltog]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.ltog;
+        this.logCollapsed[k] = !this.logCollapsed[k];
+        this.render({ preserveScroll: true });
+      });
+    });
+    container.querySelector('#log-copy-err')?.addEventListener('click', async () => {
+      const text = formatErrorReport(log, this.settings.subApi?.baseUrl || '');
+      const ok = await copyTextSafe(text);
+      showToast(ok ? '已复制脱敏诊断报告（可直接发给助手排查）' : '复制失败', !ok);
+    });
+    container.querySelector('#log-copy-rec')?.addEventListener('click', async () => {
+      const ok = await copyTextSafe(formatSyncRecord(log));
+      showToast(ok ? '已复制完整同步记录' : '复制失败', !ok);
+    });
+    container.querySelector('#log-preview-inj')?.addEventListener('click', () => this._openInjectPreviewModal());
+    container.querySelector('#log-clear')?.addEventListener('click', () => {
+      clearDebugLog(chatId);
+      this.render({ preserveScroll: true });
+      showToast('已清空本聊天同步日志');
+    });
+    container.querySelector('#log-clear-console')?.addEventListener('click', () => {
+      clearConsoleLines();
+      this.render({ preserveScroll: true });
     });
   }
 
@@ -3986,6 +4355,25 @@ class ChronicleGrimoireApp {
                     <label class="cg-check"><input type="checkbox" id="src-cot" ${s.sources.cot ? 'checked' : ''}/>思维链</label>
                     <label class="cg-check"><input type="checkbox" id="src-worldInfo" ${s.sources.worldInfo ? 'checked' : ''}/>世界书</label>
                     <label class="cg-check"><input type="checkbox" id="src-persona" ${s.sources.persona ? 'checked' : ''}/>{{user}} 人设</label>
+                  </div>
+                </div>
+                <div class="cg-field is-full">
+                  <div class="cg-inj-subbox" style="margin-top:2px;">
+                    <div class="cg-inj-subttl"><span>🛡 独立数据源开关（严禁扫描裸正文 / 人设自动乱灌条目）</span></div>
+                    <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:7px;">
+                      <label class="cg-check" title="按 Mvu.getMvuData → 最新楼层变量 → 聊天变量 三级权威读取，避免已删键从旧楼层复活">
+                        <input type="checkbox" id="ds-readHostStat" ${s.dataSources?.readHostStat !== false ? 'checked' : ''}/>
+                        <span><b>① 读取宿主 MVU 变量</b>（<code>stat_data</code> · 三级权威读取链）</span>
+                      </label>
+                      <label class="cg-check" title="仅解析主 AI 显式输出的 <grimoire_update>...</grimoire_update> 协议块，绝不扫裸正文或其他折叠标签">
+                        <input type="checkbox" id="ds-readGrimoireTag" ${s.dataSources?.readGrimoireTag !== false ? 'checked' : ''}/>
+                        <span><b>② 解析专属 <code>&lt;grimoire_update&gt;</code> 协议块</b>（外挂状态栏必开；聊天气泡按真实入库状态显示）</span>
+                      </label>
+                      <label class="cg-check" title="默认关闭以防纯文字卡被误抓；开启后副 API / 主 API 可写入物品/道具/技能，且仍强制经过严苛分类过滤">
+                        <input type="checkbox" id="ds-allowSubApiInventory" ${s.dataSources?.allowSubApiInventory === true ? 'checked' : ''}/>
+                        <span><b>③ 允许副/主 API 写入物品 / 道具 / 技能</b>（默认关；服饰穿戴与自动补全不受影响）</span>
+                      </label>
+                    </div>
                   </div>
                 </div>
                 <div class="cg-field is-full" style="padding-top:6px;border-top:1px dashed var(--cg-border);">
@@ -4302,8 +4690,23 @@ class ChronicleGrimoireApp {
             <div class="cg-fold-body">
               <div class="cg-form-grid">
                 <div class="cg-field is-full">
-                  <label>Base URL（OpenAI 兼容接口）</label>
-                  <input class="cg-input" id="sub-baseUrl" value="${esc(s.subApi.baseUrl)}" placeholder="例如：https://api.deepseek.com/v1"/>
+                  <label>接口命名预设（一键保存 / 切换多套配置）</label>
+                  <div class="cg-inline-row" style="flex-wrap:wrap;margin-bottom:6px;">
+                    <select class="cg-select" id="sub-preset-select" style="min-width:140px;">
+                      <option value="">选择已存预设…</option>
+                      ${Object.keys(s.apiPresets || {}).map((pn) => `<option value="${esc(pn)}" ${this.selectedApiPreset === pn ? 'selected' : ''}>${esc(pn)}</option>`).join('')}
+                    </select>
+                    <button class="cg-btn cg-btn-sm" id="sub-preset-load" type="button">加载</button>
+                    <button class="cg-btn cg-btn-sm cg-btn-danger" id="sub-preset-del" type="button">删除</button>
+                  </div>
+                  <div class="cg-inline-row">
+                    <input class="cg-input" id="sub-preset-name" placeholder="输入预设名，如 DeepSeek / Gemini Flash"/>
+                    <button class="cg-btn cg-btn-sm" id="sub-preset-save" type="button">＋ 存为预设</button>
+                  </div>
+                </div>
+                <div class="cg-field is-full">
+                  <label>Base URL（OpenAI 兼容，末尾自动补 <code>/v1</code>；加 <code>#</code> 结尾可跳过补全）</label>
+                  <input class="cg-input" id="sub-baseUrl" value="${esc(s.subApi.baseUrl)}" placeholder="例如：https://api.deepseek.com 或 https://example.com/custom#"/>
                 </div>
                 <div class="cg-field">
                   <label>API Key（仅存本机）</label>
@@ -4328,15 +4731,31 @@ class ChronicleGrimoireApp {
                   <input class="cg-range" type="range" id="sub-temperature" min="0" max="1" step="0.05" value="${s.subApi.temperature}"/>
                 </div>
                 <div class="cg-field">
-                  <label><span>Max Tokens</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-subMaxTok"', Number(s.subApi.maxTokens) !== DEFAULT_SETTINGS.subApi.maxTokens, `恢复默认（${DEFAULT_SETTINGS.subApi.maxTokens}）`)}</span></label>
-                  <input class="cg-input" type="number" id="sub-maxTokens" min="512" max="16000" step="100" value="${s.subApi.maxTokens}"/>
+                  <label><span>Max Tokens（思考模型建议 ≥16000）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-subMaxTok"', Number(s.subApi.maxTokens) !== DEFAULT_SETTINGS.subApi.maxTokens, `恢复默认（${DEFAULT_SETTINGS.subApi.maxTokens}）`)}</span></label>
+                  <input class="cg-input" type="number" id="sub-maxTokens" min="256" max="131072" value="${s.subApi.maxTokens}"/>
                 </div>
                 <div class="cg-field">
-                  <label><span>请求超时（防卡死）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTimeout">${s.subApi.timeoutSec || 60} 秒</span>${resetMiniBtnHtml('id="rst-subTimeout"', Number(s.subApi.timeoutSec ?? 60) !== DEFAULT_SETTINGS.subApi.timeoutSec, `恢复默认（${DEFAULT_SETTINGS.subApi.timeoutSec} 秒）`)}</span></label>
-                  <input class="cg-range" type="range" id="sub-timeoutSec" min="15" max="180" step="5" value="${s.subApi.timeoutSec || 60}"/>
+                  <label><span>请求超时（防卡死）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTimeout">${s.subApi.timeoutSec || 120} 秒</span>${resetMiniBtnHtml('id="rst-subTimeout"', Number(s.subApi.timeoutSec ?? 120) !== DEFAULT_SETTINGS.subApi.timeoutSec, `恢复默认（${DEFAULT_SETTINGS.subApi.timeoutSec} 秒）`)}</span></label>
+                  <input class="cg-range" type="range" id="sub-timeoutSec" min="15" max="420" step="5" value="${s.subApi.timeoutSec || 120}"/>
+                </div>
+                <div class="cg-field">
+                  <label><span>失败原样重试次数（0~5）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-subRetry"', Number(s.subApi.retryCount ?? 2) !== DEFAULT_SETTINGS.subApi.retryCount, `恢复默认（${DEFAULT_SETTINGS.subApi.retryCount} 次）`)}</span></label>
+                  <input class="cg-input" type="number" id="sub-retryCount" min="0" max="5" step="1" value="${s.subApi.retryCount ?? 2}"/>
                 </div>
                 <div class="cg-field is-full">
                   <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:8px;">
+                    <label class="cg-check">
+                      <input type="checkbox" id="sub-direct" ${s.subApi.direct !== false ? 'checked' : ''}/>
+                      <span>直连接口（浏览器直接请求；遇跨域 CORS 不通时<strong>自动降级酒馆转发</strong>）${s.subApi.direct !== false && isDirectDegraded() ? ' <span class="cg-badge" style="color:#ffd58a;">当前已降级转发</span>' : ''}</span>
+                    </label>
+                    <label class="cg-check">
+                      <input type="checkbox" id="sub-stream" ${s.subApi.stream ? 'checked' : ''}/>
+                      <span>SSE 流式输出（长输出或思考模型更不易被中转网关掐断）</span>
+                    </label>
+                    <label class="cg-check">
+                      <input type="checkbox" id="sub-prefill" ${s.subApi.prefill ? 'checked' : ''}/>
+                      <span>JSON 起手预填充 <code>{</code>（引导模型直接吐 JSON，部分供应商不支持可关闭）</span>
+                    </label>
                     <label class="cg-check">
                       <input type="checkbox" id="sub-twoStage" ${s.subApi.twoStageDiscover !== false ? 'checked' : ''}/>
                       <span>两阶段防污染检索（先仅从正文与状态栏甄别真实登场角色，再分类提取）</span>
@@ -4350,8 +4769,15 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   <div class="cg-inline-row" style="flex-wrap:wrap;">
                     <button class="cg-btn cg-btn-primary" id="sub-run-now" type="button">↻ 立即检索</button>
-                    <button class="cg-btn" id="sub-test-conn" type="button">测试连接</button>
+                    <button class="cg-btn" id="sub-test-conn" type="button">⚡ 对话探针测试</button>
+                    <button class="cg-btn" id="sub-open-logs" type="button">📜 查看同步日志</button>
                   </div>
+                  ${this.subProbeResult ? `
+                    <div class="cg-probe-box ${this.subProbeResult.ok ? 'is-ok' : 'is-err'}" id="sub-probe-result">
+                      <div class="cg-probe-summary">${esc(this.subProbeResult.summary)}</div>
+                      ${(this.subProbeResult.lines || []).map((ln) => `<div class="cg-probe-line">${esc(ln)}</div>`).join('')}
+                    </div>
+                  ` : '<div id="sub-probe-result"></div>'}
                 </div>
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
@@ -4470,7 +4896,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v1.3.5</span>
+                <span class="cg-fold-summary">v1.4.0</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -4627,11 +5053,26 @@ class ChronicleGrimoireApp {
       this.settings.autoRollbackOnSwipe = DEFAULT_SETTINGS.autoRollbackOnSwipe;
       this.settings.showImmoralMark = DEFAULT_SETTINGS.showImmoralMark;
       this.settings.sources = { ...DEFAULT_SETTINGS.sources };
+      this.settings.dataSources = { ...DEFAULT_SETTINGS.dataSources };
       this.settings.mainApi = { ...DEFAULT_SETTINGS.mainApi };
       persist();
+      this._scheduleChatTagHide(40, true);
       this.render({ preserveScroll: true });
       showToast('已恢复基础记录默认设置');
     });
+    const ensureDs = () => {
+      if (!this.settings.dataSources || typeof this.settings.dataSources !== 'object') {
+        this.settings.dataSources = { ...DEFAULT_SETTINGS.dataSources };
+      }
+      return this.settings.dataSources;
+    };
+    bind('#ds-readHostStat', 'change', (e) => { ensureDs().readHostStat = e.target.checked; persist(); });
+    bind('#ds-readGrimoireTag', 'change', (e) => {
+      ensureDs().readGrimoireTag = e.target.checked;
+      persist();
+      this._scheduleChatTagHide(40, true);
+    });
+    bind('#ds-allowSubApiInventory', 'change', (e) => { ensureDs().allowSubApiInventory = e.target.checked; persist(); });
     bind('#set-showImmoralMark', 'change', (e) => {
       this.settings.showImmoralMark = e.target.checked;
       persist();
@@ -5054,7 +5495,56 @@ class ChronicleGrimoireApp {
     });
 
     // 4. 副 API
-    bind('#sub-baseUrl', 'input', (e) => { this.settings.subApi.baseUrl = e.target.value; persist(); });
+    // 命名接口预设
+    bind('#sub-preset-select', 'change', (e) => { this.selectedApiPreset = e.target.value; });
+    bind('#sub-preset-save', 'click', () => {
+      const inp = container.querySelector('#sub-preset-name');
+      const name = String(inp?.value || '').trim();
+      if (!name) { showToast('请先输入预设名称', true); return; }
+      if (!this.settings.apiPresets || typeof this.settings.apiPresets !== 'object') this.settings.apiPresets = {};
+      const snap = structuredCloneSafe(this.settings.subApi);
+      delete snap.customSystemPrompt;
+      this.settings.apiPresets[name] = snap;
+      this.selectedApiPreset = name;
+      persist();
+      this.render({ preserveScroll: true });
+      showToast(`已保存接口预设「${name}」`);
+    });
+    bind('#sub-preset-load', 'click', () => {
+      const name = String(container.querySelector('#sub-preset-select')?.value || this.selectedApiPreset || '').trim();
+      const preset = name ? this.settings.apiPresets?.[name] : null;
+      if (!preset) { showToast('请先选择要加载的预设', true); return; }
+      const keepPrompt = this.settings.subApi.customSystemPrompt;
+      this.settings.subApi = { ...DEFAULT_SETTINGS.subApi, ...structuredCloneSafe(preset), customSystemPrompt: keepPrompt };
+      this.selectedApiPreset = name;
+      resetDirectDegraded();
+      this.subProbeResult = null;
+      persist();
+      this.render({ preserveScroll: true });
+      showToast(`已加载接口预设「${name}」`);
+    });
+    bind('#sub-preset-del', 'click', () => {
+      const name = String(container.querySelector('#sub-preset-select')?.value || this.selectedApiPreset || '').trim();
+      if (!name || !this.settings.apiPresets?.[name]) { showToast('请先选择要删除的预设', true); return; }
+      this._confirmAction({
+        title: `删除接口预设「${name}」？`,
+        message: '仅删除已存预设条目，不影响当前正在使用的接口配置。',
+        confirmLabel: '确认删除',
+        danger: true,
+        onConfirm: () => {
+          delete this.settings.apiPresets[name];
+          if (this.selectedApiPreset === name) this.selectedApiPreset = '';
+          persist();
+          this.render({ preserveScroll: true });
+          showToast(`已删除接口预设「${name}」`);
+        },
+      });
+    });
+    bind('#sub-baseUrl', 'input', (e) => {
+      this.settings.subApi.baseUrl = e.target.value;
+      resetDirectDegraded();
+      persist();
+    });
     bind('#sub-apiKey', 'input', (e) => { this.settings.subApi.apiKey = e.target.value; persist(); });
     bind('#sub-toggle-key', 'click', () => {
       const inp = container.querySelector('#sub-apiKey');
@@ -5133,14 +5623,43 @@ class ChronicleGrimoireApp {
       this.render({ preserveScroll: true });
       showToast('✨ 已升级为新版副 API 提取提示词');
     });
+    bind('#sub-retryCount', 'change', (e) => {
+      const v = Math.max(0, Math.min(5, Math.round(Number(e.target.value) || 0)));
+      this.settings.subApi.retryCount = v;
+      e.target.value = String(v);
+      setResetDirty(container, '#rst-subRetry', v !== DEFAULT_SETTINGS.subApi.retryCount);
+      persist();
+    });
+    bind('#rst-subRetry', 'click', () => {
+      const defV = DEFAULT_SETTINGS.subApi.retryCount;
+      this.settings.subApi.retryCount = defV;
+      const el = container.querySelector('#sub-retryCount');
+      if (el) el.value = String(defV);
+      setResetDirty(container, '#rst-subRetry', false);
+      persist();
+      showToast(`失败重试次数已恢复默认（${defV} 次）`);
+    });
+    bind('#sub-direct', 'change', (e) => {
+      this.settings.subApi.direct = e.target.checked;
+      resetDirectDegraded();
+      persist();
+      this.render({ preserveScroll: true });
+    });
+    bind('#sub-stream', 'change', (e) => { this.settings.subApi.stream = e.target.checked; persist(); });
+    bind('#sub-prefill', 'change', (e) => { this.settings.subApi.prefill = e.target.checked; persist(); });
     bind('#sub-rst-params', 'click', () => {
       const d = DEFAULT_SETTINGS.subApi;
+      this.settings.subApi.direct = d.direct;
+      this.settings.subApi.stream = d.stream;
+      this.settings.subApi.prefill = d.prefill;
+      this.settings.subApi.retryCount = d.retryCount;
       this.settings.subApi.temperature = d.temperature;
       this.settings.subApi.maxTokens = d.maxTokens;
       this.settings.subApi.timeoutSec = d.timeoutSec;
       this.settings.subApi.twoStageDiscover = d.twoStageDiscover;
       this.settings.subApi.autoGenOutfit = d.autoGenOutfit;
       this.settings.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
+      resetDirectDegraded();
       persist();
       this.render({ preserveScroll: true });
       showToast('已恢复副 API 参数默认（保留 URL / Key / 模型）');
@@ -5164,18 +5683,30 @@ class ChronicleGrimoireApp {
         showToast(`拉取成功（${list.length} 个）`);
       } catch (err) { showToast(err.message || '拉取失败', true, 3400); }
     });
-    bind('#sub-test-conn', 'click', async () => {
+    bind('#sub-test-conn', 'click', async (e) => {
+      const btn = e.currentTarget;
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 探测中…'; }
       try {
-        showToast('正在测试连接…');
-        const list = await fetchSubApiModels(this.settings.subApi);
-        showToast(`连接成功，可用模型 ${list.length} 个`);
-      } catch (err) { showToast(`连接失败：${err.message}`, true, 3600); }
+        const res = await probeSubApiConnection(this.settings.subApi, {
+          onDegrade: () => showToast('直连不通，探针已自动降级走酒馆转发', false, 3200),
+        });
+        this.subProbeResult = res;
+        showToast(res.summary, !res.ok, res.ok ? 2800 : 4000);
+        const box = container.querySelector('#sub-probe-result');
+        if (box) {
+          box.className = `cg-probe-box ${res.ok ? 'is-ok' : 'is-err'}`;
+          box.innerHTML = `<div class="cg-probe-summary">${esc(res.summary)}</div>${(res.lines || []).map((ln) => `<div class="cg-probe-line">${esc(ln)}</div>`).join('')}`;
+        }
+      } catch (err) {
+        showToast(`测试异常：${err?.message || err}`, true, 3600);
+      } finally {
+        if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '⚡ 对话探针测试'; }
+      }
     });
+    bind('#sub-open-logs', 'click', () => this.setTab('logs'));
     bind('#sub-run-now', 'click', () => {
       if (this.isSyncing) { showToast('当前正在同步中，请稍候或点顶部「取消同步」'); return; }
-      const prev = this.settings.recordMode;
-      this.settings.recordMode = 'sub_api';
-      this.triggerSync('manual').finally(() => { this.settings.recordMode = prev; this._updateHeaderMeta(); });
+      this.triggerSync('manual', { forceMode: 'sub_api' });
     });
 
     // 5. MVU
@@ -5227,8 +5758,8 @@ class ChronicleGrimoireApp {
       showToast('已恢复默认 MVU 规范');
     });
     bind('#mvu-copy-rule', 'click', async () => {
-      try { await getHostWin().navigator.clipboard.writeText(getEffectiveMvuRulePrompt(this.settings)); showToast('已复制完整 MVU 规范'); }
-      catch (_) { showToast('复制失败', true); }
+      const ok = await copyTextSafe(getEffectiveMvuRulePrompt(this.settings));
+      showToast(ok ? '已复制完整 MVU 规范' : '复制失败，请手动选中复制', !ok);
     });
 
     // 6. 悬浮书与收纳
@@ -5338,21 +5869,35 @@ class ChronicleGrimoireApp {
           const rawParsed = JSON.parse(await file.text());
           const parsed = stripDangerousKeys(rawParsed);
           if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.characters)) throw new Error('缺少 characters 数组');
-          if ((this.data?.characters?.length || 0) >= 2 && !hostConfirm(`确认导入备份（${parsed.characters.length} 位角色）？当前记录会自动存为快照以便随时回滚。`)) return;
-          pushChatSnapshot(this.data, '导入备份前');
-          const keptSnapshots = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
-          delete parsed._processedMvuHashes;
-          parsed._snapshots = keptSnapshots;
-          this.data = parsed;
-          ensureUserFirstAndNormalized(this.data);
-          saveChatData(this.data);
-          syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
-          syncMVUPromptInjection(this.settings, this.data);
-          this.archiveIndex = 0;
-          this.inventoryIndex = 0;
-          this.starSelectedId = this.data.characters[0]?.id || null;
-          showToast(`导入成功（${this.data.characters.length} 位角色，原档已存入快照）`);
-          this.render();
+          const doImport = () => {
+            pushChatSnapshot(this.data, '导入备份前');
+            const keptSnapshots = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+            const nextGen = (Number(this.data?._generation) || 0) + 1;
+            delete parsed._processedMvuHashes;
+            parsed._snapshots = keptSnapshots;
+            parsed._generation = nextGen;
+            parsed._revision = 0;
+            this.data = parsed;
+            ensureUserFirstAndNormalized(this.data);
+            saveChatData(this.data);
+            syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+            syncMVUPromptInjection(this.settings, this.data);
+            this.archiveIndex = 0;
+            this.inventoryIndex = 0;
+            this.starSelectedId = this.data.characters[0]?.id || null;
+            showToast(`导入成功（${this.data.characters.length} 位角色，原档已存入快照）`);
+            this.render();
+          };
+          if ((this.data?.characters?.length || 0) >= 2) {
+            this._confirmAction({
+              title: '确认导入备份？',
+              message: `即将导入 ${parsed.characters.length} 位角色。当前记录会先自动存为快照，以便随时回滚。`,
+              confirmLabel: '确认导入',
+              onConfirm: doImport,
+            });
+          } else {
+            doImport();
+          }
         } catch (err) { showToast(`导入失败：${err.message}`, true); }
       };
       inp.click();
@@ -5366,43 +5911,70 @@ class ChronicleGrimoireApp {
       showToast('📸 已创建当前记录快照');
     });
     bind('#snap-clear', 'click', () => {
-      if (!hostConfirm('确定清空当前聊天的所有历史快照吗？')) return;
-      clearChatSnapshots(this.data);
-      saveChatData(this.data);
-      this.render({ preserveScroll: true });
-      showToast('已清空快照列表');
+      this._confirmAction({
+        title: '清空全部历史快照？',
+        message: '此操作仅删除当前聊天的历史回滚快照，不会影响当前角色档案。',
+        confirmLabel: '确认清空',
+        danger: true,
+        onConfirm: () => {
+          clearChatSnapshots(this.data);
+          saveChatData(this.data);
+          this.render({ preserveScroll: true });
+          showToast('已清空快照列表');
+        },
+      });
     });
     container.querySelectorAll('[data-snap-restore]').forEach(btn => {
       btn.addEventListener('click', () => {
         const sid = btn.dataset.snapRestore;
-        if (!hostConfirm('确定回滚到此快照吗？当前状态会先自动留存一份备份快照。')) return;
-        const r = restoreChatSnapshot(this.data, sid, { keepBackup: true, backupReason: '回滚前备份' });
-        if (!r.ok || !r.data) { showToast(r.reason || '回滚失败', true); return; }
-        this.data = r.data;
-        saveChatData(this.data);
-        syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
-        syncMVUPromptInjection(this.settings, this.data);
-        this.archiveIndex = 0;
-        this.inventoryIndex = 0;
-        this.starSelectedId = this.data.characters[0]?.id || null;
-        this.render({ preserveScroll: true });
-        showToast(`↺ 已回滚至「${r.snapshot?.reason || '快照'}」`);
+        this._confirmAction({
+          title: '回滚到此快照？',
+          message: '当前状态会先自动留存一份「回滚前备份」快照，确认恢复到所选时间点吗？',
+          confirmLabel: '确认回滚',
+          onConfirm: () => {
+            const r = restoreChatSnapshot(this.data, sid, { keepBackup: true, backupReason: '回滚前备份' });
+            if (!r.ok || !r.data) { showToast(r.reason || '回滚失败', true); return; }
+            r.data._generation = Number(this.data?._generation || 0);
+            r.data._revision = Number(this.data?._revision || 0);
+            this.data = r.data;
+            saveChatData(this.data);
+            syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+            syncMVUPromptInjection(this.settings, this.data);
+            this._scheduleChatTagHide(60, true);
+            this.archiveIndex = 0;
+            this.inventoryIndex = 0;
+            this.starSelectedId = this.data.characters[0]?.id || null;
+            this.render({ preserveScroll: true });
+            showToast(`↺ 已回滚至「${r.snapshot?.reason || '快照'}」`);
+          },
+        });
       });
     });
     bind('#data-clear', 'click', () => {
-      if (!hostConfirm('确定重置当前聊天的记录册吗？此操作会清空当前角色（保留一份重置前快照以便撤销）。')) return;
-      pushChatSnapshot(this.data, '重置聊天前', getSTContext(), { force: true });
-      const keptSnaps = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
-      this.data = initEmptyChatDataFromST(getSTContext());
-      this.data._snapshots = keptSnaps;
-      saveChatData(this.data);
-      syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
-      syncMVUPromptInjection(this.settings, this.data);
-      this.archiveIndex = 0;
-      this.inventoryIndex = 0;
-      this.starSelectedId = this.data.characters[0]?.id || null;
-      showToast('已重置当前聊天记录册（可从快照回滚）');
-      this.render();
+      this._confirmAction({
+        title: '重置当前聊天的记录册？',
+        message: '此操作会清空当前全部角色（自动保留一份重置前快照以便撤销），并使所有在途异步同步自动作废。',
+        confirmLabel: '确认重置',
+        danger: true,
+        onConfirm: () => {
+          pushChatSnapshot(this.data, '重置聊天前', getSTContext(), { force: true });
+          const keptSnaps = Array.isArray(this.data._snapshots) ? this.data._snapshots : [];
+          const nextGen = (Number(this.data?._generation) || 0) + 1;
+          this.data = initEmptyChatDataFromST(getSTContext());
+          this.data._snapshots = keptSnaps;
+          this.data._generation = nextGen;
+          this.data._revision = 0;
+          saveChatData(this.data);
+          syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+          syncMVUPromptInjection(this.settings, this.data);
+          this._scheduleChatTagHide(60, true);
+          this.archiveIndex = 0;
+          this.inventoryIndex = 0;
+          this.starSelectedId = this.data.characters[0]?.id || null;
+          showToast('已重置当前聊天记录册（可从快照回滚）');
+          this.render();
+        },
+      });
     });
   }
 
@@ -5438,6 +6010,26 @@ class ChronicleGrimoireApp {
 
   _closeSubModal() {
     if (this.subModal) { this.subModal.remove(); this.subModal = null; }
+  }
+
+  /** 内联确认弹窗（彻底取代原生 window.confirm，适配移动端 WebView 与 TauriTavern） */
+  _confirmAction({ title = '确认操作', message = '', confirmLabel = '确认', danger = false, onConfirm } = {}) {
+    const bd = this._openSubModal({
+      title,
+      saveLabel: confirmLabel,
+      bodyHtml: `<div class="cg-hint-line" style="font-size:0.92em;line-height:1.68;color:var(--cg-text);margin:2px 0;">${esc(message)}</div>`,
+      onSave: () => {
+        onConfirm?.();
+      },
+    });
+    if (danger && bd) {
+      const saveBtn = bd.querySelector('[data-save]');
+      if (saveBtn) {
+        saveBtn.classList.remove('cg-btn-primary');
+        saveBtn.classList.add('cg-btn-danger');
+      }
+    }
+    return bd;
   }
 
   _openCharacterEditor(existingChar, focusSection = 'front') {
@@ -5571,24 +6163,27 @@ class ChronicleGrimoireApp {
         const name = v('name');
         if (!name) { showToast('姓名不能为空', true); return false; }
 
-        c.name = name; c.title = v('title'); c.gender = normalizeGender(v('gender'));
-        c.age = v('age'); c.height = v('height'); c.race = v('race');
-        c.personality = v('personality'); c.innerThoughts = v('innerThoughts');
-        c.mentalState = v('mentalState'); c.appearance = v('appearance');
-        c.outfit = v('outfit'); c.outfitComment = v('outfitComment'); c.background = v('background'); c.relationsSummary = v('relationsSummary');
+        // 按 ID 从当前最新 this.data 重新认领角色，防止编辑期间后台自动同步丢草稿
+        const target = isNew ? c : this.data.characters.find(x => x.id === c.id);
+        if (!target) { showToast(`角色「${c.name}」在编辑期间已被移除，无法保存`, true, 3200); return; }
+        target.name = name; target.title = v('title'); target.gender = normalizeGender(v('gender'));
+        target.age = v('age'); target.height = v('height'); target.race = v('race');
+        target.personality = v('personality'); target.innerThoughts = v('innerThoughts');
+        target.mentalState = v('mentalState'); target.appearance = v('appearance');
+        target.outfit = v('outfit'); target.outfitComment = v('outfitComment'); target.background = v('background'); target.relationsSummary = v('relationsSummary');
 
         const parseLines3 = (raw) => raw.split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => {
           const [a = '', b = '', d = ''] = l.split(/\s*[|｜]\s*/);
           return [a.trim(), b.trim(), d.trim()];
         });
-        c.powerSystem = {
+        target.powerSystem = {
           mode: v('ps_mode') === 'wealth' ? 'wealth' : 'supernatural',
           systemName: v('ps_systemName'),
           currentLevel: v('ps_currentLevel'),
           summary: v('ps_summary'),
           milestones: parseLines3(v('ps_milestones')).map(([time, stage, note]) => ({ time, stage, note })),
         };
-        c.fatefulEncounters = parseLines3(v('fatefulEncounters')).map(([targetName, scene, roast]) => ({ targetName, scene, roast }));
+        target.fatefulEncounters = parseLines3(v('fatefulEncounters')).map(([targetName, scene, roast]) => ({ targetName, scene, roast }));
 
         const validDraftPartners = draftPartners.filter(p => p.name && !/^(无|无对象|暂无)$/.test(p.name));
         for (const dp of validDraftPartners) {
@@ -5599,7 +6194,7 @@ class ChronicleGrimoireApp {
           }
           dp.count = num !== null ? `${num}次` : '1次';
         }
-        c.privateProfile = {
+        target.privateProfile = {
           partners: validDraftPartners.map(createEmptyPrivatePartner),
           preferences: v('pp_preferences'),
           weaknesses: v('pp_weaknesses'),
@@ -5611,16 +6206,16 @@ class ChronicleGrimoireApp {
             penis: v('pb_penis'), scrotum: v('pb_scrotum'),
           },
         };
-        c.updatedAt = Date.now();
+        target.updatedAt = Date.now();
         if (isNew) {
-          if (this.data.ignoredNames?.[c.name]) delete this.data.ignoredNames[c.name];
-          this.data.characters.push(c);
+          if (this.data.ignoredNames?.[target.name]) delete this.data.ignoredNames[target.name];
+          this.data.characters.push(target);
           this.archiveIndex = this.data.characters.length - 1;
           this.archiveFlipped = false;
         }
         saveChatData(this.data);
         this.render({ preserveScroll: !isNew });
-        showToast(isNew ? `已新建「${c.name}」` : `已保存「${c.name}」`);
+        showToast(isNew ? `已新建「${target.name}」` : `已保存「${target.name}」`);
       },
     });
 
@@ -5718,8 +6313,13 @@ class ChronicleGrimoireApp {
         const val = (n) => modal.querySelector(`[name="${n}"]`)?.value.trim() || '';
         const name = val('name');
         if (!name) { showToast('名称不能为空', true); return false; }
+        const liveChar = this.data.characters.find(x => x.id === charObj.id);
+        if (!liveChar) { showToast(`角色「${charObj.name}」已被移除，未能添加`, true); return; }
         const cat = val('cat');
-        charObj.inventory[cat] = charObj.inventory[cat] || [];
+        if (!liveChar.inventory || typeof liveChar.inventory !== 'object') {
+          liveChar.inventory = { clothing: [], equipment: [], items: [], props: [], skills: [] };
+        }
+        liveChar.inventory[cat] = liveChar.inventory[cat] || [];
         const newItem = { id: `it_${Date.now().toString(36)}`, name, qty: Math.max(1, Number(val('qty')) || 1), tag: val('tag'), desc: val('desc') };
         let replaced = [];
         if (cat === 'clothing' || cat === 'equipment') {
@@ -5728,16 +6328,17 @@ class ChronicleGrimoireApp {
           newItem.equipped = !!modal.querySelector('[name="equipped"]')?.checked;
           if (!newItem.equipped && newItem.tag === '穿戴中') newItem.tag = '';
         }
-        charObj.inventory[cat].push(newItem);
+        liveChar.inventory[cat].push(newItem);
         if (cat === 'clothing' || cat === 'equipment') {
           if (newItem.equipped) {
             newItem.equippedAt = Date.now() * 100;
-            replaced = enforceEquipExclusivity(charObj.inventory[cat], cat, charObj.inventory[cat].length - 1);
+            replaced = enforceEquipExclusivity(liveChar.inventory[cat], cat, liveChar.inventory[cat].length - 1);
           }
-          this._syncOutfitFromInventory(charObj, { refreshComment: true });
+          this._syncOutfitFromInventory(liveChar, { refreshComment: true });
         }
         saveChatData(this.data);
-        onDone?.();
+        if (liveChar === charObj) onDone?.();
+        else this.render({ preserveScroll: true });
         showToast(`已添加「${name}」${replaced.length ? `（自动卸下冲突：${replaced.join('、')}）` : ''}`, false, replaced.length ? 2800 : 2000);
       },
     });
@@ -5880,19 +6481,29 @@ class ChronicleGrimoireApp {
           nb.affinity = Math.min(nb.affinity, 98);
           nb.hostility = Math.min(nb.hostility, 98);
         }
-        if (isEdit) charObj.bonds[editIdx] = nb;
-        else charObj.bonds.push(nb);
+        const liveChar = this.data.characters.find(x => x.id === charObj.id);
+        if (!liveChar) { showToast(`角色「${charObj.name}」已被移除，未能保存关系`, true); return; }
+        liveChar.bonds = Array.isArray(liveChar.bonds) ? liveChar.bonds : [];
+        if (isEdit) {
+          let idx = liveChar.bonds.findIndex(x => (b.targetId && x.targetId === b.targetId) || (b.targetName && x.targetName === b.targetName));
+          if (idx === -1 && editIdx >= 0 && editIdx < liveChar.bonds.length) idx = editIdx;
+          if (idx >= 0) liveChar.bonds[idx] = nb;
+          else liveChar.bonds.push(nb);
+        } else {
+          liveChar.bonds.push(nb);
+        }
         if (emo.enabled && emo.enforceMathGuard) {
           reconcileAllBondsEmotionState(this.data, emo);
         }
-        charObj.updatedAt = Date.now();
+        liveChar.updatedAt = Date.now();
         saveChatData(this.data);
         syncGrimoireToHostVars(this.data, this.settings)
           .then(() => overrideHostBondVariables(this.data, this.settings))
-          .then((ov) => { if (ov?.count) saveChatData(this.data); })
+          .then((ov) => { if (ov?.count) saveChatData(this.data, { bumpRevision: false }); })
           .catch(() => {});
         syncMVUPromptInjection(this.settings, this.data);
-        onDone?.();
+        if (liveChar === charObj) onDone?.();
+        else this.render({ preserveScroll: true });
         showToast('已保存关系');
       },
     });
