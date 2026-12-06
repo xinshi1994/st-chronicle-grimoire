@@ -1,4 +1,4 @@
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.6
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.7
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
@@ -261,6 +261,13 @@ function createClosedBookMarkup(customCoverUrl = '') {
 
     <div class="cg-book-shadow"></div>
     <span class="cg-book-status-dot" title="同步状态"></span>
+    <button type="button" class="cg-book-stow-btn" data-cg-stow-btn title="贴边收纳悬浮书" aria-label="贴边收纳悬浮书">›</button>
+  </div>
+  <div class="cg-stow-tab" aria-hidden="true">
+    <span class="cg-stow-tab-grip"></span>
+    <span class="cg-stow-tab-star">✦</span>
+    <span class="cg-stow-tab-arrow">‹</span>
+    <span class="cg-stow-tab-dot"></span>
   </div>
   `;
 }
@@ -580,18 +587,34 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
   }
 
   let rafId = null;
+  let watchdogId = null;
+  let fadeTimerId = null;
   let cancelled = false;
+  let finished = false;
   let tilted = false;
   let swapped = false;
-  const t0 = performance.now();
+  let t0 = null;
+
+  const finishOnce = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    if (rafId) { win.cancelAnimationFrame(rafId); rafId = null; }
+    if (watchdogId) { win.clearTimeout(watchdogId); watchdogId = null; }
+    onComplete?.();
+    lowWrap.classList.add('is-fade-out');
+    fadeTimerId = win.setTimeout(() => stage.remove(), 200);
+  };
+
+  watchdogId = win.setTimeout(finishOnce, TOTAL_DUR + 320);
 
   win.requestAnimationFrame(() => {
     if (!cancelled) uprightWrap.classList.add('is-opened');
   });
 
   const tick = (now) => {
-    if (cancelled) return;
-    const elapsed = now - t0;
+    if (cancelled || finished) return;
+    if (t0 === null) t0 = now;
+    const elapsed = Math.max(0, now - t0);
 
     if (!tilted && elapsed >= 235) {
       tilted = true;
@@ -669,9 +692,7 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
     if (elapsed < TOTAL_DUR) {
       rafId = win.requestAnimationFrame(tick);
     } else {
-      onComplete?.();
-      lowWrap.classList.add('is-fade-out');
-      setTimeout(() => stage.remove(), 200);
+      finishOnce();
     }
   };
 
@@ -680,22 +701,27 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
   return () => {
     cancelled = true;
     if (rafId) win.cancelAnimationFrame(rafId);
+    if (watchdogId) win.clearTimeout(watchdogId);
+    if (fadeTimerId) win.clearTimeout(fadeTimerId);
+    anchorBtn.classList.remove('is-anim-hidden');
     stage.remove();
   };
 }
 
 // 计算悬浮书未缩放时的精确锚点（避免 is-hidden-for-modal 的 scale(0.9) 导致像素偏差）
-function getUnscaledBookRect(anchorBtn, settings) {
+function getUnscaledBookRect(anchorBtn, settings, win) {
   const size = Number(settings?.bookSize) || 84;
   const cw = Math.max(40, size * 0.72);
   const ch = Math.max(52, size * 0.92);
+  const vw = win?.innerWidth || 390;
+  const vh = win?.innerHeight || 720;
   const btnRect = anchorBtn.getBoundingClientRect();
-  const cx = btnRect.left + btnRect.width * 0.5;
-  const cy = btnRect.top + btnRect.height * 0.5;
-  // .cg-vintage-stage 有 translateX(-3px)
+  const valid = btnRect.width > 10 && btnRect.height > 10;
+  const cx = valid ? (btnRect.left + btnRect.width * 0.5) : (vw - size * 0.5 - 18);
+  const cy = valid ? (btnRect.top + btnRect.height * 0.5) : (vh - size * 0.5 - 112);
   return {
-    left: cx - cw * 0.5 - 3,
-    top: cy - ch * 0.5,
+    left: Math.min(Math.max(12, cx - cw * 0.5 - 3), Math.max(12, vw - cw - 12)),
+    top: Math.min(Math.max(24, cy - ch * 0.5), Math.max(24, vh - ch - 12)),
     width: cw,
     height: ch,
   };
@@ -706,7 +732,7 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   doc.getElementById('cg-book-flip-stage')?.remove();
 
   const customCoverUrl = settings?.customCoverUrl || '';
-  const bRect = getUnscaledBookRect(anchorBtn, settings);
+  const bRect = getUnscaledBookRect(anchorBtn, settings, win);
   const cw = bRect.width;
   const ch = bRect.height;
 
@@ -820,19 +846,34 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   }
 
   let rafId = null;
+  let watchdogId = null;
   let cancelled = false;
+  let finished = false;
   let stood = false;
   let shut = false;
   let sealed = false;
-  const t0 = performance.now();
+  let t0 = null;
+
+  const finishOnce = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    if (rafId) { win.cancelAnimationFrame(rafId); rafId = null; }
+    if (watchdogId) { win.clearTimeout(watchdogId); watchdogId = null; }
+    anchorBtn.classList.remove('is-anim-hidden', 'is-hidden-for-modal');
+    stage.remove();
+    onComplete?.();
+  };
+
+  watchdogId = win.setTimeout(finishOnce, TOTAL_DUR + 320);
 
   win.requestAnimationFrame(() => {
     if (!cancelled) lowWrap.classList.add('is-visible');
   });
 
   const tick = (now) => {
-    if (cancelled) return;
-    const elapsed = now - t0;
+    if (cancelled || finished) return;
+    if (t0 === null) t0 = now;
+    const elapsed = Math.max(0, now - t0);
 
     if (!stood) {
       if (ribbon) {
@@ -899,9 +940,7 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
     if (elapsed < TOTAL_DUR) {
       rafId = win.requestAnimationFrame(tick);
     } else {
-      anchorBtn.classList.remove('is-anim-hidden', 'is-hidden-for-modal');
-      stage.remove();
-      onComplete?.();
+      finishOnce();
     }
   };
 
@@ -910,12 +949,13 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   return () => {
     cancelled = true;
     if (rafId) win.cancelAnimationFrame(rafId);
+    if (watchdogId) win.clearTimeout(watchdogId);
     anchorBtn.classList.remove('is-anim-hidden');
     stage.remove();
   };
 }
 
-export function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
+export function mountFloatingBook({ container, settings, onOpen, onPositionChange, onStowChange }) {
   const doc = container?.ownerDocument || document;
   const win = doc.defaultView || window;
   const btn = doc.createElement('div');
@@ -924,7 +964,6 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   btn.setAttribute('role', 'button');
   btn.setAttribute('tabindex', '0');
   btn.setAttribute('aria-label', '打开星辉典籍记录册');
-  btn.title = '点击打开书本、向后倒下并快速翻页进入记录册（可拖拽移动）';
   btn.dataset.coverUrl = settings.customCoverUrl || '';
   btn.innerHTML = createClosedBookMarkup(settings.customCoverUrl || '');
 
@@ -933,23 +972,51 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
 
   let latestSettings = settings;
   let dragging = false;
+  let dragWasStowed = false;
   let moved = false;
   let opening = false;
   let cancelFlip = null;
+  let activePointerId = null;
   let startX = 0;
   let startY = 0;
   let origLeft = 0;
   let origTop = 0;
+  let edgeSnapSide = null;
 
   const stopAnim = () => {
     if (cancelFlip) { cancelFlip(); cancelFlip = null; }
+    doc.getElementById('cg-book-flip-stage')?.remove();
     btn.classList.remove('is-anim-hidden');
     opening = false;
   };
 
+  const resetDragState = () => {
+    dragging = false;
+    edgeSnapSide = null;
+    btn.classList.remove('is-dragging', 'is-edge-snap-left', 'is-edge-snap-right');
+    if (activePointerId !== null) {
+      try { btn.releasePointerCapture(activePointerId); } catch (_) {}
+      activePointerId = null;
+    }
+  };
+
+  const triggerStowFromCurrent = (forcedSide = null) => {
+    stopAnim();
+    resetDragState();
+    const rect = btn.getBoundingClientRect();
+    const vw = win.innerWidth || 390;
+    const vh = win.innerHeight || 720;
+    const valid = rect.width > 8 && rect.height > 8;
+    const side = forcedSide || (valid && (rect.left + rect.width * 0.5) < vw * 0.5 ? 'left' : 'right');
+    const cy = valid ? (rect.top + rect.height * 0.5 - 38) : (vh * 0.56);
+    const stowY = Math.round(Math.min(Math.max(48, cy), Math.max(48, vh - 110)));
+    onStowChange?.({ stowed: true, side, stowY, source: 'widget' });
+  };
+
   const triggerOpenWithUnfold = () => {
     if (opening) return;
-    if (latestSettings.bookOpenAnim === false) {
+    // 贴边收纳或完全隐藏状态下，或关闭动画开关时：直接平滑打开主窗
+    if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
       onOpen?.();
       return;
     }
@@ -963,28 +1030,50 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
       onComplete: () => {
         cancelFlip = null;
         onOpen?.();
-        setTimeout(() => { opening = false; }, 120);
+        win.setTimeout(() => { opening = false; }, 120);
       },
     });
   };
 
   const clampPos = (left, top) => {
-    const rect = btn.getBoundingClientRect();
-    const w = rect.width || latestSettings.bookSize || 84;
-    const h = rect.height || latestSettings.bookSize || 84;
-    const maxL = Math.max(8, win.innerWidth - w - 8);
-    const maxT = Math.max(8, win.innerHeight - h - 8);
+    const size = Number(latestSettings.bookSize) || 84;
+    const maxL = Math.max(4, win.innerWidth - size - 4);
+    const maxT = Math.max(8, win.innerHeight - size - 8);
     return {
-      left: Math.min(Math.max(8, left), maxL),
+      left: Math.min(Math.max(4, left), maxL),
       top: Math.min(Math.max(8, top), maxT),
     };
   };
 
+  const clampStowY = (top) => {
+    const h = 76;
+    const maxT = Math.max(36, win.innerHeight - h - 24);
+    return Math.min(Math.max(36, top), maxT);
+  };
+
+  const bindStowCornerBtn = () => {
+    const stowBtn = btn.querySelector('[data-cg-stow-btn]');
+    if (!stowBtn) return;
+    stowBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    stowBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerStowFromCurrent();
+    });
+  };
+  bindStowCornerBtn();
+
   const onPointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    if (opening) return;
+    if (e.target.closest?.('[data-cg-stow-btn]')) return;
+    if (opening || latestSettings.bookHidden) return;
     dragging = true;
+    dragWasStowed = !!latestSettings.bookStowed;
     moved = false;
+    edgeSnapSide = null;
+    activePointerId = e.pointerId;
     const rect = btn.getBoundingClientRect();
     startX = e.clientX;
     startY = e.clientY;
@@ -999,32 +1088,93 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) > 6) moved = true;
-    if (moved) {
-      const pos = clampPos(origLeft + dx, origTop + dy);
-      btn.style.left = `${pos.left}px`;
-      btn.style.top = `${pos.top}px`;
-      btn.style.right = 'auto';
+    if (!moved) return;
+
+    if (dragWasStowed) {
+      const side = latestSettings.bookStowSide === 'left' ? 'left' : 'right';
+      const nextY = clampStowY(origTop + dy);
+      btn.style.top = `${nextY}px`;
       btn.style.bottom = 'auto';
+      // 向屏幕内侧横向拖拉预览微探
+      const inward = side === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
+      const peek = Math.min(26, inward * 0.65);
+      btn.style.transform = `translateX(${side === 'left' ? peek : -peek}px)`;
+      return;
+    }
+
+    const pos = clampPos(origLeft + dx, origTop + dy);
+    btn.style.left = `${pos.left}px`;
+    btn.style.top = `${pos.top}px`;
+    btn.style.right = 'auto';
+    btn.style.bottom = 'auto';
+
+    if (latestSettings.bookEdgeAutoStow !== false) {
+      const size = Number(latestSettings.bookSize) || 84;
+      const nearLeft = pos.left <= 10;
+      const nearRight = pos.left >= (win.innerWidth - size - 10);
+      edgeSnapSide = nearLeft ? 'left' : (nearRight ? 'right' : null);
+      btn.classList.toggle('is-edge-snap-left', edgeSnapSide === 'left');
+      btn.classList.toggle('is-edge-snap-right', edgeSnapSide === 'right');
+    } else {
+      edgeSnapSide = null;
+      btn.classList.remove('is-edge-snap-left', 'is-edge-snap-right');
     }
   };
 
   const onPointerUp = (e) => {
     if (!dragging) return;
-    dragging = false;
-    btn.classList.remove('is-dragging');
-    try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
-    if (moved) {
-      const rect = btn.getBoundingClientRect();
-      onPositionChange?.({ x: Math.round(rect.left), y: Math.round(rect.top) });
-    } else {
+    const snap = edgeSnapSide;
+    const wasMoved = moved;
+    const wasStowed = dragWasStowed;
+    const dx = e.clientX - startX;
+    resetDragState();
+    btn.style.transform = '';
+
+    if (!wasMoved) {
       triggerOpenWithUnfold();
+      return;
     }
+
+    if (wasStowed) {
+      const side = latestSettings.bookStowSide === 'left' ? 'left' : 'right';
+      const inward = side === 'left' ? dx : -dx;
+      const rect = btn.getBoundingClientRect();
+      if (inward >= 36) {
+        // 向内拉出：取消收纳并把悬浮书放到顺手位置
+        const size = Number(latestSettings.bookSize) || 84;
+        const pos = clampPos(
+          side === 'left' ? 18 : (win.innerWidth - size - 18),
+          rect.top
+        );
+        onPositionChange?.({ x: Math.round(pos.left), y: Math.round(pos.top) });
+        onStowChange?.({ stowed: false, side, stowY: Math.round(rect.top), source: 'pullout' });
+      } else {
+        onStowChange?.({ stowed: true, side, stowY: Math.round(clampStowY(rect.top)), source: 'reposition' });
+      }
+      return;
+    }
+
+    if (snap && latestSettings.bookEdgeAutoStow !== false) {
+      triggerStowFromCurrent(snap);
+      return;
+    }
+
+    const rect = btn.getBoundingClientRect();
+    updateStowCornerDirection(btn, rect.left + rect.width * 0.5, win.innerWidth);
+    onPositionChange?.({ x: Math.round(rect.left), y: Math.round(rect.top) });
   };
 
   btn.addEventListener('pointerdown', onPointerDown);
   btn.addEventListener('pointermove', onPointerMove);
   btn.addEventListener('pointerup', onPointerUp);
   btn.addEventListener('pointercancel', onPointerUp);
+  btn.addEventListener('lostpointercapture', () => {
+    if (dragging) {
+      resetDragState();
+      btn.style.transform = '';
+      applyBookStyle(btn, latestSettings);
+    }
+  });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -1038,12 +1188,14 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
 
   return {
     el: btn,
+    stopAnim,
     update(newSettings) {
       latestSettings = newSettings;
       const nextCover = newSettings.customCoverUrl || '';
       if (btn.dataset.coverUrl !== nextCover) {
         btn.innerHTML = createClosedBookMarkup(nextCover);
         btn.dataset.coverUrl = nextCover;
+        bindStowCornerBtn();
       }
       applyBookStyle(btn, newSettings);
     },
@@ -1063,7 +1215,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     },
     triggerCloseShut(onDone) {
       stopAnim();
-      if (latestSettings.bookOpenAnim === false) {
+      if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
         btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
         onDone?.();
         return;
@@ -1083,6 +1235,7 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
     },
     destroy() {
       stopAnim();
+      resetDragState();
       win.removeEventListener('resize', onResize);
       win.removeEventListener('orientationchange', onResize);
       btn.remove();
@@ -1090,24 +1243,74 @@ export function mountFloatingBook({ container, settings, onOpen, onPositionChang
   };
 }
 
+function updateStowCornerDirection(el, centerX, viewW) {
+  const isLeft = centerX < (viewW || 390) * 0.5;
+  el.classList.toggle('is-near-left', isLeft);
+  const cornerBtn = el.querySelector('[data-cg-stow-btn]');
+  if (cornerBtn) cornerBtn.textContent = isLeft ? '‹' : '›';
+}
+
 function applyBookStyle(el, settings) {
+  const win = el?.ownerDocument?.defaultView || window;
+  const isMobile = win.innerWidth <= 720;
   const size = Number(settings.bookSize) || 84;
+  const isHidden = !!settings.bookHidden;
+  const isStowed = !isHidden && !!settings.bookStowed;
+  const side = settings.bookStowSide === 'left' ? 'left' : 'right';
+
+  el.classList.toggle('is-user-hidden', isHidden);
+  el.classList.toggle('is-stowed', isStowed);
+  el.classList.toggle('stow-left', isStowed && side === 'left');
+  el.classList.toggle('stow-right', isStowed && side === 'right');
+  el.classList.toggle('no-float', settings.bookFloat === false);
+  el.classList.toggle('no-glow', settings.bookGlow === false);
+  el.style.transform = '';
+
+  const arrowEl = el.querySelector('.cg-stow-tab-arrow');
+  if (arrowEl) arrowEl.textContent = side === 'left' ? '›' : '‹';
+
+  if (isHidden) {
+    el.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  el.removeAttribute('aria-hidden');
+
+  if (isStowed) {
+    el.style.width = '';
+    el.style.height = '';
+    el.title = '星辉典籍（已收纳）· 点击打开｜上下拖动调高度｜向内拖出恢复悬浮书';
+    const maxT = Math.max(36, win.innerHeight - 76 - 24);
+    const defaultY = Math.round(win.innerHeight * (isMobile ? 0.58 : 0.62));
+    const y = (typeof settings.bookStowY === 'number' && Number.isFinite(settings.bookStowY))
+      ? Math.min(Math.max(36, settings.bookStowY), maxT)
+      : Math.min(Math.max(36, defaultY), maxT);
+    el.style.top = `${y}px`;
+    el.style.bottom = 'auto';
+    if (side === 'left') {
+      el.style.left = '0px';
+      el.style.right = 'auto';
+    } else {
+      el.style.left = 'auto';
+      el.style.right = '0px';
+    }
+    return;
+  }
+
+  el.title = '点击打开星辉典籍（可拖拽移动，拖至屏幕边缘或点角标可贴边收纳）';
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.setProperty('--cg-book-size', `${size}px`);
-  el.classList.toggle('no-float', settings.bookFloat === false);
-  el.classList.toggle('no-glow', settings.bookGlow === false);
 
-  const win = el?.ownerDocument?.defaultView || window;
-  const isMobile = win.innerWidth <= 720;
   const activePos = (isMobile ? settings.bookPosMobile : settings.bookPosDesktop) || settings.bookPos;
   if (activePos && typeof activePos.x === 'number' && typeof activePos.y === 'number') {
     const maxL = Math.max(8, win.innerWidth - size - 8);
     const maxT = Math.max(8, win.innerHeight - size - 8);
-    el.style.left = `${Math.min(Math.max(8, activePos.x), maxL)}px`;
+    const clampedX = Math.min(Math.max(8, activePos.x), maxL);
+    el.style.left = `${clampedX}px`;
     el.style.top = `${Math.min(Math.max(8, activePos.y), maxT)}px`;
     el.style.right = 'auto';
     el.style.bottom = 'auto';
+    updateStowCornerDirection(el, clampedX + size * 0.5, win.innerWidth);
   } else {
     el.style.left = 'auto';
     el.style.top = 'auto';
@@ -1115,5 +1318,6 @@ function applyBookStyle(el, settings) {
     el.style.bottom = isMobile
       ? 'calc(96px + env(safe-area-inset-bottom, 0px))'
       : 'calc(112px + env(safe-area-inset-bottom, 0px))';
+    updateStowCornerDirection(el, win.innerWidth - 18 - size * 0.5, win.innerWidth);
   }
 }

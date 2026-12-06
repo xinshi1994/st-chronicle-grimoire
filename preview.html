@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <title>星辉典籍 · v1.2.6 — 独立交互预览</title>
+  <title>星辉典籍 · v1.2.7 — 独立交互预览</title>
   <style>
     html, body {
       margin: 0; padding: 0; min-height: 100vh;
@@ -52,8 +52,11 @@
       background: rgba(196, 68, 126, 0.24); color: #ffd9ec;
     }
     .demo-btn.is-pink:hover { background: rgba(196, 68, 126, 0.40); }
+    .demo-click-test {
+      margin-top: 12px; font-size: 12px; color: #a9d6b8;
+    }
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v1.2.6
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v1.2.7
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -311,6 +314,178 @@
   transition: none;
 }
 
+.cg-floating-book.is-user-hidden {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* 拖动贴边吸附预览光晕 */
+.cg-floating-book.is-edge-snap-right {
+  filter: drop-shadow(6px 0 12px rgba(235, 204, 140, 0.85));
+}
+.cg-floating-book.is-edge-snap-left {
+  filter: drop-shadow(-6px 0 12px rgba(235, 204, 140, 0.85));
+}
+
+/* 悬浮书角落微缩收纳按钮 */
+.cg-book-stow-btn {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(226, 196, 136, 0.72);
+  background: rgba(34, 14, 9, 0.90);
+  color: #f2d9a4;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 6;
+  opacity: 0;
+  transform: scale(0.86);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.16s ease;
+}
+
+.cg-floating-book.is-near-left .cg-book-stow-btn {
+  right: auto;
+  left: -3px;
+}
+
+.cg-floating-book:hover .cg-book-stow-btn,
+.cg-floating-book:focus-within .cg-book-stow-btn {
+  opacity: 0.94;
+  transform: scale(1);
+}
+
+.cg-book-stow-btn:hover {
+  background: rgba(98, 42, 24, 0.96);
+  color: #fff2d2;
+  transform: scale(1.1);
+}
+
+.cg-floating-book.is-dragging .cg-book-stow-btn,
+.cg-floating-book.is-stowed .cg-book-stow-btn {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .cg-book-stow-btn {
+    opacity: 0.56;
+    transform: scale(0.92);
+  }
+}
+
+/* 贴边收纳状态：纤细复古皮质暗金竖条书签 */
+.cg-stow-tab {
+  display: none;
+}
+
+.cg-floating-book.is-stowed {
+  width: 24px !important;
+  height: 76px !important;
+  opacity: 0.74;
+  transition: opacity 0.18s ease, transform 0.18s ease, width 0.18s ease;
+}
+
+.cg-floating-book.is-stowed:hover:not(.is-dragging) {
+  opacity: 1;
+  width: 29px !important;
+  transform: none;
+}
+
+.cg-floating-book.is-stowed.is-dragging {
+  opacity: 0.96;
+  transition: none;
+}
+
+.cg-floating-book.is-stowed .cg-book-scene {
+  display: none !important;
+}
+
+.cg-floating-book.is-stowed .cg-stow-tab {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: linear-gradient(180deg, #4b2319 0%, #371710 52%, #29100a 100%);
+  border: 1px solid rgba(220, 186, 122, 0.68);
+  color: #f0d7a0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 232, 188, 0.18);
+  pointer-events: none;
+}
+
+.cg-floating-book.is-stowed.stow-right .cg-stow-tab {
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+}
+
+.cg-floating-book.is-stowed.stow-left .cg-stow-tab {
+  border-left: none;
+  border-radius: 0 10px 10px 0;
+}
+
+.cg-stow-tab-grip {
+  width: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(224, 194, 134, 0.45);
+  box-shadow: 0 3px 0 rgba(224, 194, 134, 0.30);
+  margin-bottom: 4px;
+}
+
+.cg-stow-tab-star {
+  font-size: 11px;
+  line-height: 1;
+  color: #f2d598;
+  text-shadow: 0 0 5px rgba(232, 194, 118, 0.48);
+}
+
+.cg-stow-tab-arrow {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: rgba(240, 215, 160, 0.86);
+}
+
+.cg-stow-tab-dot {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.cg-floating-book.is-stowed.stow-left .cg-stow-tab-dot {
+  right: auto;
+  left: 4px;
+}
+
+.cg-floating-book.is-stowed[data-status="syncing"] .cg-stow-tab-dot {
+  opacity: 1; background: #68bfff; box-shadow: 0 0 6px #68bfff;
+  animation: cg-dot-blink 0.9s ease-in-out infinite;
+}
+.cg-floating-book.is-stowed[data-status="updated"] .cg-stow-tab-dot {
+  opacity: 1; background: #e7c98c; box-shadow: 0 0 5px #e7c98c;
+}
+.cg-floating-book.is-stowed[data-status="error"] .cg-stow-tab-dot {
+  opacity: 1; background: #ff5f74; box-shadow: 0 0 6px #ff5f74;
+}
+
 .cg-book-scene {
   position: relative;
   width: 100%;
@@ -515,11 +690,14 @@
 .cg-vb-line.is-short { width: 64%; }
 
 /* ---------- 统一等比三段展开过渡舞台 ---------- */
+.cg-book-flip-stage,
+.cg-book-flip-stage * {
+  pointer-events: none !important;
+}
 .cg-book-flip-stage {
   position: fixed;
   inset: 0;
   z-index: 9985;
-  pointer-events: none;
 }
 
 /* 第 1+2 段：直立打开 → 沿底边向后倒下 */
@@ -844,13 +1022,14 @@
   background: rgba(3, 7, 18, 0.72);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  display: flex;
+  display: none;
+  visibility: hidden;
   align-items: center;
   justify-content: center;
   padding: 26px 14px 16px;
   opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.26s ease;
+  pointer-events: none !important;
+  transition: opacity 0.24s ease;
   font-family: var(--cg-font);
   font-size: var(--cg-font-size);
   font-weight: var(--cg-font-weight);
@@ -862,9 +1041,28 @@
   box-sizing: border-box;
 }
 
+/* 关键防卡屏保护：弹窗未处于 is-open 时，禁止任何子元素（含正反面 3D 纸卡）拦截底层酒馆点击 */
+.cg-overlay:not(.is-open),
+.cg-overlay:not(.is-open) * {
+  pointer-events: none !important;
+}
+
+.cg-overlay:not(.is-open) .cg-deck-card,
+.cg-overlay:not(.is-open) .cg-stack-ghost {
+  animation: none !important;
+}
+
+.cg-overlay.is-entering {
+  display: flex;
+  visibility: visible;
+  opacity: 0;
+}
+
 .cg-overlay.is-open {
+  display: flex;
+  visibility: visible;
   opacity: 1;
-  pointer-events: auto;
+  pointer-events: auto !important;
 }
 
 /* 字体粗细全局联动 */
@@ -913,9 +1111,13 @@
 
 /* 关闭记录册时：视窗向内柔和折叠收拢，衔接右下角逆向合书动画 */
 .cg-overlay.is-closing {
+  display: flex;
+  visibility: visible;
   opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.28s cubic-bezier(0.36, 0, 0.66, 1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  pointer-events: none !important;
+  transition: opacity 0.24s cubic-bezier(0.36, 0, 0.66, 1);
 }
 
 .cg-overlay.is-closing .cg-book-shell {
@@ -2687,6 +2889,10 @@
     0 2px 6px rgba(0, 0, 0, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.85);
   z-index: 2;
+  pointer-events: none;
+}
+
+.cg-overlay.is-open .cg-card-front {
   pointer-events: auto;
 }
 
@@ -2743,7 +2949,7 @@
   pointer-events: none;
 }
 
-.cg-deck-card.is-flipped .cg-card-back {
+.cg-overlay.is-open .cg-deck-card.is-flipped .cg-card-back {
   pointer-events: auto;
 }
 
@@ -3020,7 +3226,7 @@
   line-height: 1.56;
 }
 
-/* 物品记录页：贴身内衣/内裤/纸尿布 专属柔和标识 & 缺漏提醒条 */
+/* 物品记录页：贴身内衣/内裤 专属柔和标识 & 缺漏提醒条 */
 .cg-card-badge-inner {
   color: #a63268;
   border-color: rgba(186, 64, 120, 0.36);
@@ -3250,6 +3456,8 @@
   .cg-inv-tray { padding: 9px; }
   .cg-book-header { padding: 8px 12px; }
   .cg-brand-meta { display: none; }
+  #cg-stow-label { display: none; }
+  #cg-btn-stow { padding: 5px 8px; }
   .cg-deck-wrapper { padding: 8px 8px 10px; }
   .cg-deck-stage { margin: 4px 18px 14px 8px; }
   .cg-stack-ghost-1 { transform: translate(6px, 6px) rotate(0.9deg) scale(0.986); }
@@ -3273,24 +3481,25 @@
 </head>
 <body>
   <div class="demo-backdrop">
-    <h1>✦ 星辉典籍 v1.2.6 · 独立预览</h1>
+    <h1>✦ 星辉典籍 v1.2.7 · 独立预览</h1>
     <p>
-      已升级<strong>双手容量槽位系统</strong>：<strong>允许双持单手武器（最多 2 把）</strong>，<strong>双手 / 成对双持武器占满双手不可再双持</strong>。
+      已修复<strong>关闭记录册后底层页面卡屏无法点击</strong>的问题、去掉<strong>婴幼儿纸尿布</strong>提示，并新增<strong>贴边收纳书签条 / 完全隐藏 / 扩展菜单集成</strong>。
     </p>
     <div class="demo-tips">
-      • <strong>林澈（单手双持 vs 成对双刃）</strong>：已持<code>秘银防身短匕</code>，点击<code>精钢伐木手斧</code>可直接<strong>双持</strong>；点击<code>黑曜双刃</code>（双持武器）会自动卸下全部单手武器与副手<br/>
-      • <strong>莱因哈特（双手剑 vs 单手双持 / 斧盾）</strong>：可先装<code>破甲精钢战斧</code> + <code>骑士配剑「银誓」</code>双持，再装<code>圣辉鸢形圆盾</code>会替换副手位武器；切回<code>霜断</code>双手剑会一次性卸下两把<br/>
-      • <strong>实时手部占用指示</strong>：装备分页顶部显示 <code>✋ 手部 0/2 ~ 2/2</code> 状态，双持卡片标注 <code>双持·主手 / 双持·副手</code><br/>
-      • <strong>段落着装概览与差异化评价</strong>：同步支持双持两把单手与成对双持武器描写，点击 <code>↻</code> 一并刷新
+      • <strong>防卡屏验证</strong>：打开「角色档案」后再点 <code>✕</code> 关闭，点击下方<code>底层可点测试</code>计数器，验证底层页面 100% 畅通无遮挡<br/>
+      • <strong>多方式收纳</strong>：点弹窗顶栏 <code>⇥ 收纳</code>、点悬浮书右上角 <code>›</code>、或将悬浮书<strong>拖至屏幕左/右边缘松手</strong>即可收拢为纤细半透明书签条<br/>
+      • <strong>书签条交互</strong>：单击直接打开｜上下拖动调高度｜<strong>向内侧拖出</strong>恢复完整悬浮书｜设置页可切「完全隐藏」<br/>
+      • <strong>清理提示</strong>：已移除服饰缺漏条、编辑框与提示词中所有「婴幼儿须记纸尿布」内容
     </div>
     <div class="demo-actions">
       <button class="demo-btn" onclick="window.__chronicleGrimoireApp?.floatingBook?.triggerUnfoldOpen()">📖 测试开合书动画</button>
-      <button class="demo-btn is-teal" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.inventoryIndex=0;a.inventoryFilter='equipment';a.open('inventory');})()">🗡 林澈单手双持</button>
-      <button class="demo-btn is-teal" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.inventoryIndex=3;a.inventoryFilter='equipment';a.open('inventory');})()">⚔ 莱因哈特双手互斥</button>
-      <button class="demo-btn is-teal" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.inventoryIndex=2;a.inventoryFilter='equipment';a.open('inventory');})()">🌹 绯夜双匕测试</button>
-      <button class="demo-btn is-pink" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.diaryCharId='char_sheryl';a.open('diary');})()">✒ 日记评论区</button>
+      <button class="demo-btn is-teal" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.setBookDisplayMode(a.settings.bookStowed?'float':'stowed');})()">📌 切换贴边收纳</button>
       <button class="demo-btn" onclick="window.__chronicleGrimoireApp?.open('archive')">◈ 角色档案</button>
+      <button class="demo-btn is-teal" onclick="(function(){const a=window.__chronicleGrimoireApp;if(!a)return;a.inventoryIndex=0;a.inventoryFilter='clothing';a.open('inventory');})()">👗 穿着服饰</button>
+      <button class="demo-btn" onclick="window.__chronicleGrimoireApp?.open('settings')">⚙ 悬浮书设置</button>
+      <button class="demo-btn is-pink" onclick="(function(b){const n=(Number(b.dataset.n)||0)+1;b.dataset.n=n;const o=document.getElementById('click-ok');if(o)o.textContent='✓ 底层页面正常响应点击（已点 '+n+' 次）';})(this)">🖱 底层可点测试</button>
     </div>
+    <div class="demo-click-test" id="click-ok">打开并关闭记录册后，可点击上方「底层可点测试」确认无隐形遮挡</div>
   </div>
   <script>
 (function(){
@@ -3307,7 +3516,7 @@ try {
 } catch (_) {}
 
 /* ===== prompts.js ===== */
-// prompts.js — v1.2.6 提示词模板（两阶段防污染读取 + 人设主角优先 + 正面重构 + 背面私密档案）
+// prompts.js — v1.2.7 提示词模板（两阶段防污染读取 + 人设主角优先 + 正面重构 + 背面私密档案）
 
 const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -3352,7 +3561,7 @@ function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 'detail
   return `${base}\n\n${block}`;
 }
 
-const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2.6]
+const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2.7]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -3379,7 +3588,6 @@ const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2
    - outfit（当前着装概览）与 inventory.clothing（穿着服饰）**必须逐件独立拆分每一件穿戴衣物**（外套/披肩、上衣、下装/裙装、饰品），**并且强制单独记录「贴身内衣/内裤」「鞋」「袜」**：
      * **女性角色**：必须登记上身内衣（文胸/抹胸/裹胸/肚兜/运动内衣等，tag 填 "贴身内衣"）与下身内裤（三角裤/蕾丝内裤/平角裤/亵裤等，tag 填 "贴身内裤"）；若明确未穿，必须写入「未穿内衣（真空）」「未穿内裤（真空）」。
      * **男性角色**：必须登记内裤（平角裤/三角裤/四角裤/亵裤等，tag 填 "贴身内裤"；若有贴身背心/汗衫一并记为 "贴身内衣"）；明确未穿须标注「未穿内裤（真空）」。
-     * **婴幼儿角色**：**必须登记纸尿布 / 尿布 / 尿戒子 / 肚兜等贴身护理衣物**（tag 填 "纸尿布"），严禁省略。
      * **鞋与袜（必须分开两条独立记录）**：必须分别登记鞋（皮鞋/短靴/高跟鞋/运动鞋/草鞋等，tag 填 "鞋履"；赤脚须写「赤脚（未穿鞋）」）与袜（丝袜/过膝袜/长袜/短袜/棉袜等，tag 填 "袜类"；光脚未穿须写「未穿袜（裸足）」）。
      * clothing 与 equipment 条目支持布尔字段 equipped（true=穿戴中，false=已卸下/备用收纳，默认 true）与可选槽位 slot（同部位严禁同时 equipped: true，如不能同时穿两件外套、不能同时穿连衣裙与上衣/下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把，或 1 单手 + 1 副手 offhand；双手武器或成对双持武器 weapon_2h 占满双手，严禁再与其他任何武器或盾牌双持）。
      * outfit **必须写成一段自然流畅的着装描写**（结合材质、剪裁、层次、贴身衣物、鞋袜与手持装备，严禁写成顿号罗列名称清单）；outfitComment 必须严格贴合该角色独特性格、口癖与身份写成第一人称评价或吐槽，不同角色绝不可雷同。
@@ -3411,7 +3619,7 @@ const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2
         "milestones": [{ "time": "天启三年冬", "stage": "炼气九层 → 筑基初期", "note": "闭关七日服下筑基丹突破" }]
       },
       "appearance": "整体面容模样 + 穿着状态下的身材体格描述",
-      "outfit": "用一段流畅自然的话描写当前实际穿戴的外装、鞋袜、贴身内衣内裤（或婴幼儿纸尿布）与武器装备，勿用顿号堆砌名称",
+      "outfit": "用一段流畅自然的话描写当前实际穿戴的外装、鞋袜、贴身内衣内裤与武器装备，勿用顿号堆砌名称",
       "outfitComment": "角色第一人称对自己当前着装与装备的评价或吐槽（20-55字）",
       "background": "背景故事",
       "relationsSummary": "关系概述",
@@ -3441,8 +3649,8 @@ const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v1.2
       "inventory": {
         "clothing": [
           {"name": "外装/上衣/下装（逐件拆分）", "qty": 1, "tag": "穿戴中", "desc": "颜色、材质与款式"},
-          {"name": "淡蓝蕾丝边棉质文胸", "qty": 1, "tag": "贴身内衣", "desc": "女性必填（未穿写真空；婴幼儿记纸尿布/肚兜）"},
-          {"name": "淡蓝棉质三角内裤", "qty": 1, "tag": "贴身内裤", "desc": "男女必填（未穿写真空；婴幼儿记纸尿布）"},
+          {"name": "淡蓝蕾丝边棉质文胸", "qty": 1, "tag": "贴身内衣", "desc": "女性必填（未穿写真空）"},
+          {"name": "淡蓝棉质三角内裤", "qty": 1, "tag": "贴身内裤", "desc": "男女必填（未穿写真空）"},
           {"name": "白色棉质中筒袜", "qty": 1, "tag": "袜类", "desc": "独立必填（未穿写「未穿袜（裸足）」）"},
           {"name": "复古低跟小皮鞋", "qty": 1, "tag": "鞋履", "desc": "独立必填（赤脚写「赤脚（未穿鞋）」）"}
         ],
@@ -3503,7 +3711,7 @@ const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度档案�
      * 扶她/其他：按实际填写
 8. **思维链优先**：若含 <思维链>，优先用于提取 innerThoughts、mentalState、bonds[].comment 与 privateProfile.partners[].psychology / abilityRoast。
 9. **随身名录五分类与穿着服饰铁律（严禁偷懒）**：user_only 仅填 user 的 inventory；all 填所有目标角色的 inventory（五个独立栏目：clothing 穿着服饰 / equipment 武器装备 / items 随身物品 / props 特殊道具 / skills 持有技能；刀剑枪械铠甲护具暗器请归入 equipment）。
-   - **所有角色的 outfit 及 inventory.clothing 必须逐件拆分，强制包含贴身内衣/内裤、鞋与袜**：女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**婴幼儿必填纸尿布 / 尿布**（tag 填 "纸尿布"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。明确未穿须写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」，正文未明写则按世界观、年龄与性格合理推断补全颜色、材质与款式，严禁漏记。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
+   - **所有角色的 outfit 及 inventory.clothing 必须逐件拆分，强制包含贴身内衣/内裤、鞋与袜**：女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。明确未穿须写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」，正文未明写则按世界观、年龄与性格合理推断补全颜色、材质与款式，严禁漏记。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
 10. **羁绊星图**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
 
 输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。`;
@@ -3624,7 +3832,7 @@ function buildOutfitCommentPrompt({
 }) {
   const pronoun = character.gender === '男' ? '他' : character.gender === '女' ? '她' : '对方';
   const systemPrompt = `你是「星辉典籍」角色着装描写与台词生成器。请为角色「${character.name}」同时生成：
-1. "outfit"：用**第三人称（${pronoun}）**写**一段流畅、有画面感的中文描写**（55-130 字），按由外到内、由上到下的自然层次描绘此刻实际穿戴的服饰（含材质、色泽、剪裁细节、贴身内衣内裤/纸尿布、袜类与鞋履）以及佩戴/手持的武器装备。**严禁单纯用顿号罗列装备名称清单**！若未穿外装、真空、赤脚、仅着内衣或全裸，也须自然准确地描写出来。
+1. "outfit"：用**第三人称（${pronoun}）**写**一段流畅、有画面感的中文描写**（55-130 字），按由外到内、由上到下的自然层次描绘此刻实际穿戴的服饰（含材质、色泽、剪裁细节、贴身内衣内裤、袜类与鞋履）以及佩戴/手持的武器装备。**严禁单纯用顿号罗列装备名称清单**！若未穿外装、真空、赤脚、仅着内衣或全裸，也须自然准确地描写出来。
 2. "comment"：完全代入角色「${character.name}」的**第一人称**，结合其独特**性格、身份、年龄、种族特征、当下心境与说话口癖**，对自己此刻这身搭配说一句鲜活的评价或吐槽（22-65 字，不要带外层引号）。**不同性格的角色语气必须截然不同**，严禁写出千篇一律的套话，也不要重复上次评价或与其他角色雷同。
 
 只输出纯 JSON：
@@ -3660,7 +3868,7 @@ function buildOutfitCommentPrompt({
 }
 
 /* ===== book-widget.js ===== */
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.6
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v1.2.7
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
@@ -3923,6 +4131,13 @@ function createClosedBookMarkup(customCoverUrl = '') {
 
     <div class="cg-book-shadow"></div>
     <span class="cg-book-status-dot" title="同步状态"></span>
+    <button type="button" class="cg-book-stow-btn" data-cg-stow-btn title="贴边收纳悬浮书" aria-label="贴边收纳悬浮书">›</button>
+  </div>
+  <div class="cg-stow-tab" aria-hidden="true">
+    <span class="cg-stow-tab-grip"></span>
+    <span class="cg-stow-tab-star">✦</span>
+    <span class="cg-stow-tab-arrow">‹</span>
+    <span class="cg-stow-tab-dot"></span>
   </div>
   `;
 }
@@ -4242,18 +4457,34 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
   }
 
   let rafId = null;
+  let watchdogId = null;
+  let fadeTimerId = null;
   let cancelled = false;
+  let finished = false;
   let tilted = false;
   let swapped = false;
-  const t0 = performance.now();
+  let t0 = null;
+
+  const finishOnce = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    if (rafId) { win.cancelAnimationFrame(rafId); rafId = null; }
+    if (watchdogId) { win.clearTimeout(watchdogId); watchdogId = null; }
+    onComplete?.();
+    lowWrap.classList.add('is-fade-out');
+    fadeTimerId = win.setTimeout(() => stage.remove(), 200);
+  };
+
+  watchdogId = win.setTimeout(finishOnce, TOTAL_DUR + 320);
 
   win.requestAnimationFrame(() => {
     if (!cancelled) uprightWrap.classList.add('is-opened');
   });
 
   const tick = (now) => {
-    if (cancelled) return;
-    const elapsed = now - t0;
+    if (cancelled || finished) return;
+    if (t0 === null) t0 = now;
+    const elapsed = Math.max(0, now - t0);
 
     if (!tilted && elapsed >= 235) {
       tilted = true;
@@ -4331,9 +4562,7 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
     if (elapsed < TOTAL_DUR) {
       rafId = win.requestAnimationFrame(tick);
     } else {
-      onComplete?.();
-      lowWrap.classList.add('is-fade-out');
-      setTimeout(() => stage.remove(), 200);
+      finishOnce();
     }
   };
 
@@ -4342,22 +4571,27 @@ function playOpenTiltFlip({ doc, win, anchorBtn, customCoverUrl, onComplete }) {
   return () => {
     cancelled = true;
     if (rafId) win.cancelAnimationFrame(rafId);
+    if (watchdogId) win.clearTimeout(watchdogId);
+    if (fadeTimerId) win.clearTimeout(fadeTimerId);
+    anchorBtn.classList.remove('is-anim-hidden');
     stage.remove();
   };
 }
 
 // 计算悬浮书未缩放时的精确锚点（避免 is-hidden-for-modal 的 scale(0.9) 导致像素偏差）
-function getUnscaledBookRect(anchorBtn, settings) {
+function getUnscaledBookRect(anchorBtn, settings, win) {
   const size = Number(settings?.bookSize) || 84;
   const cw = Math.max(40, size * 0.72);
   const ch = Math.max(52, size * 0.92);
+  const vw = win?.innerWidth || 390;
+  const vh = win?.innerHeight || 720;
   const btnRect = anchorBtn.getBoundingClientRect();
-  const cx = btnRect.left + btnRect.width * 0.5;
-  const cy = btnRect.top + btnRect.height * 0.5;
-  // .cg-vintage-stage 有 translateX(-3px)
+  const valid = btnRect.width > 10 && btnRect.height > 10;
+  const cx = valid ? (btnRect.left + btnRect.width * 0.5) : (vw - size * 0.5 - 18);
+  const cy = valid ? (btnRect.top + btnRect.height * 0.5) : (vh - size * 0.5 - 112);
   return {
-    left: cx - cw * 0.5 - 3,
-    top: cy - ch * 0.5,
+    left: Math.min(Math.max(12, cx - cw * 0.5 - 3), Math.max(12, vw - cw - 12)),
+    top: Math.min(Math.max(24, cy - ch * 0.5), Math.max(24, vh - ch - 12)),
     width: cw,
     height: ch,
   };
@@ -4368,7 +4602,7 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   doc.getElementById('cg-book-flip-stage')?.remove();
 
   const customCoverUrl = settings?.customCoverUrl || '';
-  const bRect = getUnscaledBookRect(anchorBtn, settings);
+  const bRect = getUnscaledBookRect(anchorBtn, settings, win);
   const cw = bRect.width;
   const ch = bRect.height;
 
@@ -4482,19 +4716,34 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   }
 
   let rafId = null;
+  let watchdogId = null;
   let cancelled = false;
+  let finished = false;
   let stood = false;
   let shut = false;
   let sealed = false;
-  const t0 = performance.now();
+  let t0 = null;
+
+  const finishOnce = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    if (rafId) { win.cancelAnimationFrame(rafId); rafId = null; }
+    if (watchdogId) { win.clearTimeout(watchdogId); watchdogId = null; }
+    anchorBtn.classList.remove('is-anim-hidden', 'is-hidden-for-modal');
+    stage.remove();
+    onComplete?.();
+  };
+
+  watchdogId = win.setTimeout(finishOnce, TOTAL_DUR + 320);
 
   win.requestAnimationFrame(() => {
     if (!cancelled) lowWrap.classList.add('is-visible');
   });
 
   const tick = (now) => {
-    if (cancelled) return;
-    const elapsed = now - t0;
+    if (cancelled || finished) return;
+    if (t0 === null) t0 = now;
+    const elapsed = Math.max(0, now - t0);
 
     if (!stood) {
       if (ribbon) {
@@ -4561,9 +4810,7 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
     if (elapsed < TOTAL_DUR) {
       rafId = win.requestAnimationFrame(tick);
     } else {
-      anchorBtn.classList.remove('is-anim-hidden', 'is-hidden-for-modal');
-      stage.remove();
-      onComplete?.();
+      finishOnce();
     }
   };
 
@@ -4572,12 +4819,13 @@ function playCloseTiltShut({ doc, win, anchorBtn, settings, onComplete }) {
   return () => {
     cancelled = true;
     if (rafId) win.cancelAnimationFrame(rafId);
+    if (watchdogId) win.clearTimeout(watchdogId);
     anchorBtn.classList.remove('is-anim-hidden');
     stage.remove();
   };
 }
 
-function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
+function mountFloatingBook({ container, settings, onOpen, onPositionChange, onStowChange }) {
   const doc = container?.ownerDocument || document;
   const win = doc.defaultView || window;
   const btn = doc.createElement('div');
@@ -4586,7 +4834,6 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
   btn.setAttribute('role', 'button');
   btn.setAttribute('tabindex', '0');
   btn.setAttribute('aria-label', '打开星辉典籍记录册');
-  btn.title = '点击打开书本、向后倒下并快速翻页进入记录册（可拖拽移动）';
   btn.dataset.coverUrl = settings.customCoverUrl || '';
   btn.innerHTML = createClosedBookMarkup(settings.customCoverUrl || '');
 
@@ -4595,23 +4842,51 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
 
   let latestSettings = settings;
   let dragging = false;
+  let dragWasStowed = false;
   let moved = false;
   let opening = false;
   let cancelFlip = null;
+  let activePointerId = null;
   let startX = 0;
   let startY = 0;
   let origLeft = 0;
   let origTop = 0;
+  let edgeSnapSide = null;
 
   const stopAnim = () => {
     if (cancelFlip) { cancelFlip(); cancelFlip = null; }
+    doc.getElementById('cg-book-flip-stage')?.remove();
     btn.classList.remove('is-anim-hidden');
     opening = false;
   };
 
+  const resetDragState = () => {
+    dragging = false;
+    edgeSnapSide = null;
+    btn.classList.remove('is-dragging', 'is-edge-snap-left', 'is-edge-snap-right');
+    if (activePointerId !== null) {
+      try { btn.releasePointerCapture(activePointerId); } catch (_) {}
+      activePointerId = null;
+    }
+  };
+
+  const triggerStowFromCurrent = (forcedSide = null) => {
+    stopAnim();
+    resetDragState();
+    const rect = btn.getBoundingClientRect();
+    const vw = win.innerWidth || 390;
+    const vh = win.innerHeight || 720;
+    const valid = rect.width > 8 && rect.height > 8;
+    const side = forcedSide || (valid && (rect.left + rect.width * 0.5) < vw * 0.5 ? 'left' : 'right');
+    const cy = valid ? (rect.top + rect.height * 0.5 - 38) : (vh * 0.56);
+    const stowY = Math.round(Math.min(Math.max(48, cy), Math.max(48, vh - 110)));
+    onStowChange?.({ stowed: true, side, stowY, source: 'widget' });
+  };
+
   const triggerOpenWithUnfold = () => {
     if (opening) return;
-    if (latestSettings.bookOpenAnim === false) {
+    // 贴边收纳或完全隐藏状态下，或关闭动画开关时：直接平滑打开主窗
+    if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
       onOpen?.();
       return;
     }
@@ -4625,28 +4900,50 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
       onComplete: () => {
         cancelFlip = null;
         onOpen?.();
-        setTimeout(() => { opening = false; }, 120);
+        win.setTimeout(() => { opening = false; }, 120);
       },
     });
   };
 
   const clampPos = (left, top) => {
-    const rect = btn.getBoundingClientRect();
-    const w = rect.width || latestSettings.bookSize || 84;
-    const h = rect.height || latestSettings.bookSize || 84;
-    const maxL = Math.max(8, win.innerWidth - w - 8);
-    const maxT = Math.max(8, win.innerHeight - h - 8);
+    const size = Number(latestSettings.bookSize) || 84;
+    const maxL = Math.max(4, win.innerWidth - size - 4);
+    const maxT = Math.max(8, win.innerHeight - size - 8);
     return {
-      left: Math.min(Math.max(8, left), maxL),
+      left: Math.min(Math.max(4, left), maxL),
       top: Math.min(Math.max(8, top), maxT),
     };
   };
 
+  const clampStowY = (top) => {
+    const h = 76;
+    const maxT = Math.max(36, win.innerHeight - h - 24);
+    return Math.min(Math.max(36, top), maxT);
+  };
+
+  const bindStowCornerBtn = () => {
+    const stowBtn = btn.querySelector('[data-cg-stow-btn]');
+    if (!stowBtn) return;
+    stowBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    stowBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerStowFromCurrent();
+    });
+  };
+  bindStowCornerBtn();
+
   const onPointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    if (opening) return;
+    if (e.target.closest?.('[data-cg-stow-btn]')) return;
+    if (opening || latestSettings.bookHidden) return;
     dragging = true;
+    dragWasStowed = !!latestSettings.bookStowed;
     moved = false;
+    edgeSnapSide = null;
+    activePointerId = e.pointerId;
     const rect = btn.getBoundingClientRect();
     startX = e.clientX;
     startY = e.clientY;
@@ -4661,32 +4958,93 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!moved && Math.hypot(dx, dy) > 6) moved = true;
-    if (moved) {
-      const pos = clampPos(origLeft + dx, origTop + dy);
-      btn.style.left = `${pos.left}px`;
-      btn.style.top = `${pos.top}px`;
-      btn.style.right = 'auto';
+    if (!moved) return;
+
+    if (dragWasStowed) {
+      const side = latestSettings.bookStowSide === 'left' ? 'left' : 'right';
+      const nextY = clampStowY(origTop + dy);
+      btn.style.top = `${nextY}px`;
       btn.style.bottom = 'auto';
+      // 向屏幕内侧横向拖拉预览微探
+      const inward = side === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
+      const peek = Math.min(26, inward * 0.65);
+      btn.style.transform = `translateX(${side === 'left' ? peek : -peek}px)`;
+      return;
+    }
+
+    const pos = clampPos(origLeft + dx, origTop + dy);
+    btn.style.left = `${pos.left}px`;
+    btn.style.top = `${pos.top}px`;
+    btn.style.right = 'auto';
+    btn.style.bottom = 'auto';
+
+    if (latestSettings.bookEdgeAutoStow !== false) {
+      const size = Number(latestSettings.bookSize) || 84;
+      const nearLeft = pos.left <= 10;
+      const nearRight = pos.left >= (win.innerWidth - size - 10);
+      edgeSnapSide = nearLeft ? 'left' : (nearRight ? 'right' : null);
+      btn.classList.toggle('is-edge-snap-left', edgeSnapSide === 'left');
+      btn.classList.toggle('is-edge-snap-right', edgeSnapSide === 'right');
+    } else {
+      edgeSnapSide = null;
+      btn.classList.remove('is-edge-snap-left', 'is-edge-snap-right');
     }
   };
 
   const onPointerUp = (e) => {
     if (!dragging) return;
-    dragging = false;
-    btn.classList.remove('is-dragging');
-    try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
-    if (moved) {
-      const rect = btn.getBoundingClientRect();
-      onPositionChange?.({ x: Math.round(rect.left), y: Math.round(rect.top) });
-    } else {
+    const snap = edgeSnapSide;
+    const wasMoved = moved;
+    const wasStowed = dragWasStowed;
+    const dx = e.clientX - startX;
+    resetDragState();
+    btn.style.transform = '';
+
+    if (!wasMoved) {
       triggerOpenWithUnfold();
+      return;
     }
+
+    if (wasStowed) {
+      const side = latestSettings.bookStowSide === 'left' ? 'left' : 'right';
+      const inward = side === 'left' ? dx : -dx;
+      const rect = btn.getBoundingClientRect();
+      if (inward >= 36) {
+        // 向内拉出：取消收纳并把悬浮书放到顺手位置
+        const size = Number(latestSettings.bookSize) || 84;
+        const pos = clampPos(
+          side === 'left' ? 18 : (win.innerWidth - size - 18),
+          rect.top
+        );
+        onPositionChange?.({ x: Math.round(pos.left), y: Math.round(pos.top) });
+        onStowChange?.({ stowed: false, side, stowY: Math.round(rect.top), source: 'pullout' });
+      } else {
+        onStowChange?.({ stowed: true, side, stowY: Math.round(clampStowY(rect.top)), source: 'reposition' });
+      }
+      return;
+    }
+
+    if (snap && latestSettings.bookEdgeAutoStow !== false) {
+      triggerStowFromCurrent(snap);
+      return;
+    }
+
+    const rect = btn.getBoundingClientRect();
+    updateStowCornerDirection(btn, rect.left + rect.width * 0.5, win.innerWidth);
+    onPositionChange?.({ x: Math.round(rect.left), y: Math.round(rect.top) });
   };
 
   btn.addEventListener('pointerdown', onPointerDown);
   btn.addEventListener('pointermove', onPointerMove);
   btn.addEventListener('pointerup', onPointerUp);
   btn.addEventListener('pointercancel', onPointerUp);
+  btn.addEventListener('lostpointercapture', () => {
+    if (dragging) {
+      resetDragState();
+      btn.style.transform = '';
+      applyBookStyle(btn, latestSettings);
+    }
+  });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -4700,12 +5058,14 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
 
   return {
     el: btn,
+    stopAnim,
     update(newSettings) {
       latestSettings = newSettings;
       const nextCover = newSettings.customCoverUrl || '';
       if (btn.dataset.coverUrl !== nextCover) {
         btn.innerHTML = createClosedBookMarkup(nextCover);
         btn.dataset.coverUrl = nextCover;
+        bindStowCornerBtn();
       }
       applyBookStyle(btn, newSettings);
     },
@@ -4725,7 +5085,7 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
     },
     triggerCloseShut(onDone) {
       stopAnim();
-      if (latestSettings.bookOpenAnim === false) {
+      if (latestSettings.bookOpenAnim === false || latestSettings.bookStowed || latestSettings.bookHidden) {
         btn.classList.remove('is-hidden-for-modal', 'is-anim-hidden');
         onDone?.();
         return;
@@ -4745,6 +5105,7 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
     },
     destroy() {
       stopAnim();
+      resetDragState();
       win.removeEventListener('resize', onResize);
       win.removeEventListener('orientationchange', onResize);
       btn.remove();
@@ -4752,24 +5113,74 @@ function mountFloatingBook({ container, settings, onOpen, onPositionChange }) {
   };
 }
 
+function updateStowCornerDirection(el, centerX, viewW) {
+  const isLeft = centerX < (viewW || 390) * 0.5;
+  el.classList.toggle('is-near-left', isLeft);
+  const cornerBtn = el.querySelector('[data-cg-stow-btn]');
+  if (cornerBtn) cornerBtn.textContent = isLeft ? '‹' : '›';
+}
+
 function applyBookStyle(el, settings) {
+  const win = el?.ownerDocument?.defaultView || window;
+  const isMobile = win.innerWidth <= 720;
   const size = Number(settings.bookSize) || 84;
+  const isHidden = !!settings.bookHidden;
+  const isStowed = !isHidden && !!settings.bookStowed;
+  const side = settings.bookStowSide === 'left' ? 'left' : 'right';
+
+  el.classList.toggle('is-user-hidden', isHidden);
+  el.classList.toggle('is-stowed', isStowed);
+  el.classList.toggle('stow-left', isStowed && side === 'left');
+  el.classList.toggle('stow-right', isStowed && side === 'right');
+  el.classList.toggle('no-float', settings.bookFloat === false);
+  el.classList.toggle('no-glow', settings.bookGlow === false);
+  el.style.transform = '';
+
+  const arrowEl = el.querySelector('.cg-stow-tab-arrow');
+  if (arrowEl) arrowEl.textContent = side === 'left' ? '›' : '‹';
+
+  if (isHidden) {
+    el.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  el.removeAttribute('aria-hidden');
+
+  if (isStowed) {
+    el.style.width = '';
+    el.style.height = '';
+    el.title = '星辉典籍（已收纳）· 点击打开｜上下拖动调高度｜向内拖出恢复悬浮书';
+    const maxT = Math.max(36, win.innerHeight - 76 - 24);
+    const defaultY = Math.round(win.innerHeight * (isMobile ? 0.58 : 0.62));
+    const y = (typeof settings.bookStowY === 'number' && Number.isFinite(settings.bookStowY))
+      ? Math.min(Math.max(36, settings.bookStowY), maxT)
+      : Math.min(Math.max(36, defaultY), maxT);
+    el.style.top = `${y}px`;
+    el.style.bottom = 'auto';
+    if (side === 'left') {
+      el.style.left = '0px';
+      el.style.right = 'auto';
+    } else {
+      el.style.left = 'auto';
+      el.style.right = '0px';
+    }
+    return;
+  }
+
+  el.title = '点击打开星辉典籍（可拖拽移动，拖至屏幕边缘或点角标可贴边收纳）';
   el.style.width = `${size}px`;
   el.style.height = `${size}px`;
   el.style.setProperty('--cg-book-size', `${size}px`);
-  el.classList.toggle('no-float', settings.bookFloat === false);
-  el.classList.toggle('no-glow', settings.bookGlow === false);
 
-  const win = el?.ownerDocument?.defaultView || window;
-  const isMobile = win.innerWidth <= 720;
   const activePos = (isMobile ? settings.bookPosMobile : settings.bookPosDesktop) || settings.bookPos;
   if (activePos && typeof activePos.x === 'number' && typeof activePos.y === 'number') {
     const maxL = Math.max(8, win.innerWidth - size - 8);
     const maxT = Math.max(8, win.innerHeight - size - 8);
-    el.style.left = `${Math.min(Math.max(8, activePos.x), maxL)}px`;
+    const clampedX = Math.min(Math.max(8, activePos.x), maxL);
+    el.style.left = `${clampedX}px`;
     el.style.top = `${Math.min(Math.max(8, activePos.y), maxT)}px`;
     el.style.right = 'auto';
     el.style.bottom = 'auto';
+    updateStowCornerDirection(el, clampedX + size * 0.5, win.innerWidth);
   } else {
     el.style.left = 'auto';
     el.style.top = 'auto';
@@ -4777,11 +5188,12 @@ function applyBookStyle(el, settings) {
     el.style.bottom = isMobile
       ? 'calc(96px + env(safe-area-inset-bottom, 0px))'
       : 'calc(112px + env(safe-area-inset-bottom, 0px))';
+    updateStowCornerDirection(el, win.innerWidth - 18 - size * 0.5, win.innerWidth);
   }
 }
 
 /* ===== star-map.js ===== */
-// star-map.js — 交互式 3D 羁绊星图 v1.2.6
+// star-map.js — 交互式 3D 羁绊星图 v1.2.7
 // 支持：长按空白平移移动整个星图 / 长按星核拖动调整节点位置 / 短拖3D旋转 / 滚轮与双指缩放 / 点击聚焦 / 点击空白复位
 
 const CATEGORY_COLORS = {
@@ -4876,7 +5288,7 @@ class BondStarMap {
     this.dpr = Math.min((this.canvas?.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1), 2);
     this.rafId = null;
     this.time = 0;
-    this.lastFrame = performance.now();
+    this.lastFrame = this._now();
     this.projectedNodes = [];
 
     // 默认允许触屏纵向滚动页面，长按/横滑/双指时动态锁住画布
@@ -4884,6 +5296,17 @@ class BondStarMap {
     this._bindEvents();
     this.resize();
     this.start();
+  }
+
+  _hostWin() {
+    return this.canvas?.ownerDocument?.defaultView || window;
+  }
+
+  _now() {
+    const w = this._hostWin();
+    return (w && w.performance && typeof w.performance.now === 'function')
+      ? w.performance.now()
+      : performance.now();
   }
 
   _generateBgStars(count) {
@@ -5208,7 +5631,7 @@ class BondStarMap {
         this.pressCanvasY = my;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
-        this.pressStartTime = performance.now();
+        this.pressStartTime = this._now();
         this.dragMoved = false;
         this.velYaw = 0;
         this.velPitch = 0;
@@ -5237,7 +5660,7 @@ class BondStarMap {
             this.pulseRing = {
               x: this.pressHitNode.sx,
               y: this.pressHitNode.sy,
-              t0: performance.now(),
+              t0: this._now(),
               color: this.pressHitNode.color || '#f6d89c',
             };
           } else {
@@ -5245,7 +5668,7 @@ class BondStarMap {
             this.pulseRing = {
               x: this.pressCanvasX,
               y: this.pressCanvasY,
-              t0: performance.now(),
+              t0: this._now(),
               color: '#f6d89c',
             };
           }
@@ -5462,21 +5885,21 @@ class BondStarMap {
 
   start() {
     if (this.rafId) return;
-    this.lastFrame = performance.now();
+    this.lastFrame = this._now();
     const tick = (now) => {
       const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
       this.lastFrame = now;
       this.time += dt;
       this._update(dt);
       this._render(now);
-      this.rafId = requestAnimationFrame(tick);
+      this.rafId = this._hostWin().requestAnimationFrame(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+    this.rafId = this._hostWin().requestAnimationFrame(tick);
   }
 
   stop() {
     if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
+      this._hostWin().cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
   }
@@ -5528,7 +5951,7 @@ class BondStarMap {
     this.focusOffset.z += (this.targetFocusOffset.z - this.focusOffset.z) * lerp;
   }
 
-  _render(now = performance.now()) {
+  _render(now = this._now()) {
     const ctx = this.ctx;
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -5842,7 +6265,7 @@ class BondStarMap {
 }
 
 /* ===== data-engine.js ===== */
-// data-engine.js — v1.2.6 精简防污染读取引擎（人设预设主角优先，冲突直接剔除角色卡主角）
+// data-engine.js — v1.2.7 精简防污染读取引擎（人设预设主角优先，冲突直接剔除角色卡主角）
 
 const EXT_KEY = 'chronicle_grimoire_mvu';
 const MODEL_LIST_KEY = 'chronicle_grimoire_models_v1';
@@ -5899,6 +6322,11 @@ const DEFAULT_SETTINGS = {
   bookFloat: true,
   bookGlow: true,
   bookOpenAnim: true,
+  bookStowed: false,       // true = 贴边收纳为纤细书签条
+  bookStowSide: 'right',   // 'left' | 'right'
+  bookStowY: null,         // 收纳书签条垂直位置 (px)
+  bookEdgeAutoStow: true,  // 拖动贴近屏幕左/右边缘时自动收纳
+  bookHidden: false,       // true = 完全隐藏悬浮书（通过扩展菜单/酒馆助手按钮打开）
   customCoverUrl: '',
   bookPos: null,
   bookPosMobile: null,
@@ -6264,9 +6692,9 @@ function hasNtrGreenCorners() {
 }
 
 const UNEQUIPPED_TAG_RE = /^(未穿戴|已卸下|未装备|收纳|收纳中|备用|衣柜|闲置|库存|未穿)$/;
-const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|纸尿布|尿布|尿戒|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie|diaper)/i;
+const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie)/i;
 const INNER_TOP_RE = /(贴身内衣|文胸|胸罩|抹胸|裹胸|肚兜|运动内衣|贴身衬衣|贴身背心|汗衫|打底内衣|内衬衣|未穿内衣|bra|bustier|bralette)/i;
-const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|纸尿布|尿布|尿戒|未穿内裤|panties|briefs|boxers|thong|diaper)/i;
+const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|未穿内裤|panties|briefs|boxers|thong)/i;
 const INNER_SET_RE = /(连体内衣|情趣连体|死库水|连体泳衣|bodysuit|teddy|swimsuit)/i;
 const SOCK_CLOTH_RE = /(袜|丝袜|过膝|长筒|中筒|短袜|连裤袜|船袜|渔网|裸足|未穿袜|sock|stocking|tights)/i;
 const SHOE_CLOTH_RE = /(鞋|靴|高跟|拖鞋|凉鞋|草鞋|木屐|赤脚|未穿鞋|shoe|boot|heel|sandal|slipper)/i;
@@ -6280,7 +6708,7 @@ const CLOTHING_SLOT_OPTIONS = [
   { id: 'fullbody',     label: '连身 / 长裙 / 睡袍' },
   { id: 'apron',        label: '围裙' },
   { id: 'inner_top',    label: '贴身内衣' },
-  { id: 'inner_bottom', label: '贴身内裤 / 纸尿布' },
+  { id: 'inner_bottom', label: '贴身内裤' },
   { id: 'inner_set',    label: '连体内衣' },
   { id: 'socks',        label: '袜类' },
   { id: 'shoes',        label: '鞋履' },
@@ -6350,7 +6778,7 @@ function inferItemSlot(it, cat = 'clothing') {
     if (INNER_SET_RE.test(head)) return 'inner_set';
     if (INNER_BOT_RE.test(head)) return 'inner_bottom';
     if (INNER_TOP_RE.test(head)) return 'inner_top';
-    if (/内衣|贴身/.test(tag) && !/裤|尿布/.test(name)) return 'inner_top';
+    if (/内衣|贴身/.test(tag) && !/裤/.test(name)) return 'inner_top';
     if (SOCK_CLOTH_RE.test(head) && !/靴|鞋|高跟/.test(name)) return 'socks';
     if (SHOE_CLOTH_RE.test(head)) return 'shoes';
     if (SOCK_CLOTH_RE.test(head)) return 'socks';
@@ -6812,17 +7240,12 @@ function composeOutfitProse(c, { variant = null, avoidText = '' } = {}) {
         ? [...st.inner_set, ...st.inner_bottom]
         : st.innerAll;
       if (innerForLine.length) {
-        const isDiaper = innerForLine.some(x => /尿布|尿戒/.test(`${x.tag || ''} ${x.name || ''}`));
-        if (isDiaper) {
-          sents.push(`贴身垫着${f(innerForLine, vIdx === 2)}。`);
-        } else {
-          const innerLines = [
-            `衣物之下贴身穿着${f(innerForLine, vIdx === 2)}。`,
-            `内层贴身搭配着${fn(innerForLine)}，隐没于外装之下。`,
-            `贴身内衬选用${f(innerForLine, true)}。`,
-          ];
-          sents.push(innerLines[vIdx % innerLines.length]);
-        }
+        const innerLines = [
+          `衣物之下贴身穿着${f(innerForLine, vIdx === 2)}。`,
+          `内层贴身搭配着${fn(innerForLine)}，隐没于外装之下。`,
+          `贴身内衬选用${f(innerForLine, true)}。`,
+        ];
+        sents.push(innerLines[vIdx % innerLines.length]);
       } else if (!st.innerAll.length) {
         sents.push(`外装之内未穿任何贴身内衣裤，处于真空状态。`);
       }
@@ -8201,6 +8624,10 @@ function loadSettings() {
   if (!['default', '300', '400', '500', '600', '700'].includes(String(merged.fontWeight))) merged.fontWeight = 'default';
   if (!['compact', 'detailed'].includes(merged.archiveDetail)) merged.archiveDetail = 'detailed';
   if (typeof merged.showImmoralMark !== 'boolean') merged.showImmoralMark = true;
+  if (typeof merged.bookStowed !== 'boolean') merged.bookStowed = false;
+  if (merged.bookStowSide !== 'left' && merged.bookStowSide !== 'right') merged.bookStowSide = 'right';
+  if (typeof merged.bookEdgeAutoStow !== 'boolean') merged.bookEdgeAutoStow = true;
+  if (typeof merged.bookHidden !== 'boolean') merged.bookHidden = false;
   return merged;
 }
 
@@ -8738,7 +9165,6 @@ function extractMvuInventory(src) {
   pushAny(inv.clothing, src.服饰 || src.衣物 || src.穿戴 || src.服装, '穿戴中');
   pushAny(inv.clothing, src.贴身衣物 || src.内衣 || src.文胸 || src.胸罩 || src.抹胸 || src.肚兜 || src.underwear || src.lingerie || src.bra, '贴身内衣');
   pushAny(inv.clothing, src.内裤 || src.胖次 || src.亵裤 || src.panties || src.briefs || src.boxers, '贴身内裤');
-  pushAny(inv.clothing, src.纸尿布 || src.尿布 || src.尿戒子 || src.diaper, '纸尿布');
   pushAny(inv.clothing, src.袜 || src.袜子 || src.丝袜 || src.长袜 || src.短袜 || src.socks || src.stockings, '袜类');
   pushAny(inv.clothing, src.鞋 || src.鞋子 || src.靴子 || src.鞋履 || src.shoes || src.boots, '鞋履');
   pushAny(inv.equipment, src.武器装备 || src.武器 || src.兵器 || src.装备 || src.已穿装备 || src.护甲 || src.防具 || src.equipment || src.weapons || src.armor, '装备');
@@ -10183,7 +10609,7 @@ function formatDateTime(d) {
 }
 
 /* ===== index.js ===== */
-// index.js — 星辉典籍 · MVU 通用记录册 v1.2.6（精简重构版 · 废弃 v2.0.0）
+// index.js — 星辉典籍 · MVU 通用记录册 v1.2.7（精简重构版 · 废弃 v2.0.0）
 
 const FONT_MAP = {
   default: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "PingFang SC", "Microsoft YaHei", Georgia, serif',
@@ -10329,6 +10755,8 @@ class ChronicleGrimoireApp {
     this.isOutfitCommentLoading = false;
     this.isClosing = false;
     this._closeTimer = null;
+    this._overlayHideTimer = null;
+    this._closeFailsafeTimer = null;
     this.isSyncing = false;
     this.isAnimatingDeck = false;
 
@@ -10339,6 +10767,8 @@ class ChronicleGrimoireApp {
     this._autoTimer = null;
     this._hostWatchTimer = null;
     this._stEventsBound = false;
+    this._destroyed = false;
+    this._boundStHandlers = [];
     this._stHydrated = !!getSTContext();
     this._keyHandler = null;
     this._docClickHandler = null;
@@ -10363,8 +10793,22 @@ class ChronicleGrimoireApp {
   }
 
   destroy() {
+    this._destroyed = true;
     clearTimeout(this._autoTimer);
+    try {
+      const ctx = getSTContext();
+      const ev = ctx?.eventSource;
+      if (ev && Array.isArray(this._boundStHandlers)) {
+        for (const [evtName, fn] of this._boundStHandlers) {
+          if (typeof ev.removeListener === 'function') ev.removeListener(evtName, fn);
+          else if (typeof ev.off === 'function') ev.off(evtName, fn);
+        }
+      }
+      this._boundStHandlers = [];
+    } catch (_) {}
     clearTimeout(this._closeTimer);
+    clearTimeout(this._overlayHideTimer);
+    clearTimeout(this._closeFailsafeTimer);
     clearInterval(this._hostWatchTimer);
     this._destroyStarMap();
     this._closeSubModal();
@@ -10372,6 +10816,9 @@ class ChronicleGrimoireApp {
     this.overlay?.remove();
     const doc = getHostDoc();
     doc.getElementById('cg-st-drawer')?.remove();
+    doc.getElementById('cg-ext-menu-item')?.remove();
+    doc.getElementById('cg-book-flip-stage')?.remove();
+    doc.querySelectorAll('.cg-submodal-backdrop').forEach(el => el.remove());
     if (this._keyHandler) doc.removeEventListener('keydown', this._keyHandler);
     if (this._docClickHandler) doc.removeEventListener('click', this._docClickHandler);
   }
@@ -10383,8 +10830,8 @@ class ChronicleGrimoireApp {
       const doc = getHostDoc();
       const hasCtx = !!getSTContext();
       if (hasCtx && (!this._stHydrated || !this._stEventsBound)) this._hydrateFromST();
-      if (!doc.getElementById('cg-st-drawer')) this._mountSTExtensionDrawer();
-      if ((this._stHydrated && this._stEventsBound && doc.getElementById('cg-st-drawer')) || attempts >= 18) {
+      if (!doc.getElementById('cg-st-drawer') || (doc.getElementById('extensionsMenu') && !doc.getElementById('cg-ext-menu-item'))) this._mountSTExtensionDrawer();
+      if ((this._stHydrated && this._stEventsBound && doc.getElementById('cg-st-drawer') && (!doc.getElementById('extensionsMenu') || doc.getElementById('cg-ext-menu-item'))) || attempts >= 18) {
         clearInterval(this._hostWatchTimer);
         this._hostWatchTimer = null;
       }
@@ -10422,6 +10869,21 @@ class ChronicleGrimoireApp {
         this.settings.bookPos = null;
         saveSettings(this.settings);
       },
+      onStowChange: ({ stowed, side, stowY, source }) => {
+        this.settings.bookStowed = !!stowed;
+        if (stowed) this.settings.bookHidden = false;
+        if (side === 'left' || side === 'right') this.settings.bookStowSide = side;
+        if (typeof stowY === 'number' && Number.isFinite(stowY)) this.settings.bookStowY = stowY;
+        saveSettings(this.settings);
+        this.floatingBook?.update(this.settings);
+        this._updateHeaderMeta();
+        this._syncSTDrawerLabels();
+        if (source === 'widget') {
+          showToast('已贴边收纳（点书签打开，向内拖出恢复）', false, 2200);
+        } else if (source === 'pullout') {
+          showToast('已恢复悬浮书', false, 1500);
+        }
+      },
     });
   }
 
@@ -10430,6 +10892,7 @@ class ChronicleGrimoireApp {
     const ov = doc.createElement('div');
     ov.id = 'cg-overlay';
     ov.className = 'cg-overlay';
+    ov.setAttribute('aria-hidden', 'true');
     ov.innerHTML = `
       <div class="cg-book-shell" role="dialog" aria-modal="true" aria-label="星辉典籍记录册">
         <nav class="cg-tabs-bar" id="cg-tabs-bar"></nav>
@@ -10443,6 +10906,9 @@ class ChronicleGrimoireApp {
               <button class="cg-btn cg-btn-primary" id="cg-btn-sync" title="同步记录">
                 <span>↻</span> <span id="cg-sync-label">同步记录</span>
               </button>
+              <button class="cg-btn" id="cg-btn-stow" title="贴边收纳悬浮书并关闭窗口">
+                <span id="cg-stow-icon">⇥</span> <span id="cg-stow-label">收纳</span>
+              </button>
               <button class="cg-btn cg-btn-icon" id="cg-btn-close" title="合上典籍 (ESC)">✕</button>
             </div>
           </header>
@@ -10455,11 +10921,28 @@ class ChronicleGrimoireApp {
 
     ov.addEventListener('click', (e) => { if (e.target === ov) this.close(); });
     ov.querySelector('#cg-btn-close').addEventListener('click', () => this.close());
+    ov.querySelector('#cg-btn-stow').addEventListener('click', () => this.toggleStowFromHeader());
     ov.querySelector('#cg-btn-sync').addEventListener('click', () => this.triggerSync('manual'));
   }
 
   _mountSTExtensionDrawer() {
     const doc = getHostDoc();
+
+    // 1. 原生扩展菜单（输入框旁魔法棒 #extensionsMenu，兼容各类第三方酒馆收纳插件）
+    const extMenu = doc.getElementById('extensionsMenu');
+    if (extMenu && !doc.getElementById('cg-ext-menu-item')) {
+      const item = doc.createElement('div');
+      item.id = 'cg-ext-menu-item';
+      item.className = 'list-group-item flex-container flexGap5 interactable';
+      item.setAttribute('role', 'button');
+      item.setAttribute('tabindex', '0');
+      item.title = '打开星辉典籍记录册';
+      item.innerHTML = `<i class="fa-solid fa-book-open fa-fw"></i><span>星辉典籍</span>`;
+      item.addEventListener('click', () => this.open());
+      extMenu.appendChild(item);
+    }
+
+    // 2. 扩展设置抽屉 (#extensions_settings)
     const host = doc.getElementById('extensions_settings');
     if (!host || doc.getElementById('cg-st-drawer')) return;
     const wrap = doc.createElement('div');
@@ -10467,26 +10950,79 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v1.2.6</b>
+        <b>星辉典籍 · MVU通用记录册 v1.2.7</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
         <button class="menu_button" id="cg-st-open">打开记录册</button>
         <button class="menu_button" id="cg-st-sync">立即同步</button>
-        <button class="menu_button" id="cg-st-reset-pos">重置悬浮书位置</button>
+        <button class="menu_button" id="cg-st-stow">${this.settings.bookStowed ? '放出悬浮书' : '贴边收纳'}</button>
+        <button class="menu_button" id="cg-st-hide">${this.settings.bookHidden ? '显示悬浮书' : '隐藏悬浮书'}</button>
+        <button class="menu_button" id="cg-st-reset-pos">重置位置</button>
       </div>
     `;
     host.appendChild(wrap);
     wrap.querySelector('#cg-st-open')?.addEventListener('click', () => this.open());
     wrap.querySelector('#cg-st-sync')?.addEventListener('click', () => this.triggerSync('manual'));
+    wrap.querySelector('#cg-st-stow')?.addEventListener('click', () => {
+      this.setBookDisplayMode(this.settings.bookStowed ? 'float' : 'stowed');
+    });
+    wrap.querySelector('#cg-st-hide')?.addEventListener('click', () => {
+      this.setBookDisplayMode(this.settings.bookHidden ? 'float' : 'hidden');
+    });
     wrap.querySelector('#cg-st-reset-pos')?.addEventListener('click', () => {
       this.settings.bookPos = null;
       this.settings.bookPosMobile = null;
       this.settings.bookPosDesktop = null;
+      this.settings.bookStowY = null;
+      this.settings.bookStowed = false;
+      this.settings.bookHidden = false;
       saveSettings(this.settings);
       this.floatingBook?.update(this.settings);
-      showToast('已重置悬浮书位置');
+      this._updateHeaderMeta();
+      this._syncSTDrawerLabels();
+      showToast('已重置悬浮书位置并恢复显示');
     });
+  }
+
+  _syncSTDrawerLabels() {
+    const doc = getHostDoc();
+    const sb = doc.getElementById('cg-st-stow');
+    if (sb) sb.textContent = this.settings.bookStowed ? '放出悬浮书' : '贴边收纳';
+    const hb = doc.getElementById('cg-st-hide');
+    if (hb) hb.textContent = this.settings.bookHidden ? '显示悬浮书' : '隐藏悬浮书';
+  }
+
+  setBookDisplayMode(mode, { closeIfStow = false, silent = false } = {}) {
+    if (mode === 'stowed') {
+      this.settings.bookStowed = true;
+      this.settings.bookHidden = false;
+    } else if (mode === 'hidden') {
+      this.settings.bookStowed = false;
+      this.settings.bookHidden = true;
+    } else {
+      this.settings.bookStowed = false;
+      this.settings.bookHidden = false;
+    }
+    saveSettings(this.settings);
+    this.floatingBook?.update(this.settings);
+    this._updateHeaderMeta();
+    this._syncSTDrawerLabels();
+    if (!silent) {
+      if (mode === 'stowed') showToast('已贴边收纳为书签条（点击可打开，向内拖出恢复）', false, 2200);
+      else if (mode === 'hidden') showToast('已隐藏悬浮书（可从魔法棒扩展菜单或脚本按钮打开）', false, 2600);
+      else showToast('已恢复完整悬浮书', false, 1500);
+    }
+    if (closeIfStow && this.isOpen) this.close({ skipBookAnim: true });
+  }
+
+  toggleStowFromHeader() {
+    if (this.settings.bookStowed || this.settings.bookHidden) {
+      this.setBookDisplayMode('float');
+      if (this.activeTab === 'settings') this.render({ preserveScroll: true });
+    } else {
+      this.setBookDisplayMode('stowed', { closeIfStow: true });
+    }
   }
 
   _bindSTEvents() {
@@ -10513,11 +11049,17 @@ class ChronicleGrimoireApp {
       this._autoTimer = setTimeout(() => this.triggerSync('auto'), 950);
     };
 
-    if (et.APP_READY) ev.on(et.APP_READY, () => { this._mountSTExtensionDrawer(); reloadForChat(); });
-    if (et.CHAT_CHANGED) ev.on(et.CHAT_CHANGED, reloadForChat);
-    if (et.CHARACTER_MESSAGE_RENDERED) ev.on(et.CHARACTER_MESSAGE_RENDERED, scheduleAutoSync);
-    if (et.MESSAGE_SWIPED) ev.on(et.MESSAGE_SWIPED, scheduleAutoSync);
-    if (et.MESSAGE_EDITED) ev.on(et.MESSAGE_EDITED, () => {
+    const reg = (evtName, fn) => {
+      if (!evtName) return;
+      const wrapped = (...args) => { if (!this._destroyed) return fn(...args); };
+      ev.on(evtName, wrapped);
+      this._boundStHandlers.push([evtName, wrapped]);
+    };
+    reg(et.APP_READY, () => { this._mountSTExtensionDrawer(); reloadForChat(); });
+    reg(et.CHAT_CHANGED, reloadForChat);
+    reg(et.CHARACTER_MESSAGE_RENDERED, scheduleAutoSync);
+    reg(et.MESSAGE_SWIPED, scheduleAutoSync);
+    reg(et.MESSAGE_EDITED, () => {
       if (this.settings.recordMode === 'mvu' || this.settings.recordMode === 'hybrid') this.triggerSync('mvu_silent');
     });
   }
@@ -10577,41 +11119,101 @@ class ChronicleGrimoireApp {
 
   open(tabId) {
     clearTimeout(this._closeTimer);
+    clearTimeout(this._overlayHideTimer);
+    clearTimeout(this._closeFailsafeTimer);
     this.isClosing = false;
+    this.floatingBook?.stopAnim?.();
     if (tabId) this.activeTab = tabId;
     ensureUserFirstAndNormalized(this.data);
     this.deckIdleFloat.archive = true;
     this.deckIdleFloat.inventory = true;
     this.isOpen = true;
-    this.overlay.classList.remove('is-closing');
-    this.overlay.classList.add('is-open');
+
+    const ov = this.overlay;
+    if (ov) {
+      ov.classList.remove('is-closing', 'is-open');
+      ov.classList.add('is-entering');
+      ov.removeAttribute('aria-hidden');
+      void ov.offsetWidth;
+      ov.classList.remove('is-entering');
+      ov.classList.add('is-open');
+    }
     this.floatingBook?.setStatus('idle');
     this.floatingBook?.setHiddenForModal(true);
     this.render();
   }
 
-  close() {
-    if (!this.isOpen || this.isClosing) return;
+  close({ skipBookAnim = false } = {}) {
+    const doc = getHostDoc();
+    // 无论当前状态如何，先清理可能残留的二级弹窗、下拉菜单与内部焦点
+    this._closeSubModal();
+    doc.querySelectorAll('.cg-submodal-backdrop').forEach(el => el.remove());
+    this.overlay?.querySelectorAll('.cg-combo-menu.is-open').forEach(el => el.classList.remove('is-open'));
+    try {
+      if (doc.activeElement && this.overlay?.contains(doc.activeElement)) {
+        doc.activeElement.blur();
+      }
+    } catch (_) {}
+
+    const forceFinalize = () => {
+      clearTimeout(this._closeTimer);
+      clearTimeout(this._overlayHideTimer);
+      clearTimeout(this._closeFailsafeTimer);
+      this.isClosing = false;
+      this.isOpen = false;
+      this.overlay?.classList.remove('is-open', 'is-closing', 'is-entering');
+      this.overlay?.setAttribute('aria-hidden', 'true');
+      doc.getElementById('cg-book-flip-stage')?.remove();
+      this.floatingBook?.setHiddenForModal(false);
+    };
+
+    if (!this.isOpen) {
+      // 防御性清理：若意外残留遮罩类直接清除，绝不锁死酒馆页面
+      if (this.overlay?.classList.contains('is-open') || this.overlay?.classList.contains('is-entering')) {
+        forceFinalize();
+      }
+      return;
+    }
+
     this.isOpen = false;
     this._destroyStarMap();
+    clearTimeout(this._closeTimer);
+    clearTimeout(this._overlayHideTimer);
+    clearTimeout(this._closeFailsafeTimer);
 
+    const playBookAnim = !skipBookAnim && this.settings.bookOpenAnim !== false && !this.settings.bookStowed && !this.settings.bookHidden;
     if (this.settings.bookOpenAnim === false) {
-      this.overlay.classList.remove('is-open', 'is-closing');
-      this.floatingBook?.setHiddenForModal(false);
+      forceFinalize();
       return;
     }
 
     this.isClosing = true;
-    this.overlay.classList.add('is-closing');
-    this.overlay.classList.remove('is-open');
+    this.overlay?.classList.remove('is-open', 'is-entering');
+    this.overlay?.classList.add('is-closing');
+    this.overlay?.setAttribute('aria-hidden', 'true');
 
-    // 视窗轻柔向内折叠收拢，随即在悬浮书锚点处衔接逆向合书动画
-    this._closeTimer = setTimeout(() => {
-      this.floatingBook?.triggerCloseShut?.(() => {
+    // 关键：260ms 折叠过渡一结束立刻把 .cg-overlay 退回 display:none，释放全屏层与 GPU
+    this._overlayHideTimer = setTimeout(() => {
+      this.overlay?.classList.remove('is-closing');
+      if (!playBookAnim) {
         this.isClosing = false;
-        this.overlay?.classList.remove('is-closing');
-      });
-    }, 115);
+        this.floatingBook?.setHiddenForModal(false);
+      }
+    }, 260);
+
+    if (playBookAnim) {
+      this._closeTimer = setTimeout(() => {
+        this.floatingBook?.triggerCloseShut?.(() => {
+          this.isClosing = false;
+          clearTimeout(this._closeFailsafeTimer);
+        });
+      }, 115);
+    }
+
+    // 硬兜底 watchdog：即使移动端 WebView 暂停了 rAF，1.05s 后必释放所有状态与舞台
+    this._closeFailsafeTimer = setTimeout(() => {
+      if (!this.isOpen) forceFinalize();
+    }, 1050);
   }
 
   _destroyStarMap() {
@@ -10647,6 +11249,15 @@ class ChronicleGrimoireApp {
     if (syncBtn && syncLbl) {
       syncBtn.disabled = this.isSyncing;
       syncLbl.textContent = this.isSyncing ? '检索中…' : '同步记录';
+    }
+    const stowBtn = this.overlay?.querySelector('#cg-btn-stow');
+    const stowIcon = this.overlay?.querySelector('#cg-stow-icon');
+    const stowLbl = this.overlay?.querySelector('#cg-stow-label');
+    if (stowBtn && stowIcon && stowLbl) {
+      const tucked = !!(this.settings.bookStowed || this.settings.bookHidden);
+      stowIcon.textContent = tucked ? '⇤' : '⇥';
+      stowLbl.textContent = tucked ? '放出' : '收纳';
+      stowBtn.title = tucked ? '取消收纳，恢复完整悬浮书显示' : '将悬浮书贴边收纳并关闭窗口';
     }
   }
 
@@ -11322,7 +11933,7 @@ class ChronicleGrimoireApp {
     const displayOutfit = c.outfit || composeOutfitProse(c);
     const displayComment = c.outfitComment || (displayOutfit ? buildLocalOutfitComment(c, { otherComments: this._getOtherOutfitComments(c) }) : '');
 
-    const INNER_RE = /(内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|纸尿布|尿布|尿戒|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie|diaper)/i;
+    const INNER_RE = /(内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie)/i;
     const SOCK_RE = /(袜|丝袜|过膝|长筒|短袜|连裤袜|船袜|渔网|裸足|未穿袜|光脚|sock|stocking|tights)/i;
     const SHOE_RE = /(鞋|靴|高跟|拖鞋|凉鞋|草鞋|木屐|赤脚|未穿鞋|光脚|shoe|boot|heel|sandal|slipper)/i;
 
@@ -11338,7 +11949,7 @@ class ChronicleGrimoireApp {
       if (missing.length) {
         clothWarnHtml = `
           <div class="cg-innerwear-tip">
-            <span>⚠ 当前身上未穿戴：<b>${missing.map(m => m.label).join('、')}</b>（婴幼儿须记纸尿布；未穿请标真空/裸足/赤脚）</span>
+            <span>⚠ 当前身上未穿戴：<b>${missing.map(m => m.label).join('、')}</b>（未穿请标真空/裸足/赤脚）</span>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
               ${missing.map(m => `<button type="button" class="cg-card-btn" data-quick-cloth-tag="${esc(m.tag)}" style="color:#a63268;border-color:rgba(186,64,120,0.4);">＋ 补录${esc(m.label.replace('贴身', ''))}</button>`).join('')}
             </div>
@@ -11443,7 +12054,7 @@ class ChronicleGrimoireApp {
                 }
                 let tagCls = '';
                 if (it._cat === 'clothing') {
-                  if (/(贴身|内衣|内裤|文胸|胸罩|抹胸|肚兜|胖次|亵裤|纸尿布|尿布|真空)/i.test(sig)) tagCls = ' cg-card-badge-inner';
+                  if (/(贴身|内衣|内裤|文胸|胸罩|抹胸|肚兜|胖次|亵裤|真空)/i.test(sig)) tagCls = ' cg-card-badge-inner';
                   else if (/(袜|丝袜|过膝|裸足)/i.test(sig)) tagCls = ' cg-card-badge-sock';
                   else if (/(鞋|靴|高跟|赤脚)/i.test(sig)) tagCls = ' cg-card-badge-shoe';
                 } else if (it._cat === 'equipment') {
@@ -12416,18 +13027,34 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📖 悬浮书设置</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary" id="sum-book">合上态 · ${s.bookSize}px</span>
+                <span class="cg-fold-summary" id="sum-book">${s.bookHidden ? '已完全隐藏' : (s.bookStowed ? `已贴边收纳（${s.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${s.bookSize}px`)}</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
             <div class="cg-fold-body">
               <div class="cg-form-grid">
                 <div class="cg-field">
+                  <label>悬浮入口 / 收纳状态</label>
+                  <div class="cg-seg" id="ui-bookMode-seg">
+                    <button type="button" class="cg-seg-btn${!s.bookStowed && !s.bookHidden ? ' is-active' : ''}" data-bmode="float">完整悬浮书</button>
+                    <button type="button" class="cg-seg-btn${s.bookStowed && !s.bookHidden ? ' is-active' : ''}" data-bmode="stowed">贴边收纳条</button>
+                    <button type="button" class="cg-seg-btn${s.bookHidden ? ' is-active' : ''}" data-bmode="hidden">完全隐藏</button>
+                  </div>
+                </div>
+                <div class="cg-field">
+                  <label>贴边收纳侧边</label>
+                  <div class="cg-seg" id="ui-bookSide-seg">
+                    <button type="button" class="cg-seg-btn${s.bookStowSide === 'left' ? ' is-active' : ''}" data-bside="left">停靠左侧</button>
+                    <button type="button" class="cg-seg-btn${s.bookStowSide !== 'left' ? ' is-active' : ''}" data-bside="right">停靠右侧</button>
+                  </div>
+                </div>
+                <div class="cg-field">
                   <label><span>悬浮书尺寸</span><span class="cg-val-chip" id="lbl-bookSize">${s.bookSize}px</span></label>
                   <input class="cg-range" type="range" id="ui-bookSize" min="56" max="130" step="2" value="${s.bookSize}"/>
                 </div>
                 <div class="cg-field" style="justify-content:flex-end;">
                   <div class="cg-check-row">
+                    <label class="cg-check"><input type="checkbox" id="ui-bookEdgeAutoStow" ${s.bookEdgeAutoStow !== false ? 'checked' : ''}/>拖至屏幕边缘自动收纳</label>
                     <label class="cg-check"><input type="checkbox" id="ui-bookFloat" ${s.bookFloat ? 'checked' : ''}/>上下漂浮</label>
                     <label class="cg-check"><input type="checkbox" id="ui-bookGlow" ${s.bookGlow ? 'checked' : ''}/>微光星尘</label>
                     <label class="cg-check"><input type="checkbox" id="ui-bookOpenAnim" ${s.bookOpenAnim !== false ? 'checked' : ''}/>开合书本翻页动画</label>
@@ -12437,8 +13064,9 @@ class ChronicleGrimoireApp {
                   <div class="cg-inline-row" style="flex-wrap:wrap;">
                     <button class="cg-btn cg-btn-sm" id="ui-upload-cover" type="button">自定义封皮</button>
                     ${s.customCoverUrl ? '<button class="cg-btn cg-btn-sm" id="ui-clear-cover" type="button">恢复默认皮质封皮</button>' : ''}
-                    <button class="cg-btn cg-btn-sm" id="ui-reset-pos" type="button">重置位置</button>
+                    <button class="cg-btn cg-btn-sm" id="ui-reset-pos" type="button">重置位置与显示</button>
                   </div>
+                  <div class="cg-hint-line">提示：已同步注册酒馆输入框旁「魔法棒扩展菜单」入口（兼容第三方收纳插件）；贴边书签支持上下拖动调高度、向内拖出恢复悬浮书；若选「完全隐藏」可随时通过魔法棒菜单、扩展设置抽屉或酒馆助手按钮打开。</div>
                 </div>
               </div>
             </div>
@@ -12449,7 +13077,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v1.2.6</span>
+                <span class="cg-fold-summary">v1.2.7</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -12480,7 +13108,7 @@ class ChronicleGrimoireApp {
       const ss = container.querySelector('#sum-sub');
       if (ss) ss.textContent = isSubApiReady(this.settings) ? this.settings.subApi.model : '未配置';
       const sk = container.querySelector('#sum-book');
-      if (sk) sk.textContent = `合上态 · ${this.settings.bookSize}px`;
+      if (sk) sk.textContent = this.settings.bookHidden ? '已完全隐藏' : (this.settings.bookStowed ? `已贴边收纳（${this.settings.bookStowSide === 'left' ? '左' : '右'}）` : `悬浮中 · ${this.settings.bookSize}px`);
     };
     const persist = () => {
       saveSettings(this.settings);
@@ -12683,7 +13311,24 @@ class ChronicleGrimoireApp {
       catch (_) { showToast('复制失败', true); }
     });
 
-    // 6. 悬浮书
+    // 6. 悬浮书与收纳
+    container.querySelectorAll('#ui-bookMode-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.bmode || 'float';
+        container.querySelectorAll('#ui-bookMode-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        this.setBookDisplayMode(mode, { closeIfStow: false, silent: false });
+        refreshSummaries();
+      });
+    });
+    container.querySelectorAll('#ui-bookSide-seg .cg-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.settings.bookStowSide = btn.dataset.bside === 'left' ? 'left' : 'right';
+        container.querySelectorAll('#ui-bookSide-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x === btn));
+        persist();
+        this._syncSTDrawerLabels();
+      });
+    });
+    bind('#ui-bookEdgeAutoStow', 'change', (e) => { this.settings.bookEdgeAutoStow = e.target.checked; persist(); });
     bind('#ui-bookSize', 'input', (e) => {
       this.settings.bookSize = Number(e.target.value);
       container.querySelector('#lbl-bookSize').textContent = `${this.settings.bookSize}px`;
@@ -12711,8 +13356,13 @@ class ChronicleGrimoireApp {
       this.settings.bookPos = null;
       this.settings.bookPosMobile = null;
       this.settings.bookPosDesktop = null;
+      this.settings.bookStowY = null;
+      this.settings.bookStowed = false;
+      this.settings.bookHidden = false;
+      container.querySelectorAll('#ui-bookMode-seg .cg-seg-btn').forEach(x => x.classList.toggle('is-active', x.dataset.bmode === 'float'));
       persist();
-      showToast('已重置悬浮书位置');
+      this._syncSTDrawerLabels();
+      showToast('已重置悬浮书位置并恢复显示');
     });
 
     // 7. 数据导入导出
@@ -12886,7 +13536,7 @@ class ChronicleGrimoireApp {
 
             <div class="cg-field is-full"><div class="cg-section-title" style="margin:4px 0 0;">◈ 面容、身世与关系</div></div>
             <div class="cg-field is-full"><label>面容与穿着体格（整体外形）</label><textarea class="cg-textarea" name="appearance" rows="2">${esc(c.appearance)}</textarea></div>
-            <div class="cg-field is-full"><label>当前着装（须含内衣内裤、鞋与袜 / 婴幼儿纸尿布）</label><textarea class="cg-textarea" name="outfit" rows="2">${esc(c.outfit)}</textarea></div>
+            <div class="cg-field is-full"><label>当前着装（须含内衣内裤、鞋与袜）</label><textarea class="cg-textarea" name="outfit" rows="2">${esc(c.outfit)}</textarea></div>
             <div class="cg-field is-full"><label>着装评价 / 吐槽（角色第一人称）</label><input class="cg-input" name="outfitComment" value="${esc(c.outfitComment || '')}" placeholder="角色对自己当前穿着搭配的评价或吐槽"/></div>
             <div class="cg-field is-full"><label>背景故事</label><textarea class="cg-textarea" name="background" rows="3">${esc(c.background)}</textarea></div>
             <div class="cg-field is-full"><label>人物关系概览</label><textarea class="cg-textarea" name="relationsSummary" rows="2">${esc(c.relationsSummary)}</textarea></div>
@@ -13046,7 +13696,7 @@ class ChronicleGrimoireApp {
           <div class="cg-field">
             <label>分类</label>
             <select class="cg-select" name="cat">
-              <option value="clothing" ${defaultCat === 'clothing' ? 'selected' : ''}>穿着服饰（含内衣/内裤/鞋/袜/纸尿布）</option>
+              <option value="clothing" ${defaultCat === 'clothing' ? 'selected' : ''}>穿着服饰（含内衣/内裤/鞋/袜）</option>
               <option value="equipment" ${defaultCat === 'equipment' ? 'selected' : ''}>武器装备</option>
               <option value="items" ${defaultCat === 'items' ? 'selected' : ''}>随身物品</option>
               <option value="props" ${defaultCat === 'props' ? 'selected' : ''}>特殊道具</option>

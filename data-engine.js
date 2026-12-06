@@ -1,4 +1,4 @@
-// data-engine.js — v1.2.6 精简防污染读取引擎（人设预设主角优先，冲突直接剔除角色卡主角）
+// data-engine.js — v1.2.7 精简防污染读取引擎（人设预设主角优先，冲突直接剔除角色卡主角）
 
 import {
   DEFAULT_DISCOVER_SYSTEM_PROMPT,
@@ -67,6 +67,11 @@ export const DEFAULT_SETTINGS = {
   bookFloat: true,
   bookGlow: true,
   bookOpenAnim: true,
+  bookStowed: false,       // true = 贴边收纳为纤细书签条
+  bookStowSide: 'right',   // 'left' | 'right'
+  bookStowY: null,         // 收纳书签条垂直位置 (px)
+  bookEdgeAutoStow: true,  // 拖动贴近屏幕左/右边缘时自动收纳
+  bookHidden: false,       // true = 完全隐藏悬浮书（通过扩展菜单/酒馆助手按钮打开）
   customCoverUrl: '',
   bookPos: null,
   bookPosMobile: null,
@@ -432,9 +437,9 @@ export function hasNtrGreenCorners() {
 }
 
 const UNEQUIPPED_TAG_RE = /^(未穿戴|已卸下|未装备|收纳|收纳中|备用|衣柜|闲置|库存|未穿)$/;
-const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|纸尿布|尿布|尿戒|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie|diaper)/i;
+const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie)/i;
 const INNER_TOP_RE = /(贴身内衣|文胸|胸罩|抹胸|裹胸|肚兜|运动内衣|贴身衬衣|贴身背心|汗衫|打底内衣|内衬衣|未穿内衣|bra|bustier|bralette)/i;
-const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|纸尿布|尿布|尿戒|未穿内裤|panties|briefs|boxers|thong|diaper)/i;
+const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|未穿内裤|panties|briefs|boxers|thong)/i;
 const INNER_SET_RE = /(连体内衣|情趣连体|死库水|连体泳衣|bodysuit|teddy|swimsuit)/i;
 const SOCK_CLOTH_RE = /(袜|丝袜|过膝|长筒|中筒|短袜|连裤袜|船袜|渔网|裸足|未穿袜|sock|stocking|tights)/i;
 const SHOE_CLOTH_RE = /(鞋|靴|高跟|拖鞋|凉鞋|草鞋|木屐|赤脚|未穿鞋|shoe|boot|heel|sandal|slipper)/i;
@@ -448,7 +453,7 @@ export const CLOTHING_SLOT_OPTIONS = [
   { id: 'fullbody',     label: '连身 / 长裙 / 睡袍' },
   { id: 'apron',        label: '围裙' },
   { id: 'inner_top',    label: '贴身内衣' },
-  { id: 'inner_bottom', label: '贴身内裤 / 纸尿布' },
+  { id: 'inner_bottom', label: '贴身内裤' },
   { id: 'inner_set',    label: '连体内衣' },
   { id: 'socks',        label: '袜类' },
   { id: 'shoes',        label: '鞋履' },
@@ -518,7 +523,7 @@ export function inferItemSlot(it, cat = 'clothing') {
     if (INNER_SET_RE.test(head)) return 'inner_set';
     if (INNER_BOT_RE.test(head)) return 'inner_bottom';
     if (INNER_TOP_RE.test(head)) return 'inner_top';
-    if (/内衣|贴身/.test(tag) && !/裤|尿布/.test(name)) return 'inner_top';
+    if (/内衣|贴身/.test(tag) && !/裤/.test(name)) return 'inner_top';
     if (SOCK_CLOTH_RE.test(head) && !/靴|鞋|高跟/.test(name)) return 'socks';
     if (SHOE_CLOTH_RE.test(head)) return 'shoes';
     if (SOCK_CLOTH_RE.test(head)) return 'socks';
@@ -980,17 +985,12 @@ export function composeOutfitProse(c, { variant = null, avoidText = '' } = {}) {
         ? [...st.inner_set, ...st.inner_bottom]
         : st.innerAll;
       if (innerForLine.length) {
-        const isDiaper = innerForLine.some(x => /尿布|尿戒/.test(`${x.tag || ''} ${x.name || ''}`));
-        if (isDiaper) {
-          sents.push(`贴身垫着${f(innerForLine, vIdx === 2)}。`);
-        } else {
-          const innerLines = [
-            `衣物之下贴身穿着${f(innerForLine, vIdx === 2)}。`,
-            `内层贴身搭配着${fn(innerForLine)}，隐没于外装之下。`,
-            `贴身内衬选用${f(innerForLine, true)}。`,
-          ];
-          sents.push(innerLines[vIdx % innerLines.length]);
-        }
+        const innerLines = [
+          `衣物之下贴身穿着${f(innerForLine, vIdx === 2)}。`,
+          `内层贴身搭配着${fn(innerForLine)}，隐没于外装之下。`,
+          `贴身内衬选用${f(innerForLine, true)}。`,
+        ];
+        sents.push(innerLines[vIdx % innerLines.length]);
       } else if (!st.innerAll.length) {
         sents.push(`外装之内未穿任何贴身内衣裤，处于真空状态。`);
       }
@@ -2369,6 +2369,10 @@ export function loadSettings() {
   if (!['default', '300', '400', '500', '600', '700'].includes(String(merged.fontWeight))) merged.fontWeight = 'default';
   if (!['compact', 'detailed'].includes(merged.archiveDetail)) merged.archiveDetail = 'detailed';
   if (typeof merged.showImmoralMark !== 'boolean') merged.showImmoralMark = true;
+  if (typeof merged.bookStowed !== 'boolean') merged.bookStowed = false;
+  if (merged.bookStowSide !== 'left' && merged.bookStowSide !== 'right') merged.bookStowSide = 'right';
+  if (typeof merged.bookEdgeAutoStow !== 'boolean') merged.bookEdgeAutoStow = true;
+  if (typeof merged.bookHidden !== 'boolean') merged.bookHidden = false;
   return merged;
 }
 
@@ -2906,7 +2910,6 @@ function extractMvuInventory(src) {
   pushAny(inv.clothing, src.服饰 || src.衣物 || src.穿戴 || src.服装, '穿戴中');
   pushAny(inv.clothing, src.贴身衣物 || src.内衣 || src.文胸 || src.胸罩 || src.抹胸 || src.肚兜 || src.underwear || src.lingerie || src.bra, '贴身内衣');
   pushAny(inv.clothing, src.内裤 || src.胖次 || src.亵裤 || src.panties || src.briefs || src.boxers, '贴身内裤');
-  pushAny(inv.clothing, src.纸尿布 || src.尿布 || src.尿戒子 || src.diaper, '纸尿布');
   pushAny(inv.clothing, src.袜 || src.袜子 || src.丝袜 || src.长袜 || src.短袜 || src.socks || src.stockings, '袜类');
   pushAny(inv.clothing, src.鞋 || src.鞋子 || src.靴子 || src.鞋履 || src.shoes || src.boots, '鞋履');
   pushAny(inv.equipment, src.武器装备 || src.武器 || src.兵器 || src.装备 || src.已穿装备 || src.护甲 || src.防具 || src.equipment || src.weapons || src.armor, '装备');

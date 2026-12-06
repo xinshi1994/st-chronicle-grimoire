@@ -1,4 +1,4 @@
-// star-map.js — 交互式 3D 羁绊星图 v1.2.6
+// star-map.js — 交互式 3D 羁绊星图 v1.2.7
 // 支持：长按空白平移移动整个星图 / 长按星核拖动调整节点位置 / 短拖3D旋转 / 滚轮与双指缩放 / 点击聚焦 / 点击空白复位
 
 const CATEGORY_COLORS = {
@@ -93,7 +93,7 @@ export class BondStarMap {
     this.dpr = Math.min((this.canvas?.ownerDocument?.defaultView?.devicePixelRatio || window.devicePixelRatio || 1), 2);
     this.rafId = null;
     this.time = 0;
-    this.lastFrame = performance.now();
+    this.lastFrame = this._now();
     this.projectedNodes = [];
 
     // 默认允许触屏纵向滚动页面，长按/横滑/双指时动态锁住画布
@@ -101,6 +101,17 @@ export class BondStarMap {
     this._bindEvents();
     this.resize();
     this.start();
+  }
+
+  _hostWin() {
+    return this.canvas?.ownerDocument?.defaultView || window;
+  }
+
+  _now() {
+    const w = this._hostWin();
+    return (w && w.performance && typeof w.performance.now === 'function')
+      ? w.performance.now()
+      : performance.now();
   }
 
   _generateBgStars(count) {
@@ -425,7 +436,7 @@ export class BondStarMap {
         this.pressCanvasY = my;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
-        this.pressStartTime = performance.now();
+        this.pressStartTime = this._now();
         this.dragMoved = false;
         this.velYaw = 0;
         this.velPitch = 0;
@@ -454,7 +465,7 @@ export class BondStarMap {
             this.pulseRing = {
               x: this.pressHitNode.sx,
               y: this.pressHitNode.sy,
-              t0: performance.now(),
+              t0: this._now(),
               color: this.pressHitNode.color || '#f6d89c',
             };
           } else {
@@ -462,7 +473,7 @@ export class BondStarMap {
             this.pulseRing = {
               x: this.pressCanvasX,
               y: this.pressCanvasY,
-              t0: performance.now(),
+              t0: this._now(),
               color: '#f6d89c',
             };
           }
@@ -679,21 +690,21 @@ export class BondStarMap {
 
   start() {
     if (this.rafId) return;
-    this.lastFrame = performance.now();
+    this.lastFrame = this._now();
     const tick = (now) => {
       const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
       this.lastFrame = now;
       this.time += dt;
       this._update(dt);
       this._render(now);
-      this.rafId = requestAnimationFrame(tick);
+      this.rafId = this._hostWin().requestAnimationFrame(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+    this.rafId = this._hostWin().requestAnimationFrame(tick);
   }
 
   stop() {
     if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
+      this._hostWin().cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
   }
@@ -745,7 +756,7 @@ export class BondStarMap {
     this.focusOffset.z += (this.targetFocusOffset.z - this.focusOffset.z) * lerp;
   }
 
-  _render(now = performance.now()) {
+  _render(now = this._now()) {
     const ctx = this.ctx;
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
