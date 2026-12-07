@@ -1,4 +1,4 @@
-// json-rescue.js — 星辉典籍 v2.2.1 9 级容错 JSON 抢救解析链 & RFC 6902 JSONPatch 支持
+// json-rescue.js — 星辉典籍 v2.3.0 9 级容错 JSON 抢救解析链 & RFC 6902 JSONPatch 支持
 
 const ENVELOPE_RE = /[A-Za-z_$][\w$.-]*\s*\{\s*["']?content["']?\s*:\s*/;
 const META_LINE_RE = /^[ \t]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t]*:[^\r\n{]*$/;
@@ -438,6 +438,21 @@ export function applyJsonPatchSafe(root, ops) {
       } else {
         cur[leaf] = val;
         applied++;
+      }
+    } else if (kind === 'delta' || kind === 'inc' || kind === 'increment') {
+      const deltaNum = Number(op.value);
+      if (Number.isFinite(deltaNum) && !Array.isArray(cur) && Object.prototype.hasOwnProperty.call(cur, leaf)) {
+        const prev = cur[leaf];
+        if (typeof prev === 'number' && Number.isFinite(prev)) {
+          cur[leaf] = Math.round((prev + deltaNum) * 10000) / 10000;
+          applied++;
+        } else if (typeof prev === 'string' && /^-?\d+(?:\.\d+)?$/.test(prev.trim())) {
+          cur[leaf] = String(Math.round((Number(prev.trim()) + deltaNum) * 10000) / 10000);
+          applied++;
+        } else if (Array.isArray(prev) && typeof prev[0] === 'number' && Number.isFinite(prev[0])) {
+          prev[0] = Math.round((prev[0] + deltaNum) * 10000) / 10000;
+          applied++;
+        }
       }
     } else if (kind === 'remove') {
       if (Array.isArray(cur)) {

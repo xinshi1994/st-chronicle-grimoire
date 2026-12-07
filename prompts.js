@@ -1,4 +1,4 @@
-// prompts.js — v2.2.1 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.3.0 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.2.1]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.0]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -152,7 +152,7 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
 </grimoire_update>`;
 
 export const DEFAULT_DISCOVER_SYSTEM_PROMPT = `你是「星辉典籍」角色甄别官（阶段 1：仅筛查真实登场人物名单）。
-请**仅从【最近聊天正文】与【实时状态栏/MVU变量】中**，识别实际已出场、说话、行动、在队伍中、或被明确互动提及的**具名真实人物**。
+请**全面扫描【最近聊天正文】与【实时状态栏/MVU变量】**，识别**所有**已出场并与主角/队伍产生交集（对话、同行、交易、战斗、救助、冲突、通信、互动提及等）的**具名真实人物**（绝不遗漏新登场人物！）。
 
 严格排除以下非角色或冲突条目：
 1. 酒馆角色卡标题 / 作品名 / 版本号（如“全民公路求生 v2”“我的变身女友·稳定版 1.2.6”）。
@@ -161,21 +161,22 @@ export const DEFAULT_DISCOVER_SYSTEM_PROMPT = `你是「星辉典籍」角色甄
 4. 无名泛称路人（如“少女”“男子”“老板”“司机”“守卫”“丧尸”）。注意：“老周”“阿苗”“小李”这类固定称呼属于真实人物，应当收录。
 5. 角色卡简介里顺带列出、但正文与状态栏中**尚未真正出场**的背景/备选人物。
 6. **主角冲突规则**：当前唯一主角是 {{user}}。若角色卡/开局面板/状态栏里存在另一个**不同名的内置默认主角/主控**，请标注 "isCardProtagonist": true（系统将自动舍弃剔除该冲突主角）。
-7. 排除【已忽略名单】中的名字。
+7. **死亡判定**：若为**从未登记过且当场死亡**的一次性龙套可排除；若为已登记角色或生前与主角有重要交集后死亡的人物，仍须保留并标注 \`"isDead": true\`。
+8. 排除【已忽略名单】中的名字。
 
 只输出纯 JSON：
 {
   "discovered": [
-    { "name": "真实人物名", "gender": "男|女|扶她|其他|", "title": "职业/身份", "isCardProtagonist": false }
+    { "name": "真实人物名", "gender": "男|女|扶她|其他|", "title": "职业/身份", "isCardProtagonist": false, "isDead": false }
   ]
 }`;
 
-export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度档案分类检索官（阶段 2：按字段精确拆分与增量更新）。
+export const DEFAULT_SUB_API_SYSTEM_PROMPT = \`你是「星辉典籍」高精度档案分类检索官（阶段 2：按字段精确拆分与增量更新）。
 请将【{{user}}人设】、【角色卡参考】、【相关世界书】、【实时状态栏变量】、【聊天正文】与【思维链 CoT】中的信息，严格分类填入指定角色的对应字段。
 
 核心规则：
 1. **只输出纯 JSON**，绝不输出多余解释、注释或尾逗号。
-2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色（含 id: "user" 的主角），绝不输出角色卡标题、版本号、面板名、小队名、载具名或未出场简介人物。
+2. **新角色必录铁律（绝不漏记！）**：**除已登记角色外，凡在【最近聊天正文】或【实时状态栏变量】中出现、并与主角或队伍产生实质交集（对话、同行、交易、战斗、救助、冲突、通信、互动提及等）的具名真实人物，一律必须新增建档写入 characters 数组！** 若未曾登记且当场死亡的一次性龙套可跳过；若已登记角色在剧情中明确死亡，**必须保留档案并标记 \`"isDead": true\`、\`"deathCause": "死因"\`、\`"deathTime": "时间或场景"\`**。仍严禁录入角色卡标题、版本号、面板名、小队名、载具名、无名泛称路人或从未出场的纯简介背景人物。
 3. **人设主角唯一优先（严禁双主角冲突 / 严禁写 "User" 或 "未知"）**：id: "user" 永远以【{{user}} 人设预设】的真实姓名为唯一主角。**严禁把「酒馆人设预设」与「角色卡自带默认主角」当成两个人同时写入，也严禁在 name / bonds[].targetName / fatefulEncounters[].targetName 中写 "User"、"user"、"你" 或 "未知"！** 若角色卡/状态栏自带另一位不同名默认主角，直接舍弃剔除；所有 NPC 对其好感、关系与初遇邂逅统一合并改记为指向【唯一主角】的真实姓名。
 4. **性别严禁瞎猜**：未明确提及性别时必须填 ""，严禁默认填“女”。
 5. **严禁原文堆砌与错位**：禁止把整段含【基础信息】的人设原文塞进 background；禁止把作者文风要求塞进 personality。
@@ -183,6 +184,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
    - innerThoughts：此刻心里话；mentalState：当前心理状态。
    - powerSystem：有超凡力量填 mode: "supernatural"（含 systemName、currentLevel、summary 及关键突破节点 milestones: [{time, stage, note}]）；无超凡力量世界观填 mode: "wealth"（记录财富概况与资产关键节点）。
    - appearance：整体外形，同时包含五官模样与**穿着状态下的身材体格**。
+   - **死亡与幕后动态字段**：若角色死亡填 \`"isDead": true, "deathCause": "死因", "deathTime": "时间/场景"\`（存活勿设 true）；若存活角色**本轮未在场/暂离**，请顺带填写 \`"offscreen": { "location": "当前所在", "activity": "后台正在进行的合理行动(15~45字)", "goal": "近期打算/去向" }\`。
    - fatefulEncounters：精简记录与其他真实角色初次认识的情景（scene）及第一人称吐槽（roast）。**同一对象（尤其主角）严格只保留 1 条初遇记录，targetName 必须为真实姓名，严禁输出 targetName 为「未知 / User」或同一场初遇重复写两条！**
 7. **背面私密档案（privateProfile · 私密档案全量NSFW补全铁律）**：
    - **唯一例外 \`partners\`（私密对象与行房记录）**：**必须实际发生过性关系才收录**；若无则填 \`[]\`，严禁编造虚假性经历。若角色为已婚/夫妻且未明确不行房事，须登记配偶姓名；婚前发生过关系的前任一并登记。relationType 仅限 \`夫妻 | 情侣 | 炮友 | 强迫\`。每条含：name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast。**行房次数 \`count\` 必须为明确阿拉伯数字正整数（如 \`"1次"\`、\`"6次"\`、\`"14次"\`），严禁模糊词**。
@@ -588,6 +590,60 @@ export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missi
   ].filter(Boolean).join('\n\n');
 
   return { systemPrompt, userPrompt, bodyKeys };
+}
+
+
+
+// =========================================================================
+// 未登场角色「后台行动 / 幕后动态」批量推演提示词（v2.3.0）
+// =========================================================================
+
+export function buildOffscreenActivitiesPrompt({ characters = [], userName = '主角', recentSummary = '', worldHint = '' }) {
+  const systemPrompt = `你是「星辉典籍」幕后生态推演官。
+现在有若干位**已登记、存活、但当前暂离/未在最近剧情现场登场**的角色。请严格依据各角色的性格、身份职业、能力、当前目标、上次所在位置、与主角及他人的羁绊关系，以及最近剧情进展，为每位角色推演 **1 条简短、合理、符合世界观的后台行动**。
+
+规则：
+1. **只输出纯 JSON**，绝不输出解释、注释或尾逗号。
+2. **只推演名单内给出的角色**，绝不改动或复活已故角色，绝不强行把他们瞬移回主角眼前（除非其原有目标就是正在赶路途中，也只写“正在赶往途中”）。
+3. 行动描写须具象、有生活感或剧情推进感（避免空洞的“在休息”“待命”），字数 16~55 字；不要剧透或替主角做决定。
+4. 严禁编造已经死亡或颠覆世界观的重大变故。
+
+输出 JSON 结构：
+{
+  "updates": [
+    {
+      "id": "角色id",
+      "name": "角色名",
+      "location": "当前所在地点（简短，≤18字）",
+      "activity": "此刻正在后台进行的具象行动（16~55字）",
+      "goal": "接下来的短期打算或去向（≤28字）"
+    }
+  ]
+}`;
+
+  const rosterText = characters.map((c) => {
+    const os = c.offscreen || {};
+    const topBonds = (c.bonds || []).slice(0, 3).map((b) => `${b.targetName}(${b.relation || '相识'}·好${b.affinity ?? 0}/恶${b.hostility ?? 0})`).join('、');
+    return [
+      `- id: "${c.id}" ｜ 姓名: ${c.name}（${c.title || '角色'}${c.gender ? '·' + c.gender : ''}）`,
+      c.personality ? `  性格：${String(c.personality).slice(0, 80)}` : '',
+      c.mentalState ? `  近期心理：${String(c.mentalState).slice(0, 60)}` : '',
+      topBonds ? `  主要关系：${topBonds}` : '',
+      (os.location || os.activity || os.goal)
+        ? `  上次后台状态：位置「${os.location || '未知'}」｜行动「${os.activity || '无'}」｜目标「${os.goal || '无'}」`
+        : '  上次后台状态：暂无（请结合前情合理推定其去向）',
+    ].filter(Boolean).join('\n');
+  }).join('\n');
+
+  const userPrompt = [
+    worldHint ? `【世界观/角色卡】：${worldHint}` : '',
+    `【主角】：${userName}`,
+    recentSummary ? `【最近剧情摘录（供时间与局势参考）】：\n${recentSummary.slice(-2600)}` : '',
+    `【待推演后台行动的暂离角色名单（共 ${characters.length} 人）】：\n${rosterText}`,
+    `请为以上每位角色输出最新的 location / activity / goal 纯 JSON。`,
+  ].filter(Boolean).join('\n\n');
+
+  return { systemPrompt, userPrompt };
 }
 
 // =========================================================================

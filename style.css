@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.2.1
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.3.0
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -1156,6 +1156,7 @@
 }
 
 .cg-tab-btn[data-tab="archive"]   { --tab-stripe: #74beff; }
+.cg-tab-btn[data-tab="roster"]    { --tab-stripe: #f5b971; }
 .cg-tab-btn[data-tab="inventory"] { --tab-stripe: #7ee0c6; }
 .cg-tab-btn[data-tab="starmap"]   { --tab-stripe: #f2cb79; }
 .cg-tab-btn[data-tab="diary"]     { --tab-stripe: #ff9ec4; }
@@ -5279,4 +5280,258 @@ grimoire_update {
 }
 .cg-floating-book.is-stowed .cg-stow-tab-arrow {
   font-size: 11px !important;
+}
+
+
+/* ==========================================================================
+   v2.3.0 角色名册（后台行动 / 死亡置灰） & MVU 通用字段投影诊断弹窗
+   ========================================================================== */
+.cg-roster-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--cg-border);
+}
+.cg-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.cg-roster-card {
+  background: var(--cg-bg-sub);
+  border: 1px solid var(--cg-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.16s ease, opacity 0.16s ease;
+}
+.cg-roster-card.is-active {
+  border-color: rgba(126, 224, 198, 0.36);
+}
+.cg-roster-card.is-away {
+  border-color: rgba(242, 204, 128, 0.34);
+}
+.cg-roster-card.is-archived {
+  border-style: dashed;
+  opacity: 0.78;
+}
+.cg-roster-card.is-dead {
+  opacity: 0.56;
+  filter: grayscale(0.75);
+  border-color: rgba(160, 168, 184, 0.28);
+  background: rgba(18, 22, 32, 0.52);
+}
+.cg-roster-card.is-dead:hover {
+  opacity: 0.78;
+}
+.cg-roster-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cg-roster-who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 180px;
+  min-width: 0;
+  cursor: pointer;
+}
+.cg-roster-av {
+  width: 38px !important;
+  height: 38px !important;
+  flex: 0 0 38px !important;
+}
+.cg-roster-av.is-dead-av,
+.cg-char-pill.is-dead .cg-pill-avatar,
+.cg-deck-card.is-char-dead .cg-avatar-frame {
+  filter: grayscale(1) brightness(0.78) !important;
+  opacity: 0.72 !important;
+}
+.cg-roster-meta {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.cg-roster-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cg-roster-name {
+  font-weight: 700;
+  font-size: 0.98em;
+  color: var(--cg-text);
+  word-break: break-word;
+}
+.cg-roster-name.is-dead-name,
+.cg-char-name.is-dead-name,
+.cg-pill-name-dead {
+  color: #8b93a4 !important;
+  text-decoration: line-through;
+  text-decoration-color: rgba(139, 147, 164, 0.65);
+}
+.cg-char-pill.is-dead {
+  opacity: 0.55;
+  border-color: rgba(145, 152, 168, 0.34);
+  filter: grayscale(0.8);
+}
+.cg-filter-chip.is-dead-chip {
+  color: #9ba3b4;
+}
+.cg-badge-dead {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.58em;
+  font-weight: 700;
+  color: #6b7280;
+  background: rgba(107, 114, 128, 0.16);
+  border: 1px solid rgba(107, 114, 128, 0.42);
+  margin-left: 6px;
+  vertical-align: middle;
+  text-decoration: none !important;
+}
+.cg-char-dead-line {
+  font-size: 0.74em;
+  color: #6b7280;
+  margin-top: 2px;
+}
+.cg-char-os-line {
+  font-size: 0.73em;
+  color: var(--cg-card-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+.cg-roster-sub {
+  font-size: 0.74em;
+  color: var(--cg-text-faint);
+  margin-top: 2px;
+  word-break: break-word;
+}
+.cg-roster-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.68em;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.cg-roster-badge.is-user { color: #ffe4a3; background: rgba(235, 198, 111, 0.16); border-color: rgba(235, 198, 111, 0.45); }
+.cg-roster-badge.is-live { color: #8af4c2; background: rgba(72, 186, 128, 0.16); border-color: rgba(110, 232, 176, 0.45); }
+.cg-roster-badge.is-away { color: #ffe2a8; background: rgba(230, 180, 82, 0.15); border-color: rgba(242, 204, 128, 0.44); }
+.cg-roster-badge.is-arch { color: #b6c2da; background: rgba(160, 176, 208, 0.12); border-color: rgba(160, 176, 208, 0.32); }
+.cg-roster-badge.is-dead { color: #9aa2b2; background: rgba(120, 128, 144, 0.18); border-color: rgba(140, 148, 164, 0.4); }
+
+.cg-roster-acts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.cg-roster-brief {
+  font-size: 0.8em;
+  line-height: 1.5;
+  color: var(--cg-text-muted);
+  word-break: break-word;
+}
+.cg-roster-offscreen {
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(242, 204, 128, 0.22);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.79em;
+  line-height: 1.48;
+}
+.cg-roster-os-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cg-roster-os-loc {
+  color: var(--cg-gold);
+  font-weight: 600;
+}
+.cg-roster-os-time {
+  font-size: 0.86em;
+  color: var(--cg-text-faint);
+}
+.cg-roster-os-act {
+  color: var(--cg-text);
+  word-break: break-word;
+}
+.cg-roster-os-goal {
+  color: var(--cg-text-muted);
+  font-size: 0.94em;
+}
+.cg-roster-os-mini {
+  font-size: 0.73em;
+  color: var(--cg-text-faint);
+}
+.cg-roster-os-hist {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--cg-border);
+  font-size: 0.9em;
+}
+.cg-roster-os-hist > summary {
+  cursor: pointer;
+  color: var(--cg-gold);
+  user-select: none;
+}
+.cg-roster-dead-info {
+  font-size: 0.78em;
+  color: #9ba3b4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+/* MVU 投影预览与诊断列表 */
+.cg-proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+  font-size: 0.76em;
+}
+.cg-proj-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.24);
+  line-height: 1.42;
+  word-break: break-word;
+}
+.cg-proj-row.is-chg {
+  border-left: 2px solid #7ee0c6;
+  color: var(--cg-text);
+}
+.cg-proj-row.is-skip {
+  border-left: 2px solid rgba(242, 204, 128, 0.45);
+  color: var(--cg-text-faint);
 }

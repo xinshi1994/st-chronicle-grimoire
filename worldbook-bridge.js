@@ -1,4 +1,4 @@
-// worldbook-bridge.js — 星辉典籍 v2.2.1 标准世界书双灯投影 & 防自反馈读取引擎
+// worldbook-bridge.js — 星辉典籍 v2.3.0 标准世界书双灯投影 & 防自反馈读取引擎
 
 import { getRequestHeadersSafe, getSTContext, getTavernHelper, withWorldbookLock } from './host.js';
 
@@ -129,7 +129,7 @@ export function buildGreenArchiveSpecs(characters, { includePrivate = false, for
   const skip = new Set(excludeIds || []);
   const specs = [];
   for (const c of Array.isArray(characters) ? characters : []) {
-    if (!c?.name || skip.has(c.id) || (c.archived === true && !c.isUser && c.id !== 'user')) continue;
+    if (!c?.name || skip.has(c.id) || ((c.archived === true || c.isDead === true) && !c.isUser && c.id !== 'user')) continue;
     const aliases = String(c.aliases || '').split(/[、,，/｜|]+/).map((s) => s.trim()).filter((s) => s.length >= 2);
     const keys = Array.from(new Set([String(c.name).trim(), ...aliases])).filter(Boolean);
     if (!keys.length) continue;

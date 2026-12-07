@@ -1,4 +1,4 @@
-// tier-c-helpers.js — 星辉典籍 v2.2.1（C 档玩法引擎）
+// tier-c-helpers.js — 星辉典籍 v2.3.0（C 档玩法引擎）
 // 包含：衣橱套装预设 / 本轮变动 Diff 追踪 / 角色别名与在场归档分类 / 羁绊演变时间线 / 日记 Markdown 导出
 
 const MAX_OUTFIT_PRESETS = 12;
@@ -27,13 +27,18 @@ export function normalizeAliasesString(raw) {
   return splitAliases(raw).join('、');
 }
 
-export function isCharacterArchived(c) {
-  return !!(c && c.archived === true && !c.isUser && c.id !== 'user');
+export function isCharacterDead(c) {
+  return !!(c && (c.isDead === true || c.status === 'dead') && !c.isUser && c.id !== 'user');
 }
 
-/** 判定单个角色状态：'archived' | 'active' | 'away' */
+export function isCharacterArchived(c) {
+  return !!(c && c.archived === true && !c.isUser && c.id !== 'user' && !isCharacterDead(c));
+}
+
+/** 判定单个角色状态：'dead' | 'archived' | 'active' | 'away' */
 export function classifyCharacterPresence(c, { recentCorpus = '', cardName = '' } = {}) {
   if (!c) return 'away';
+  if (isCharacterDead(c)) return 'dead';
   if (isCharacterArchived(c)) return 'archived';
   if (c.isUser || c.id === 'user') return 'active';
   const nm = String(c.name || '').trim();
@@ -43,6 +48,55 @@ export function classifyCharacterPresence(c, { recentCorpus = '', cardName = '' 
     if (keys.some((k) => recentCorpus.includes(k))) return 'active';
   }
   return 'away';
+}
+
+const MAX_OFFSCREEN_HISTORY = 12;
+
+export function normalizeOffscreenState(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const hist = Array.isArray(src.history)
+    ? src.history
+        .filter((h) => h && typeof h === 'object' && String(h.text || h.activity || '').trim())
+        .map((h) => ({
+          at: Number(h.at) || Date.now(),
+          floor: Number.isFinite(Number(h.floor)) ? Number(h.floor) : -1,
+          location: String(h.location || '').trim().slice(0, 48),
+          text: String(h.text || h.activity || '').trim().slice(0, 180),
+        }))
+        .slice(-MAX_OFFSCREEN_HISTORY)
+    : [];
+  return {
+    location: String(src.location || '').trim().slice(0, 48),
+    activity: String(src.activity || '').trim().slice(0, 180),
+    goal: String(src.goal || '').trim().slice(0, 120),
+    updatedAt: Number(src.updatedAt) || 0,
+    history: hist,
+  };
+}
+
+export function recordOffscreenEntry(charObj, { location = '', activity = '', goal = '', floor = -1, now = Date.now() } = {}) {
+  if (!charObj || typeof charObj !== 'object') return false;
+  const cur = normalizeOffscreenState(charObj.offscreen);
+  const nextLoc = String(location || '').trim().slice(0, 48) || cur.location;
+  const nextAct = String(activity || '').trim().slice(0, 180);
+  const nextGoal = String(goal || '').trim().slice(0, 120) || cur.goal;
+  let changed = false;
+  if (nextLoc !== cur.location) { cur.location = nextLoc; changed = true; }
+  if (nextGoal !== cur.goal) { cur.goal = nextGoal; changed = true; }
+  if (nextAct && nextAct !== cur.activity) {
+    cur.activity = nextAct;
+    const last = cur.history[cur.history.length - 1];
+    if (!last || last.text !== nextAct || last.location !== nextLoc) {
+      cur.history.push({ at: now, floor: Number.isFinite(Number(floor)) ? Number(floor) : -1, location: nextLoc, text: nextAct });
+      if (cur.history.length > MAX_OFFSCREEN_HISTORY) {
+        cur.history = cur.history.slice(-MAX_OFFSCREEN_HISTORY);
+      }
+    }
+    changed = true;
+  }
+  if (changed) cur.updatedAt = now;
+  charObj.offscreen = cur;
+  return changed;
 }
 
 export function matchesCharSearch(c, query) {

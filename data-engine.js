@@ -1,4 +1,4 @@
-// data-engine.js — v2.2.1 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.3.0 引擎（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -63,13 +63,23 @@ import {
   evolveBondMilestones,
   formatDiariesToMarkdown,
   isCharacterArchived,
+  isCharacterDead,
   linkIntimateMilestones,
   matchesCharSearch,
   normalizeAliasesString,
   normalizeBondMilestones,
+  normalizeOffscreenState,
   normalizeOutfitPresets,
+  recordOffscreenEntry,
   splitAliases,
 } from './tier-c-helpers.js';
+import {
+  DEFAULT_MVU_PROJECTOR,
+  applyGrimoireProjectionToStatRoot,
+  bindMvuVariableUpdateEndedHook,
+  previewMvuProjection,
+  runMvuProjection,
+} from './mvu-projector.js';
 import {
   clearConsoleLines,
   clearDebugLog,
@@ -146,12 +156,20 @@ export {
   evolveBondMilestones,
   formatDiariesToMarkdown,
   isCharacterArchived,
+  isCharacterDead,
   linkIntimateMilestones,
   matchesCharSearch,
   normalizeAliasesString,
   normalizeBondMilestones,
+  normalizeOffscreenState,
   normalizeOutfitPresets,
+  recordOffscreenEntry,
   splitAliases,
+  DEFAULT_MVU_PROJECTOR,
+  applyGrimoireProjectionToStatRoot,
+  bindMvuVariableUpdateEndedHook,
+  previewMvuProjection,
+  runMvuProjection,
 };
 
 import {
@@ -168,6 +186,7 @@ import {
   applyWordLimitsToMvuPrompt,
   buildAutoClothingPrompt,
   buildAutoPrivateProfilePrompt,
+  buildOffscreenActivitiesPrompt,
   buildCompactGrimoireRulePrompt,
   buildDiaryCommentsPrompt,
   buildDiaryPrompt,
@@ -343,8 +362,11 @@ export const DEFAULT_SETTINGS = {
     twoStageDiscover: true,
     autoGenOutfit: true,               // 填入 API 且未特别标注服饰时自动生成合理穿戴服饰
     autoGenPrivateNsfw: true,          // 填入 API 时自动补全背面私密档案 NSFW 栏位（除 partners 外不留空）
+    autoOffscreenUpdate: true,         // 同步时顺带为未登场存活角色推演 1 句后台行动（0 额外请求）
     customSystemPrompt: DEFAULT_SUB_API_SYSTEM_PROMPT,
   },
+  // v2.3.0 通用 MVU 字段投影（典籍 → 原卡 stat_data：只改已有键 + 类型一致，绝不新增陌生键）
+  mvuProjector: { ...DEFAULT_MVU_PROJECTOR },
   // 命名接口预设（可保存/切换多套 Base URL + Key + 模型 + 参数）
   apiPresets: {},
   // 外观与字体
@@ -429,7 +451,7 @@ export function isInvalidCharName(name, cardName = '') {
   const n = String(name ?? '').trim();
   if (!n) return true;
   const hasCjk = /[\u4e00-\u9fa5]/.test(n);
-  if (hasCjk ? (n.length < 2 || n.length > 10) : (n.length < 1 || n.length > 24)) return true;
+  if (hasCjk ? (n.length < 2 || n.length > 16) : (n.length < 1 || n.length > 32)) return true;
   if (/^\d+$/.test(n) || /^[?\s\-_.·~!?！？]+$/.test(n)) return true;
   if (INVALID_EXACT_NAMES.has(n) || INVALID_EXACT_NAMES.has(n.toLowerCase())) return true;
   if (INVALID_NAME_SUBSTR_RE.test(n)) return true;
@@ -2185,6 +2207,10 @@ export function createEmptyCharacter(overrides = {}) {
     name: overrides.name || (isUser ? '旅者' : ''),
     aliases: normalizeAliasesString(overrides.aliases || ''),
     archived: !isUser && overrides.archived === true,
+    isDead: !isUser && (overrides.isDead === true || overrides.status === 'dead'),
+    deathCause: !isUser ? String(overrides.deathCause || '').trim().slice(0, 120) : '',
+    deathTime: !isUser ? String(overrides.deathTime || '').trim().slice(0, 48) : '',
+    offscreen: normalizeOffscreenState(overrides.offscreen),
     title: overrides.title || '',
     avatar: overrides.avatar || '',
     accentColor: overrides.accentColor || (isUser ? '#f6d89c' : ''),
@@ -2904,7 +2930,7 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
@@ -2914,7 +2940,8 @@ function isUnmodifiedLegacySubApiPrompt(text) {
   const isV135To200Default = s.includes('7. **背面私密档案（privateProfile）**：')
     && s.includes('通用项：preferences（隐秘偏好）, weaknesses（私密弱点）, scent（私密体香）。')
     && s.includes('输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。');
-  return isV1Old || isV135To200Default;
+  const isV210Default = s.includes('2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色') && s.includes('私密档案全量NSFW补全铁律');
+  return isV1Old || isV135To200Default || isV210Default;
 }
 
 export function loadSettings() {
@@ -3050,6 +3077,16 @@ export function loadSettings() {
   };
 
   delete merged.integrations;
+  const mp = (merged.mvuProjector && typeof merged.mvuProjector === 'object') ? merged.mvuProjector : {};
+  merged.mvuProjector = {
+    enabled: mp.enabled !== false,
+    autoOnMvuEnd: mp.autoOnMvuEnd !== false,
+    syncBonds: mp.syncBonds !== false,
+    syncUserBasic: mp.syncUserBasic !== false,
+    userBasicOnlyEmpty: mp.userBasicOnlyEmpty !== false,
+    syncNpcBasic: mp.syncNpcBasic === true,
+    syncOutfitText: mp.syncOutfitText === true,
+  };
   // 规范化命名接口预设
   merged.apiPresets = (merged.apiPresets && typeof merged.apiPresets === 'object' && !Array.isArray(merged.apiPresets))
     ? stripDangerousKeys(merged.apiPresets)
@@ -3066,6 +3103,7 @@ export function loadSettings() {
   merged.subApi.timeoutSec = Math.max(15, Math.min(420, Math.round(numOr(merged.subApi.timeoutSec, 120))));
   merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
   merged.subApi.autoGenPrivateNsfw = merged.subApi.autoGenPrivateNsfw !== false;
+  merged.subApi.autoOffscreenUpdate = merged.subApi.autoOffscreenUpdate !== false;
   merged.autoRollbackOnSwipe = merged.autoRollbackOnSwipe !== false;
 
   if (typeof merged.subApi.customSystemPrompt === 'string' && isUnmodifiedLegacySubApiPrompt(merged.subApi.customSystemPrompt)) {
@@ -5147,7 +5185,7 @@ export function getRecentChatCorpus(ctx, lookback = 6) {
 }
 
 function selectCharsForInjection(data, inj, ctx) {
-  const all = Array.isArray(data?.characters) ? data.characters.filter(c => c && c.name && !isCharacterArchived(c)) : [];
+  const all = Array.isArray(data?.characters) ? data.characters.filter(c => c && c.name && !isCharacterArchived(c) && !isCharacterDead(c)) : [];
   if (!all.length) return { selected: [], total: 0 };
   const maxN = Math.max(1, Math.min(24, Number(inj.maxCharsCount) || 6));
 
@@ -5431,7 +5469,15 @@ export function buildGrimoireInjectionPayload({
       : `[星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`;
     sections.push(guardHead);
     if (stateBlock) {
-      if (settings?.emotion?.overrideHostVars !== false) {
+      const deadList = (Array.isArray(data?.characters) ? data.characters : []).filter(isCharacterDead);
+      if (deadList.length) {
+        const dNames = deadList.slice(0, 12).map(c => `${c.name}${c.deathCause ? `(${c.deathCause.slice(0, 14)})` : ''}`).join('、');
+        stateBlock += `\n[已故角色：${dNames}（已确认死亡，切勿无故复活或令其现身）]`;
+      }
+      if (varState.hasNativeVars) {
+        stateBlock += `\n[原生变量提醒：星辉典籍**不替代**角色卡自带的变量更新协议（如 <UpdateVariable> / JSONPatch）。请照常更新原卡的主角姓名（如「${userName}」勿留“未命名”）、新队友建档、装备与生存/世界数值。]`;
+      }
+      if (settings?.emotion?.overrideHostVars !== false || settings?.mvuProjector?.enabled !== false) {
         stateBlock += `\n[权威对齐：若角色卡自带好感/恶感变量与上方星辉典籍数值有出入，一律以星辉典籍为准并同步修正卡内变量。]`;
       }
       sections.push(stateBlock);
@@ -7030,6 +7076,28 @@ export function bindGrimoirePromptHooks(getState) {
   return { channel: INJECT_RUNTIME_STATS.channelBound, unbind: () => {} };
 }
 
+/** 统一执行「典籍 → 原卡 stat_data」通用字段投影，并自动刷新 _processedMvuHashes 防自我重复触发 */
+export async function projectGrimoireToNativeMvu(data, settings, { force = false } = {}) {
+  const ctx = getSTContext();
+  if (!ctx || isPreviewMode()) return { ok: false, reason: '预览模式无宿主变量', count: 0, report: null };
+  const refreshHash = async () => {
+    if (!data || typeof data !== 'object') return;
+    const freshHost = await readAllHostVariables(ctx);
+    const freshRoot = getStatRoot(freshHost);
+    if (freshRoot && typeof freshRoot === 'object') {
+      const sStr = JSON.stringify(freshRoot, (k, v) => (v && typeof v === 'object' && v._cgMirror === true ? undefined : v));
+      if (sStr && sStr !== '{}') {
+        const h = `sd:${sStr.length}:${hashTextSeed(sStr)}`;
+        const prevH = Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes : [];
+        if (!prevH.includes(h)) data._processedMvuHashes = [...prevH, h].slice(-80);
+      }
+    }
+  };
+  const res = await runMvuProjection(data, settings, { force, hashUpdater: refreshHash });
+  if (res?.count > 0) EMOTION_RUNTIME_STATS.lastHostOverrideCount = res.count;
+  return res;
+}
+
 export async function syncGrimoireToHostVars(data, settings, { force = false } = {}) {
   if (!force && !settings?.inject?.syncToHostVars) return { ok: false, skipped: true };
   const ctx = getSTContext();
@@ -7048,7 +7116,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.2.1',
+    version: '2.3.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7619,6 +7687,71 @@ export async function autoCompletePrivateProfileViaApi({
   return { ok: filledCount > 0, filledCount, engine: subReady ? `副API (${settings.subApi.model})` : '酒馆主API' };
 }
 
+
+/** 调用已配置的副 API 或已解锁的主 API，批量为暂离/未登场存活角色推演后台行动 */
+export async function runOffscreenActivitiesViaApi({ data, settings, onlyCharId = null, signal = null } = {}) {
+  const ctx = getSTContext();
+  const subReady = isSubApiReady(settings);
+  const mainReady = isMainApiUnlocked(settings, ctx);
+  if (!subReady && !mainReady) {
+    throw new Error('未配置副 API 且未解锁酒馆主 API（可在名册中点 ✎ 手动编辑后台行动）');
+  }
+  const all = Array.isArray(data?.characters) ? data.characters : [];
+  const lookback = Math.max(2, Number(settings?.inject?.activeLookback) || 6);
+  const recentCorpus = getRecentChatCorpus(ctx, lookback);
+  const cardName = String(ctx?.name2 || '').trim();
+  const userName = all.find(c => c?.isUser || c?.id === 'user')?.name || resolvePlayerName(ctx);
+
+  let targets = [];
+  if (onlyCharId) {
+    const one = all.find(c => c && c.id === onlyCharId && !c.isUser && !isCharacterDead(c));
+    if (one) targets = [one];
+  } else {
+    targets = all.filter((c) => {
+      if (!c || c.isUser || c.id === 'user' || isCharacterDead(c) || isCharacterArchived(c)) return false;
+      const st = classifyCharacterPresence(c, { recentCorpus, cardName });
+      return st === 'away';
+    }).slice(0, 12);
+  }
+  if (!targets.length) {
+    return { ok: true, updatedCount: 0, reason: onlyCharId ? '该角色不可推演（主角或已故）' : '当前所有存活角色均在场，暂无暂离角色需要推演' };
+  }
+
+  const { systemPrompt, userPrompt } = buildOffscreenActivitiesPrompt({
+    characters: targets,
+    userName,
+    recentSummary: recentCorpus,
+    worldHint: cardName,
+  });
+
+  const raw = subReady
+    ? await callOpenAICompatible(settings.subApi, [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ], { temperature: 0.72, maxTokens: Math.min(8000, Math.max(1600, targets.length * 320)), signal })
+    : await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
+
+  const parsed = safeParseJSON(raw);
+  const updates = Array.isArray(parsed?.updates) ? parsed.updates : (Array.isArray(parsed) ? parsed : []);
+  if (!updates.length) throw new Error('AI 未返回有效的后台动态 JSON，请重试');
+
+  const floor = Array.isArray(ctx?.chat) ? ctx.chat.length : -1;
+  let updatedCount = 0;
+  for (const u of updates) {
+    if (!u || typeof u !== 'object') continue;
+    const ch = targets.find(x => (u.id && x.id === u.id) || (u.name && x.name === String(u.name).trim()));
+    if (!ch) continue;
+    const hit = recordOffscreenEntry(ch, {
+      location: u.location || '',
+      activity: u.activity || u.text || '',
+      goal: u.goal || '',
+      floor,
+    });
+    if (hit) { ch.updatedAt = Date.now(); updatedCount++; }
+  }
+  return { ok: true, updatedCount, totalTargets: targets.length, engine: subReady ? `副API (${settings.subApi.model})` : '酒馆主API' };
+}
+
 async function runLlmExtractionInternal(settings, currentData, { provider = 'sub_api', onProgress = null, onDegrade = null, onRequestReady = null, onAttemptUpdate = null } = {}) {
   const ctx = getSTContext();
   const isMain = provider === 'main_api';
@@ -7661,6 +7794,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
 
   // 阶段 1：仅从正文与状态栏甄别真实登场角色（主 API 模式默认关闭以只消耗 1 次请求）
   const discoveredNames = [];
+  let stage1Ok = false;
   const discardedHeroes = new Set(Object.entries(ignoredMap).filter(([, v]) => v === 'card_hero').map(([k]) => k));
   const useTwoStage = isMain
     ? settings.mainApi?.twoStageDiscover === true
@@ -7674,25 +7808,29 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       Object.keys(ignoredMap).length ? `【已忽略名单】：${Object.keys(ignoredMap).join('、')}` : '',
       baseCtx.mvuDigest ? `【实时状态栏变量】：\n${baseCtx.mvuDigest}` : '',
       baseCtx.bodyOnlyDigest ? `【最近聊天正文】：\n${baseCtx.bodyOnlyDigest}` : '',
-      `请识别已真实登场或已在队伍/状态栏中的具名人物；若存在与 ${userName} 冲突的角色卡内置主角，标记 isCardProtagonist: true。只输出 JSON。`,
+      `请全面找出所有已在正文出场并与主角/队伍有实质交集、或已在队伍/状态栏中的具名人物（切勿漏掉新登场人物！未登记且当场死亡的一次性龙套可跳过；若存在与 ${userName} 冲突的角色卡内置主角，标记 isCardProtagonist: true）。只输出 JSON。`,
     ].filter(Boolean).join('\n\n');
 
     try {
-      const discRaw = await invokeModel(DEFAULT_DISCOVER_SYSTEM_PROMPT, discUserMsg, { temperature: 0.1, maxTokens: 1000 });
+      const discMaxTok = Math.min(8000, Math.max(2400, Math.round((Number(settings.subApi?.maxTokens) || 8000) * 0.4)));
+      const discRaw = await invokeModel(DEFAULT_DISCOVER_SYSTEM_PROMPT, discUserMsg, { temperature: 0.1, maxTokens: discMaxTok });
       const discJson = safeParseJSON(discRaw);
+      if (discJson && Array.isArray(discJson.discovered)) stage1Ok = true;
       for (const item of (Array.isArray(discJson?.discovered) ? discJson.discovered : [])) {
         const nm = String(item?.name || '').trim();
-        if (!nm || nm === userName || isInvalidCharName(nm, cardName)) continue;
+        if (!nm || nm === userName || isGenericUserPlaceholder(nm) || isInvalidCharName(nm, cardName)) continue;
         if (item.isCardProtagonist) {
           ignoredMap[nm] = 'card_hero';
           discardedHeroes.add(nm);
           continue;
         }
         if (ignoredMap[nm]) continue;
+        const alreadyIn = working.characters.some(c => c.name === nm);
+        if (item.isDead && !alreadyIn) continue;
         if (!discoveredNames.includes(nm)) discoveredNames.push(nm);
       }
     } catch (err) {
-      console.warn('[ChronicleGrimoire] 阶段1角色发现兜底:', err);
+      console.warn('[ChronicleGrimoire] 阶段1角色发现失败，将由阶段2直接补录正文新角色:', err);
     }
   }
 
@@ -7714,7 +7852,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
 
   const slimExisting = {
     characters: working.characters.map(c => ({
-      id: c.id, isUser: c.isUser, name: c.name, title: c.title,
+      id: c.id, isUser: c.isUser, name: c.name, title: c.title, isDead: !!c.isDead, deathCause: c.deathCause || undefined, offscreen: (c.offscreen?.activity || c.offscreen?.location) ? { location: c.offscreen.location, activity: c.offscreen.activity, goal: c.offscreen.goal } : undefined,
       gender: c.gender, age: c.age, height: c.height, race: c.race,
       personality: c.personality, innerThoughts: c.innerThoughts, mentalState: c.mentalState,
       powerSystem: c.powerSystem, appearance: c.appearance,
@@ -7758,9 +7896,13 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       : '',
     `【📌初始好感防漏记与名分原则】：(1) 若某角色在上一楼/更早楼层已出场但之前漏记、本楼首次建档，禁机械归0，须回溯前文互动累计推算并标 "lateRegistered":true；(2) 若本就是亲人/朋友/挚友等既有关系，按真实感情深浅给基础好感并标 "isBaseline":true；(3) ⚠️夫妻/未婚/恋人等名分绝不等于必然高好感，联姻/契约/强迫/冷战/破裂/利用可为0~20好感甚至伴随高恶感，须严格结合背景判定。`,
     emotionBlock ? `【⚠️强制情感与好恶感结算规则（结算 bonds[].affinity 与 bonds[].hostility 时必须严格遵守并覆写旧规则）】：\n${emotionBlock}` : '',
-    useTwoStage
-      ? `【目标角色名单（严格只输出这些人）】：\n${rosterLines}`
-      : `【已登记角色参考（可同时补充本轮聊天正文与状态栏中新登场的真实具名人物，严禁把卡名/系统/无名路人当角色）】：\n${rosterLines}`,
+    `【🆕新角色必录 & 死亡判定（最高优先级，覆盖一切旧名单限制）】：请仔细核对下方【最近聊天正文】与【实时状态栏变量】，**只要有与主角/队伍产生实质交集（对话/同行/交易/战斗/救助/冲突/互动提及）的具名新人物尚未在下方名单中，必须一并新建档输出进 characters 数组，绝不可遗漏！** 未登记且当场死亡的一次性龙套无需录入；已登记角色若在正文明确死亡，保留档案并加 "isDead":true,"deathCause":"死因","deathTime":"时间/场景"。`,
+    settings.subApi?.autoOffscreenUpdate !== false
+      ? `【🎭未登场角色后台动态】：对名单中**存活且最近 2 楼未在现场出现**的暂离角色，请顺带输出 "offscreen":{"location":"所在地点","activity":"此刻后台正在做的具象行动(16~45字)","goal":"短期打算"}（0 额外开销）。`
+      : '',
+    (useTwoStage && stage1Ok)
+      ? `【目标角色名单（如正文还有漏网的实质交集具名新人物，请一并补录！）】：\n${rosterLines}`
+      : `【已登记角色清单（⚠️重要：请更新这些角色，并**务必新增**正文中新登场且有交集的具名人物！）】：\n${rosterLines}`,
     `【当前已有档案 JSON】：\n${JSON.stringify(slimExisting, null, 2)}`,
     baseCtx.personaText ? `【{{user}} 原始人设预设（按字段拆解，禁止原样塞进 background）】：\n${baseCtx.personaText}` : '',
     baseCtx.mvuDigest ? `【实时状态栏变量】：\n${baseCtx.mvuDigest}` : '',
@@ -7827,16 +7969,23 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     recovered = res.recovered;
   }
 
+  const evidenceCorpus = `${baseCtx.bodyOnlyDigest || ''}\n${baseCtx.mvuDigest || ''}`;
   let filtered = parsed.characters.filter(c => {
     if (!c || typeof c !== 'object') return false;
     const nm = String(c.name || '').trim();
-    if (c.isUser || c.id === 'user') return !nm || nm === userName;
+    if (c.isUser || c.id === 'user') return !nm || nm === userName || isGenericUserPlaceholder(nm);
     if (discardedHeroes.has(nm) || ignoredMap[nm]) return false;
     return !isInvalidCharName(nm, cardName);
   });
-  if (useTwoStage && targetNames.length > 0) {
+  if (useTwoStage && stage1Ok && targetNames.length > 0) {
     const allow = new Set([userName, ...targetNames]);
-    const strict = filtered.filter(c => c.isUser || c.id === 'user' || allow.has(String(c.name || '').trim()));
+    const strict = filtered.filter(c => {
+      if (c.isUser || c.id === 'user') return true;
+      const nm = String(c.name || '').trim();
+      if (allow.has(nm)) return true;
+      if (nm.length >= 2 && evidenceCorpus.includes(nm)) return true;
+      return false;
+    });
     if (strict.length) filtered = strict;
   }
 
@@ -7924,6 +8073,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       guardDetails: guardDetails || [],
       autoClothChars,
       autoPrivChars,
+      stage1Ok,
+      discoveredCount: discoveredNames.length,
       requestText,
       rawResponse: rawOut,
       attempts,
@@ -8183,6 +8334,9 @@ export function mergePatchIntoData(
     );
 
     const isNew = !target;
+    if (!target && !isU && (inc.isDead === true || inc.status === 'dead' || inc.alive === false)) {
+      continue;
+    }
     if (!target) {
       target = createEmptyCharacter({
         id: isU ? 'user' : (inc.id || `char_${slugifyId(rawName)}`),
@@ -8199,6 +8353,27 @@ export function mergePatchIntoData(
     if (gNorm && (!target.isUser || !target.gender) && target.gender !== gNorm) {
       target.gender = gNorm;
       changed = true;
+    }
+    if (!target.isUser && (inc.isDead === true || inc.status === 'dead' || inc.alive === false)) {
+      if (!target.isDead) { target.isDead = true; changed = true; }
+      if (isValidVal(inc.deathCause) && target.deathCause !== String(inc.deathCause).trim()) {
+        target.deathCause = String(inc.deathCause).trim().slice(0, 120);
+        changed = true;
+      }
+      if (isValidVal(inc.deathTime) && target.deathTime !== String(inc.deathTime).trim()) {
+        target.deathTime = String(inc.deathTime).trim().slice(0, 48);
+        changed = true;
+      }
+    }
+    if (!target.isUser && !target.isDead && inc.offscreen && typeof inc.offscreen === 'object') {
+      const os = inc.offscreen;
+      const hitOs = recordOffscreenEntry(target, {
+        location: isValidVal(os.location) ? os.location : '',
+        activity: isValidVal(os.activity || os.text) ? (os.activity || os.text) : '',
+        goal: isValidVal(os.goal) ? os.goal : '',
+        floor: Array.isArray(ctx?.chat) ? ctx.chat.length : -1,
+      });
+      if (hitOs) changed = true;
     }
 
     const simpleKeys = ['title', 'age', 'height', 'race', 'personality', 'innerThoughts', 'mentalState', 'appearance', 'outfit', 'outfitComment', 'background', 'relationsSummary', 'accentColor'];
