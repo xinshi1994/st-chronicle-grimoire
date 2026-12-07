@@ -1,4 +1,4 @@
-// data-engine.js — v2.1.1 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全）（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
+// data-engine.js — v2.2.0 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全）（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
 
 import {
   CG_VERSION,
@@ -182,7 +182,7 @@ import {
 } from './prompts.js';
 
 export const EXT_KEY = 'chronicle_grimoire_mvu';
-export const CHAT_DATA_VERSION = 13;
+export const CHAT_DATA_VERSION = 14;
 
 let _storageQuotaWarnHandler = null;
 let _lastQuotaWarnAt = 0;
@@ -536,29 +536,121 @@ export function parseStructuredPersona(rawText, fallbackName = '') {
 
   const bgParts = [...extraFamily];
   const persParts = [];
+  const habitParts = [];
+  const traitBgParts = [];
   const faceParts = [];
   const phyParts = [];
+
+  // 若某个性格段落里夹杂了内联的「特长：/弱点：/外貌：/身材：/穿着：/背景：/家庭：/嗓音/口癖」子块，剥离归位
+  const splitMixedPersonalityBlock = (block) => {
+    const cleanPers = [];
+    const lines = String(block || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+    for (const ln of lines) {
+      if (/^(?:【[^】]+】\s*)?(?:特长与弱点|特长|专长|优势|长处|技能|能力|天赋)\s*[:：]/.test(ln)) {
+        traitBgParts.push(ln.replace(/^【[^】]+】\s*/, ''));
+        continue;
+      }
+      if (/^(?:【[^】]+】\s*)?(?:弱点|缺点|短板|痛点|软肋|雷点|禁忌)\s*[:：]/.test(ln)) {
+        traitBgParts.push(ln.replace(/^【[^】]+】\s*/, ''));
+        continue;
+      }
+      if (/^(?:外貌|容貌|长相|面容)\s*[:：]/.test(ln)) {
+        splitAppearanceSentences(ln.replace(/^[^:：]+[:：]\s*/, ''), faceParts, phyParts, out);
+        continue;
+      }
+      if (/^(?:身材|体型|体态|体格)\s*[:：]/.test(ln)) {
+        phyParts.push(ln.replace(/^[^:：]+[:：]\s*/, ''));
+        continue;
+      }
+      if (/^(?:穿着|服装|衣着|穿搭|服饰)\s*[:：]/.test(ln)) {
+        const v = ln.replace(/^[^:：]+[:：]\s*/, '').trim();
+        if (v) out.outfit = out.outfit ? `${out.outfit}；${v}` : v;
+        continue;
+      }
+      if (/^(?:背景|身世|经历|家庭|成长|过往)\s*[:：]/.test(ln)) {
+        bgParts.push(ln);
+        continue;
+      }
+      if (/^(?:说话习惯|说话方式|语言风格|口癖|嗓音|声音|小动作|日常习惯)\s*[:：]/.test(ln)) {
+        habitParts.push(ln);
+        continue;
+      }
+      // 同一行里直接写「嗓音清亮……防御性口癖。……」的细节句不堆进主性格
+      if (/^(?:嗓音|声线|声音).*(?:口癖|音量|语速|语调)/.test(ln)) {
+        habitParts.push(ln);
+        continue;
+      }
+      cleanPers.push(ln);
+    }
+    return cleanPers.join('\n').trim();
+  };
 
   for (const sec of sections) {
     const t = sec.title;
     const b = sec.body.trim();
     if (!b) continue;
+    if (/(规则|注意|提示|文风|要求|指令|ooc|system|prompt)/i.test(t)) continue;
     if (/(基础|基本|个人)(信息|资料|档案|概况)/.test(t)) continue;
-    if (/(外貌|容貌|长相|形象|外表|体貌)/.test(t)) { splitAppearanceSentences(b, faceParts, phyParts, out); continue; }
-    if (/(身材|体型|体态|身体)/.test(t)) { if (!/(私密|性器)/.test(t)) phyParts.push(b); continue; }
+    if (/(私密|性器|性癖|敏感带|性经历|情欲|R18|NSFW)/i.test(t)) continue;
+    if (/(外貌|容貌|长相|形象|外表|体貌|外观)/.test(t)) { splitAppearanceSentences(b, faceParts, phyParts, out); continue; }
+    if (/(身材|体型|体态|体格|身体)/.test(t)) { phyParts.push(b); continue; }
     if (/(穿着|服装|衣着|穿搭|装束|服饰)/.test(t)) { out.outfit = out.outfit ? `${out.outfit}；${b}` : b; continue; }
-    if (/(性格|底线|三观|脾气|处事|心理|习惯|喜好|偏好|特点)/.test(t)) { persParts.push(b); continue; }
+    if (/(特长|弱点|缺点|短板|痛点|软肋|雷点|禁忌|技能|能力|天赋|专长|功法)/.test(t)) {
+      traitBgParts.push(`${t}：${b}`);
+      continue;
+    }
+    if (/(说话|口癖|嗓音|声线|语言|习惯|小动作|喜好|爱好|偏好|日常|行为)/.test(t) && !/(性格|脾气|性情|人格)/.test(t)) {
+      habitParts.push(b);
+      continue;
+    }
+    if (/(性格|底线|三观|脾气|性情|人格|处事|行事)/.test(t)) {
+      const cleaned = splitMixedPersonalityBlock(b);
+      if (cleaned) persParts.push(cleaned);
+      continue;
+    }
+    if (/(心理|内心|心态)/.test(t)) {
+      if (!out.innerThoughts && b.length <= 120) out.innerThoughts = b;
+      else persParts.push(splitMixedPersonalityBlock(b));
+      continue;
+    }
     if (/(背景|经历|身世|生平|过去|过往|家庭|成长|故事|履历)/.test(t)) { bgParts.push(b); continue; }
     if (/(关系|人际|社交|羁绊|亲友)/.test(t)) { out.relationsSummary = out.relationsSummary ? `${out.relationsSummary}\n${b}` : b; continue; }
-    if (/(武器|装备|兵器|护甲|防具|法宝)/.test(t)) { bgParts.push(`【${t}】${b}`); continue; }
-    if (/(物品|背包|行囊|随身|道具)/.test(t)) { bgParts.push(`【${t}】${b}`); continue; }
-    if (/(技能|能力|天赋|特长|专长|功法)/.test(t)) { persParts.push(`【${t}】${b}`); continue; }
-    if (/(弱点|缺点|短板|痛点|软肋|雷点|禁忌)/.test(t)) { persParts.push(`【${t}】${b}`); continue; }
-    if (/(规则|注意|提示|文风|要求|指令|ooc|system|prompt)/i.test(t)) continue;
-    bgParts.push(`【${t}】${b}`);
+    if (/(武器|装备|兵器|护甲|防具|法宝|物品|背包|行囊|随身|道具)/.test(t)) {
+      traitBgParts.push(`${t}：${b}`);
+      continue;
+    }
+    bgParts.push(`${t}：${b}`);
   }
 
-  if (persParts.length) out.personality = persParts.join('\n');
+  // 无【】标题但有多行「外貌：/身材：/性格：/背景：」时也拆清
+  if (sections.length === 0) {
+    const rawLines = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+    for (const ln of rawLines) {
+      if (/^(?:特长|弱点|缺点|技能|能力|天赋)\s*[:：]/.test(ln)) traitBgParts.push(ln);
+      else if (/^(?:背景|身世|经历|成长|过往)\s*[:：]/.test(ln)) bgParts.push(ln.replace(/^[^:：]+[:：]\s*/, ''));
+    }
+  }
+
+  if (persParts.length) {
+    const joinedPers = persParts.filter(Boolean).join('\n').trim();
+    // 若单段内仍夹带内联的「【特长与弱点】」等标签，切到背景补充
+    const inlineCut = joinedPers.search(/【(?:特长|弱点|技能|能力|习惯|说话|口癖|外貌|身材|穿着|背景|家庭|物品|装备)[^】]{0,12}】/);
+    if (inlineCut > 0) {
+      out.personality = joinedPers.slice(0, inlineCut).trim();
+      const tail = joinedPers.slice(inlineCut).trim();
+      if (tail) traitBgParts.unshift(tail.replace(/【([^】]+)】\s*/g, '$1：'));
+    } else {
+      out.personality = joinedPers;
+    }
+  }
+  if (traitBgParts.length) bgParts.push(...traitBgParts);
+  if (habitParts.length && !out.personality) {
+    out.personality = habitParts[0];
+  } else if (habitParts.length) {
+    // 说话习惯/口癖不硬塞进性格栏，若背景不臃肿则轻补一句在背景末尾（避免丢失设定）
+    const habitBrief = habitParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (habitBrief) bgParts.push(`言行习惯：${habitBrief}`);
+  }
   if (faceParts.length) out.body.face = out.body.face ? `${out.body.face} ${faceParts.join('')}` : faceParts.join('');
   if (phyParts.length) out.body.physique = out.body.physique ? `${out.body.physique} ${phyParts.join('')}` : phyParts.join('');
   if (bgParts.length) out.background = bgParts.join('\n');
@@ -584,6 +676,38 @@ export function parseStructuredPersona(rawText, fallbackName = '') {
   }
 
   return out;
+}
+
+
+export function isBloatedRawPersonality(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (/【(?:特长|弱点|技能|能力|习惯|说话|口癖|外貌|身材|穿着|背景|家庭|基础信息|基本信息|个人资料|物品|装备|关系)[^】]{0,14}】/.test(s)) return true;
+  if (/(?:^|\n|\s)特长\s*[:：]/.test(s) && /弱点\s*[:：]/.test(s)) return true;
+  if (s.length >= 220 && /(?:处事底线|防御性口癖|特长与弱点|弱点[:：]|嗓音.*口癖)/.test(s)) return true;
+  return false;
+}
+
+export function cleanBloatedPersonality(rawPers) {
+  const s = String(rawPers || '').trim();
+  if (!s) return { personality: '', extraBg: '' };
+  const extras = [];
+  let head = s;
+  const tagIdx = head.search(/【(?:特长|弱点|技能|能力|习惯|说话|口癖|外貌|身材|穿着|背景|家庭|物品|装备|关系)[^】]{0,14}】/);
+  if (tagIdx > 0) {
+    extras.push(head.slice(tagIdx).replace(/【([^】]+)】\s*/g, '$1：').trim());
+    head = head.slice(0, tagIdx).trim();
+  }
+  const kwIdx = head.search(/(?:^|\n|。)\s*(?:特长\s*[:：]|弱点\s*[:：]|嗓音.{0,12}(?:音量|口癖))/);
+  if (kwIdx > 12) {
+    const cutAt = head[kwIdx] === '。' ? kwIdx + 1 : kwIdx;
+    extras.push(head.slice(cutAt).trim());
+    head = head.slice(0, cutAt).trim();
+  }
+  return {
+    personality: head.replace(/\s+\n/g, '\n').trim(),
+    extraBg: extras.filter(Boolean).join('\n').trim(),
+  };
 }
 
 function splitAppearanceSentences(block, faceParts, phyParts, out) {
@@ -2628,6 +2752,35 @@ export function isPreviewMode() {
   return !getSTContext() || !!window.__CG_PREVIEW_MODE__ || !!getHostWin().__CG_PREVIEW_MODE__;
 }
 
+/** 判定当前是否已真正进入某张角色卡或群聊（大厅/首页未进卡时返回 false，避免提前解析与记录人设） */
+export function isInActiveChat(ctx = getSTContext()) {
+  if (!ctx || isPreviewMode()) return true;
+  const hasGroup = !!(ctx.groupId !== undefined && ctx.groupId !== null && String(ctx.groupId).trim() !== '');
+  const rawCid = ctx.characterId;
+  const cidStr = (rawCid !== undefined && rawCid !== null) ? String(rawCid).trim() : '';
+  const cidNum = cidStr !== '' ? Number(cidStr) : NaN;
+  const hasChar = (Number.isInteger(cidNum) && cidNum >= 0 && (!Array.isArray(ctx.characters) || !!ctx.characters[cidNum]))
+    || (cidStr !== '' && Number.isNaN(cidNum));
+  if (!hasChar && !hasGroup) return false;
+  let chatId = '';
+  try { chatId = typeof ctx.getCurrentChatId === 'function' ? String(ctx.getCurrentChatId() || '') : ''; } catch (_) {}
+  if (!chatId) chatId = String(ctx.chatId || ctx.chatMetadata?.chat_id || '');
+  const hasMsgs = Array.isArray(ctx.chat) && ctx.chat.length > 0;
+  const hasName2 = !!(ctx.name2 && String(ctx.name2).trim());
+  return !!(chatId.trim() || hasMsgs || hasName2);
+}
+
+export function createStandbyChatData() {
+  return {
+    version: CHAT_DATA_VERSION,
+    _standby: true,
+    lastSyncAt: 0,
+    lastSyncSource: 'standby',
+    ignoredNames: {},
+    characters: [],
+  };
+}
+
 export function getUserPersonaRaw(ctx = getSTContext()) {
   try {
     const p1 = ctx?.powerUserSettings?.persona_description;
@@ -3088,6 +3241,9 @@ export function applyParsedPersonaToUser(userChar, personaRaw, { overwrite = fal
 }
 
 export function initEmptyChatDataFromST(ctx) {
+  if (ctx && !isPreviewMode() && !isInActiveChat(ctx)) {
+    return createStandbyChatData();
+  }
   const userName = resolvePlayerName(ctx);
   const userPersona = getUserPersonaRaw(ctx);
   const userChar = createEmptyCharacter({
@@ -3110,6 +3266,10 @@ export function initEmptyChatDataFromST(ctx) {
 
 export function loadChatData() {
   const ctx = getSTContext();
+  // 未进入角色卡/群聊前不解析人设、不创建/读取空大厅存档
+  if (ctx && !isPreviewMode() && !isInActiveChat(ctx)) {
+    return createStandbyChatData();
+  }
   let data = null;
   if (ctx?.chatMetadata?.[EXT_KEY]) {
     data = structuredCloneSafe(ctx.chatMetadata[EXT_KEY]);
@@ -3145,6 +3305,9 @@ export function loadChatData() {
 
 export function saveChatData(data, { bumpRevision = true } = {}) {
   const ctx = getSTContext();
+  if (!data || data._standby === true || (ctx && !isPreviewMode() && !isInActiveChat(ctx))) {
+    return { ok: false, skippedStandby: true, quotaExceeded: false, savedToMeta: false };
+  }
   if (data && typeof data === 'object') {
     if (!Number.isFinite(Number(data._generation))) data._generation = 0;
     const prevRev = Number.isFinite(Number(data._revision)) ? Number(data._revision) : 0;
@@ -3381,6 +3544,33 @@ function sanitizeLegacyChatData(data, ctx) {
       }
     }
     if (user.title === '主角 · {{user}}') { user.title = ''; dirty = true; }
+    // v14 迁移：自动把旧版误塞进主角「性格」里的【特长与弱点】/口癖/外貌/背景拆分归位
+    if (isBloatedRawPersonality(user.personality)) {
+      if (livePersona) {
+        const rep = parseStructuredPersona(livePersona, user.name);
+        if (rep.parsedStructured && rep.personality && !isBloatedRawPersonality(rep.personality) && rep.personality.length < user.personality.length) {
+          user.personality = rep.personality;
+          if (!user.appearance && (rep.body.face || rep.body.physique)) {
+            user.appearance = [rep.body.face, rep.body.physique].filter(Boolean).join('；');
+          }
+          if (!user.background && rep.background) user.background = rep.background;
+          if (!user.outfit && rep.outfit) user.outfit = rep.outfit;
+          dirty = true;
+        } else {
+          const sp = cleanBloatedPersonality(user.personality);
+          if (sp.personality && sp.personality !== user.personality) {
+            user.personality = sp.personality;
+            dirty = true;
+          }
+        }
+      } else {
+        const sp = cleanBloatedPersonality(user.personality);
+        if (sp.personality && sp.personality !== user.personality) {
+          user.personality = sp.personality;
+          dirty = true;
+        }
+      }
+    }
   }
 
   // 3. v13 迁移：自动清理旧版「提取自人设预设」及误入库的弱点/性格/体能/描述句脏条目
@@ -3434,6 +3624,8 @@ export function redirectBondsToUser(data, oldHeroName, userName) {
 }
 
 export function ensureUserFirstAndNormalized(data, ctx = getSTContext()) {
+  if (!data || data._standby === true) return;
+  if (ctx && !isPreviewMode() && !isInActiveChat(ctx)) return;
   if (!Array.isArray(data.characters)) data.characters = [];
   if (!data.ignoredNames || typeof data.ignoredNames !== 'object') data.ignoredNames = {};
   data.characters = data.characters.map(c => createEmptyCharacter(c));
@@ -6868,7 +7060,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.1.1',
+    version: '2.2.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -8037,6 +8229,17 @@ export function mergePatchIntoData(
       if (k === 'personality' && /(写环境多于|写代价多于|不安慰.*不审判|叙事风格)/.test(val)) continue;
       if (k === 'background' && /【(?:基础|基本)信息】.*性别\s*[:：]/.test(val)) continue;
       if (k === 'background' && overwriteRawPersona && /【(?:基础|基本)信息】/.test(target.background || '')) {
+        target.background = val;
+        changed = true;
+        continue;
+      }
+      // 若主角的 personality / background 仍是旧版整坨塞入的原始人设（含【特长与弱点】等），允许 AI 精炼拆解后的结果覆写
+      if (target.isUser && k === 'personality' && isBloatedRawPersonality(target.personality) && !isBloatedRawPersonality(val) && val.length >= 10) {
+        target.personality = val;
+        changed = true;
+        continue;
+      }
+      if (target.isUser && k === 'background' && /【(?:基础|基本|个人)信息】|【特长与弱点】/.test(target.background || '') && !/【(?:基础|基本|个人)信息】/.test(val) && val.length >= 15) {
         target.background = val;
         changed = true;
         continue;

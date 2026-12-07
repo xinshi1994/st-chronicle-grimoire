@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.1.1
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.2.0
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -4914,4 +4914,290 @@ grimoire_update {
   background: rgba(68, 178, 122, 0.16);
   color: #166a42;
   font-weight: 700;
+}
+
+
+/* ==========================================================================
+   v2.2.0 体验与美化修复：
+   1) 未进卡待机页  2) 人物关系长条折行防溢出  3) 随身名录异色艺术小字
+   4) 彻底隔离 SillyTavern 主题字体 / code 白底 / 移动端复选框换行
+   5) 紧凑双行 Toast 提示框（不再变大圆球或超出屏幕）
+   ========================================================================== */
+
+/* 1. 未进角色卡待机引导页 */
+.cg-standby-pane {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px;
+  min-height: 260px;
+}
+.cg-standby-card {
+  max-width: 420px;
+  width: 100%;
+  text-align: center;
+  padding: 28px 22px;
+  border-radius: 16px;
+  border: 1px dashed var(--cg-border-strong);
+  background: var(--cg-bg-sub);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
+}
+.cg-standby-icon {
+  font-size: 26px;
+  color: var(--cg-gold);
+  margin-bottom: 8px;
+  opacity: 0.9;
+}
+.cg-standby-title {
+  font-size: 1.12em;
+  font-weight: 700;
+  color: var(--cg-gold);
+  letter-spacing: 0.08em;
+  margin-bottom: 10px;
+}
+.cg-standby-desc {
+  font-size: 0.86em;
+  line-height: 1.7;
+  color: var(--cg-text);
+  opacity: 0.9;
+}
+.cg-standby-hint {
+  margin-top: 12px;
+  font-size: 0.76em;
+  color: var(--cg-text-faint);
+}
+
+/* 2. 人物关系胶囊长条防超出卡片边框 */
+.cg-info-block {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.cg-rel-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.cg-rel-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  box-sizing: border-box;
+  line-height: 1.42;
+  padding: 3px 10px;
+  border-radius: 12px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.cg-bond-card-top {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cg-bond-card-top > div {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+/* 3. 物品记录卡标题：去掉「的」，名字下方异色复古艺术小字（兼容西幻超长人名） */
+.cg-inv-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.cg-inv-who {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.cg-inv-avatar {
+  width: 46px !important;
+  height: 46px !important;
+  flex: 0 0 46px !important;
+  border-color: var(--cg-card-border) !important;
+}
+.cg-inv-title-box {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cg-inv-char-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 1.18em;
+  font-weight: 700;
+  line-height: 1.24;
+  color: var(--cg-card-title);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.cg-inv-user-badge {
+  font-size: 0.62em;
+  vertical-align: middle;
+}
+.cg-inv-art-sub {
+  font-family: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", Georgia, serif !important;
+  font-style: italic;
+  font-size: 0.76em;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.3;
+  color: #9e6b24;
+  opacity: 0.94;
+}
+.cg-inv-art-en {
+  font-family: Georgia, "Times New Roman", serif !important;
+  font-style: italic;
+  font-size: 0.82em;
+  letter-spacing: 0.12em;
+  opacity: 0.72;
+}
+.cg-theme-parchment .cg-inv-art-sub { color: #8c4a27; }
+.cg-theme-crimson   .cg-inv-art-sub { color: #9c3153; }
+.cg-theme-moonlight .cg-inv-art-sub { color: #4a6298; }
+.cg-inv-counts {
+  font-size: 0.74em;
+  line-height: 1.4;
+  color: var(--cg-card-muted);
+  margin-top: 1px;
+  word-break: break-word;
+}
+.cg-inv-add-btn {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+/* 4. 隔离 SillyTavern 宿主主题渗透（锁定自带字体 / 修复 code 白底 / 修复移动端复选框换行） */
+.cg-overlay,
+.cg-submodal-backdrop,
+.cg-toast-host,
+#cg-floating-book {
+  font-family: var(--cg-font) !important;
+  text-shadow: none !important;
+  -webkit-font-smoothing: antialiased;
+}
+.cg-overlay *:not(code):not(pre):not(.cg-log-pre):not(.cg-log-meta):not(.cg-console-box):not(.cg-console-line):not(.cg-console-time):not(.cg-probe-line):not(.cg-bond-tl-time):not(.cg-immoral-arttext):not(.cg-inv-art-sub):not(.cg-inv-art-en):not(.fa):not(.fa-solid):not(.fa-regular):not(.fa-brands),
+.cg-submodal-backdrop *:not(code):not(pre):not(.fa):not(.fa-solid),
+.cg-toast-host * {
+  font-family: var(--cg-font) !important;
+  text-shadow: none !important;
+}
+.cg-overlay code,
+.cg-submodal-backdrop code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace !important;
+  background: rgba(231, 201, 140, 0.14) !important;
+  color: #f6dca4 !important;
+  border: 1px solid rgba(231, 201, 140, 0.28) !important;
+  border-radius: 4px !important;
+  padding: 0 5px !important;
+  font-size: 0.88em !important;
+  line-height: 1.35 !important;
+  box-shadow: none !important;
+  word-break: break-all;
+}
+.cg-deck-card code {
+  background: rgba(120, 88, 36, 0.11) !important;
+  color: var(--cg-card-title) !important;
+  border: 1px solid rgba(120, 88, 36, 0.24) !important;
+}
+
+/* 防止移动端 .cg-field label { flex-wrap: wrap } 或宿主主题把复选框挤成上下两行 */
+.cg-overlay .cg-field label.cg-check,
+.cg-overlay label.cg-check,
+.cg-submodal label.cg-check {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+  gap: 7px !important;
+  width: auto !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  text-align: left !important;
+}
+.cg-overlay label.cg-check > input[type="checkbox"],
+.cg-submodal label.cg-check > input[type="checkbox"] {
+  appearance: auto !important;
+  -webkit-appearance: checkbox !important;
+  width: 15px !important;
+  height: 15px !important;
+  min-width: 15px !important;
+  max-width: 15px !important;
+  flex: 0 0 15px !important;
+  margin: 2px 0 0 0 !important;
+  padding: 0 !important;
+  display: inline-block !important;
+  transform: none !important;
+}
+.cg-overlay label.cg-check > span,
+.cg-submodal label.cg-check > span {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: inline !important;
+  line-height: 1.5 !important;
+  word-break: break-word !important;
+}
+
+/* 5. 紧凑双行 Toast 提示条（不超出屏幕框架、不再因 999px 圆角撑成大圆球） */
+.cg-toast-host {
+  position: fixed !important;
+  top: max(12px, calc(env(safe-area-inset-top, 0px) + 8px)) !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(calc(100vw - 24px), 400px) !important;
+  width: min(calc(100dvw - 24px), 400px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 6px !important;
+  z-index: 10060 !important;
+  pointer-events: none !important;
+}
+.cg-toast {
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical !important;
+  -webkit-line-clamp: 2 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  max-width: 100% !important;
+  width: fit-content !important;
+  padding: 7px 14px !important;
+  border-radius: 10px !important;
+  background: rgba(11, 22, 48, 0.94) !important;
+  border: 1px solid rgba(230, 201, 142, 0.62) !important;
+  color: #f7ebd0 !important;
+  font-size: 12.5px !important;
+  line-height: 1.42 !important;
+  text-align: center !important;
+  word-break: break-word !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: auto !important;
+  cursor: pointer !important;
+  box-sizing: border-box !important;
+}
+.cg-toast.is-error {
+  border-color: rgba(255, 100, 120, 0.85) !important;
+  background: rgba(48, 12, 22, 0.95) !important;
+  color: #ffd4da !important;
 }

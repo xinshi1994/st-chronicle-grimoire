@@ -1,4 +1,4 @@
-// tier-c-helpers.js — 星辉典籍 v2.1.1（C 档玩法引擎）
+// tier-c-helpers.js — 星辉典籍 v2.2.0（C 档玩法引擎）
 // 包含：衣橱套装预设 / 本轮变动 Diff 追踪 / 角色别名与在场归档分类 / 羁绊演变时间线 / 日记 Markdown 导出 / 《烟火》只读时钟联动
 
 import { getHostWindows, getSTContext, getTavernHelper } from './host.js';
