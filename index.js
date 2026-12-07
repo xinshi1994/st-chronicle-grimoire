@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.3.1（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.3.2（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -696,7 +696,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.3.1</b>
+        <b>星辉典籍 · MVU通用记录册 v2.3.2</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -2171,7 +2171,7 @@ class ChronicleGrimoireApp {
               <div class="cg-hero-info">
                 <div class="cg-hero-top">
                   <div>
-                    <h2 class="cg-char-name${isCharacterDead(c) ? ' is-dead-name' : ''}">${esc(c.name)}${isCharacterDead(c) ? '<span class="cg-badge-dead">⚰ 已故</span>' : ''}${isCharacterArchived(c) ? '<span class="cg-badge-archived">已归档</span>' : ''}${(() => { const cd = this.lastSyncDiff?.chars?.[c.id]; return cd ? (cd.isNew ? '<span class="cg-diff-tag is-new">新</span>' : '<span class="cg-diff-tag is-chg">变</span>') : ''; })()}</h2>
+                    <h2 class="cg-char-name${isCharacterDead(c) ? ' is-dead-name' : ''}">${esc(c.name)}${isCharacterDead(c) ? '<span class="cg-badge-dead">⚰ 已故</span>' : ''}${isCharacterArchived(c) ? '<span class="cg-badge-archived">已归档</span>' : ''}</h2>
                     <div class="cg-char-title">${subtitle}</div>
                     ${c.aliases ? `<div class="cg-char-alias-line">别名：${esc(c.aliases)}</div>` : ''}
                     ${isCharacterDead(c) && (c.deathCause || c.deathTime) ? `<div class="cg-char-dead-line">⚰ ${esc([c.deathTime, c.deathCause].filter(Boolean).join(' · '))}</div>` : ''}
@@ -2452,7 +2452,7 @@ class ChronicleGrimoireApp {
       const mono = (c.name || '?').slice(0, 1);
       const os = normalizeOffscreenState(c.offscreen);
       const cd = this.lastSyncDiff?.chars?.[c.id];
-      const diffTag = cd ? (cd.isNew ? '<span class="cg-diff-tag is-new">新</span>' : '<span class="cg-diff-tag is-chg">变</span>') : '';
+      const diffTag = cd ? `<span class="cg-diff-art-new${cd.isNew ? ' is-added' : ''}" title="${cd.isNew ? '本轮新登场' : '本轮有更新'}">new</span>` : '';
       const toU = !c.isUser ? (c.bonds || []).find(b => b && (b.targetId === 'user' || (userName && b.targetName === userName))) : null;
       const badgeHtml = c.isUser
         ? '<span class="cg-roster-badge is-user">✦ 主角</span>'
@@ -3087,8 +3087,8 @@ class ChronicleGrimoireApp {
                       const cd = this.lastSyncDiff?.chars?.[c.id];
                       if (!cd) return '';
                       const ik = String(it.id || it.name || '').trim();
-                      if (cd.addedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-tag is-new">新</span>';
-                      if (cd.changedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-tag is-chg">变</span>';
+                      if (cd.addedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-art-new is-added" title="本轮新增">new</span>';
+                      if (cd.changedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-art-new" title="本轮有更新">new</span>';
                       return '';
                     })()}</span>
                     <div class="cg-item-badges">
@@ -3471,7 +3471,7 @@ class ChronicleGrimoireApp {
   _renderCharPill(c, isActive, idx) {
     const monogram = (c.name || '?').slice(0, 1);
     const cd = this.lastSyncDiff?.chars?.[c.id];
-    const diffBadge = cd ? (cd.isNew ? '<span class="cg-diff-tag is-new">新</span>' : '<span class="cg-diff-tag is-chg">变</span>') : '';
+    const diffBadge = cd ? `<span class="cg-diff-art-new is-pill${cd.isNew ? ' is-added' : ''}" title="${cd.isNew ? '本轮新登场' : '本轮有更新'}">new</span>` : '';
     const dead = isCharacterDead(c);
     const archCls = dead ? ' is-dead' : (isCharacterArchived(c) ? ' is-archived' : '');
     const titleTip = dead ? `${esc(c.name)}（已故${c.deathCause ? `·${esc(c.deathCause)}` : ''}）` : (isCharacterArchived(c) ? `${esc(c.name)}（已归档）` : esc(c.name));
@@ -3562,7 +3562,7 @@ class ChronicleGrimoireApp {
                     const bd = this.lastSyncDiff?.chars?.[active.id]?.bonds?.[bk];
                     if (!bd) return '';
                     const tags = [];
-                    if (bd.isNew) tags.push('<span class="cg-diff-tag is-new">新</span>');
+                    if (bd.isNew) tags.push('<span class="cg-diff-art-new is-added" title="本轮新增关系">new</span>');
                     if (bd.affDelta > 0) tags.push(`<span class="cg-diff-tag is-up">好+${bd.affDelta}</span>`);
                     else if (bd.affDelta < 0) tags.push(`<span class="cg-diff-tag is-down">好${bd.affDelta}</span>`);
                     if (bd.hosDelta > 0) tags.push(`<span class="cg-diff-tag is-hos-up">恶+${bd.hosDelta}</span>`);
@@ -5961,7 +5961,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.3.1</span>
+                <span class="cg-fold-summary">v2.3.2</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>

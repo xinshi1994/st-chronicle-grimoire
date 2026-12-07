@@ -1,4 +1,4 @@
-// json-rescue.js — 星辉典籍 v2.3.1 9 级容错 JSON 抢救解析链 & RFC 6902 JSONPatch 支持
+// json-rescue.js — 星辉典籍 v2.3.2 9 级容错 JSON 抢救解析链 & RFC 6902 JSONPatch 支持
 
 const ENVELOPE_RE = /[A-Za-z_$][\w$.-]*\s*\{\s*["']?content["']?\s*:\s*/;
 const META_LINE_RE = /^[ \t]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t]*:[^\r\n{]*$/;

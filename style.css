@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.3.1
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.3.2
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -5083,7 +5083,7 @@ grimoire_update {
   text-shadow: none !important;
   -webkit-font-smoothing: antialiased;
 }
-.cg-overlay *:not(code):not(pre):not(.cg-log-pre):not(.cg-log-meta):not(.cg-console-box):not(.cg-console-line):not(.cg-console-time):not(.cg-probe-line):not(.cg-bond-tl-time):not(.cg-immoral-arttext):not(.cg-inv-art-sub):not(.cg-inv-art-en):not(.fa):not(.fa-solid):not(.fa-regular):not(.fa-brands),
+.cg-overlay *:not(code):not(pre):not(.cg-log-pre):not(.cg-log-meta):not(.cg-console-box):not(.cg-console-line):not(.cg-console-time):not(.cg-probe-line):not(.cg-bond-tl-time):not(.cg-immoral-arttext):not(.cg-inv-art-sub):not(.cg-inv-art-en):not(.cg-diff-art-new):not(.fa):not(.fa-solid):not(.fa-regular):not(.fa-brands),
 .cg-submodal-backdrop *:not(code):not(pre):not(.fa):not(.fa-solid),
 .cg-toast-host * {
   font-family: var(--cg-font) !important;
@@ -5534,4 +5534,48 @@ grimoire_update {
 .cg-proj-row.is-skip {
   border-left: 2px solid rgba(242, 204, 128, 0.45);
   color: var(--cg-text-faint);
+}
+
+
+/* ==========================================================================
+   v2.3.2 精致红色艺术字 new 变动标记（深/浅底高对比，无厚重胶囊框）
+   ========================================================================== */
+.cg-diff-art-new {
+  display: inline-block;
+  font-family: "Snell Roundhand", "Apple Chancery", "Segoe Script", "Palatino Linotype", "Book Antiqua", Georgia, "Times New Roman", serif !important;
+  font-style: italic !important;
+  font-weight: 800 !important;
+  font-size: 0.72em;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  text-transform: lowercase;
+  color: #ff4757;
+  text-shadow: 0 0 6px rgba(255, 71, 87, 0.45), 0 1px 1px rgba(0, 0, 0, 0.35) !important;
+  margin-left: 4px;
+  padding: 0 2px;
+  transform: translateY(-2px) rotate(-6deg);
+  transform-origin: left bottom;
+  vertical-align: middle;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+  background: transparent;
+  border: none;
+}
+.cg-diff-art-new.is-pill {
+  font-size: 0.78em;
+  margin-left: 3px;
+  margin-right: 1px;
+  transform: translateY(-2px) rotate(-7deg);
+}
+/* 浅色背景（选中态角色胶囊 / 羊皮纸卡内物品条目）切换为高对比饱满朱红 */
+.cg-char-pill.is-active .cg-diff-art-new,
+.cg-deck-card .cg-diff-art-new {
+  color: #d61f33;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 4px rgba(214, 31, 51, 0.22) !important;
+}
+/* 羊皮古卷等浅色外框主题适配 */
+.cg-theme-parchment .cg-char-pill:not(.is-active) .cg-diff-art-new,
+.cg-theme-moonlight .cg-char-pill:not(.is-active) .cg-diff-art-new {
+  color: #ff5263;
 }
