@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.1.0（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.1.0（主角真名优先 + 卡内好感校准 + 邂逅去重 + 着装同步正文 + 过膝裙修复 + 私密NSFW强制补全）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -28,10 +28,6 @@ import {
   applyEmotionMathGuard,
   areSameSexChars,
   autoCompleteClothingViaApi,
-  autoCompletePrivateProfileViaApi,
-  inspectCharMissingPrivate,
-  isPlaceholderPrivateVal,
-  recordPendingOutfitEvent,
   cancelActiveExtraction,
   clearChatSnapshots,
   computeFreshShieldTier,
@@ -145,6 +141,13 @@ import {
   normalizeBondMilestones,
   normalizeOutfitPresets,
   readYanhuoWorldClockSync,
+  autoCompletePrivateProfileViaApi,
+  clearPendingOutfitChanges,
+  inspectCharMissingPrivateNsfw,
+  isGenericUserPlaceholder,
+  isPrivatePlaceholder,
+  recordPendingOutfitChange,
+  sanitizeAndDedupeEncounters,
 } from './data-engine.js';
 
 const FONT_MAP = {
@@ -361,6 +364,7 @@ class ChronicleGrimoireApp {
     this.archiveFilter = 'active_all'; // 'active_all'（不含归档）| 'active'（在场）| 'away'（暂离）| 'archived'（归档）| 'all'（全部含归档）
     this.archiveSearch = '';
     this.lastSyncDiff = null;
+    this.isPrivAutofillLoading = false;
     this.isAnimatingDeck = false;
 
     this.starMap = null;
@@ -796,6 +800,10 @@ class ChronicleGrimoireApp {
     };
     reg(et.CHARACTER_MESSAGE_RENDERED, (mesId) => {
       if (mesId != null) this._dirtyChatMesIds.add(String(mesId));
+      if (clearPendingOutfitChanges(this.data)) {
+        saveChatData(this.data, { bumpRevision: false });
+        syncMVUPromptInjection(this.settings, this.data);
+      }
       this._scheduleChatTagHide(160);
       scheduleAutoSync();
     });
@@ -1561,7 +1569,7 @@ class ChronicleGrimoireApp {
         this._scheduleChatTagHide(60, true);
         const gNote = stats.guardIntercepts ? ` · 拦截好感 ${stats.guardIntercepts} 次` : '';
         const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
-        const acNote = (stats.autoClothChars ? ` · 补全服饰 ${stats.autoClothChars} 人` : '') + (stats.autoPrivChars ? ` · 补全私密 ${stats.autoPrivChars} 人` : '');
+        const acNote = (stats.autoClothChars ? ` · 自动补全服饰 ${stats.autoClothChars} 人` : '') + (stats.autoPrivChars ? ` · 补全私密NSFW ${stats.autoPrivChars} 人` : '');
         const notes = [
           `上下文：正文 ${stats.messages} 条 · 思维链 ${stats.cotCount} 条 · 世界书 ${stats.worldInfo} 条`,
           `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`,
@@ -1569,6 +1577,7 @@ class ChronicleGrimoireApp {
         if (stats.recovered) notes.unshift(`前序尝试未通过校验，原样重试后成功（共 ${stats.attempts?.length || 1} 次，本轮已正常落盘，非失败）`);
         if (ovRes?.count) notes.push(`反向覆写宿主变量 ${ovRes.count} 项`);
         if (stats.autoClothChars) notes.push(`自动补全穿戴服饰 ${stats.autoClothChars} 人`);
+        if (stats.autoPrivChars) notes.push(`自动补全私密档案 NSFW ${stats.autoPrivChars} 人`);
         // 重试恢复成功清空 error，杜绝假红灯
         patchDebugLog({
           status: stats.recovered ? '成功（重试恢复）' : '成功',
@@ -1839,7 +1848,7 @@ class ChronicleGrimoireApp {
     const isTempExpanded = this.expandedCompactIds.has(c.id);
     const isCompact = isCompactSetting && !isTempExpanded;
     const monogram = (c.name || '?').trim().slice(0, 1);
-    const valOrEmpty = (v) => v && String(v).trim() ? esc(v) : '<span class="cg-empty-text">暂无记录</span>';
+    const valOrEmpty = (v) => (v && String(v).trim() && !isPrivatePlaceholder(v)) ? esc(v) : '<span class="cg-empty-text">暂无记录（可点右上角 AI 补全）</span>';
     const subtitle = c.title ? esc(c.title) : (c.isUser ? '主角 · {{user}}' : '登场角色');
 
     cardEl.classList.add('is-flippable');
@@ -2134,11 +2143,7 @@ class ChronicleGrimoireApp {
               </div>
               <div class="cg-priv-head-right">
                 ${showImmoral ? '<span class="cg-immoral-seal" title="存在复数私密对象（可在设置中心开关）"><span class="cg-immoral-star">✦</span><span class="cg-immoral-arttext">背德</span><span class="cg-immoral-star">✦</span></span>' : ''}
-                ${(() => {
-                  const pChk = inspectCharMissingPrivate(c);
-                  const lbl = pChk.isComplete ? '↻ 扩写私密' : `✦ AI补全私密(${pChk.missingKeys.length})`;
-                  return `<button class="cg-btn cg-btn-sm" data-action="ai-autofill-priv" title="调用已配置的 API 按角色设定扩写/补全隐秘特质与私密身体（NSFW，不改动私密对象）" style="border-color:var(--cg-priv-border-strong);color:var(--cg-priv-title);background:var(--cg-priv-sub);">${lbl}</button>`;
-                })()}
+                <button class="cg-btn cg-btn-sm" data-action="ai-autofill-priv" ${this.isPrivAutofillLoading ? 'disabled' : ''} title="使用 AI 按人设扩写/补全全部 NSFW 隐秘特质与私密身体栏位（不改行房对象列表）" style="border-color:var(--cg-priv-border-strong);color:var(--cg-priv-title);background:rgba(255,120,175,0.18);">${this.isPrivAutofillLoading ? '⏳ 补全中…' : '✨ AI 补全私密'}</button>
                 <button class="cg-btn cg-btn-sm" data-action="edit-char-priv" style="border-color:var(--cg-priv-border-strong);color:var(--cg-priv-title);background:var(--cg-priv-sub);">✎ 编辑私密</button>
               </div>
             </div>
@@ -2236,34 +2241,52 @@ class ChronicleGrimoireApp {
     cardEl.querySelectorAll('[data-action="edit-char-priv"]').forEach(b => {
       b.addEventListener('click', () => this._openCharacterEditor(c, 'private'));
     });
-    cardEl.querySelector('[data-action="ai-autofill-priv"]')?.addEventListener('click', async (ev) => {
-      const btn = ev.currentTarget;
-      if (btn.disabled) return;
+    cardEl.querySelector('[data-action="ai-autofill-priv"]')?.addEventListener('click', async () => {
+      if (this.isPrivAutofillLoading) return;
       const charId = c.id;
-      const origTxt = btn.textContent;
-      const pChk = inspectCharMissingPrivate(c);
-      btn.disabled = true;
-      btn.textContent = '⏳ 补全中…';
-      try {
-        const ctx = getSTContext();
-        const worldHint = String(ctx?.name2 || '').trim();
-        const live = this.data.characters.find(x => x.id === charId);
-        if (!live) return;
-        const r = await autoCompletePrivateProfileViaApi({
-          character: live,
-          settings: this.settings,
-          worldHint,
-          forceAll: pChk.isComplete,
-          allowMainApi: true,
+      const canApi = isSubApiReady(this.settings) || isMainApiUnlocked(this.settings);
+      if (!canApi) {
+        showToast('未配置副 API 且未解锁主 API，已为您打开私密编辑（可点「⚡ 模板防空」离线补全）', false, 3200);
+        this._openCharacterEditor(c, 'private');
+        return;
+      }
+      const pChk = inspectCharMissingPrivateNsfw(c);
+      const runFill = async (forceRewriteAll) => {
+        this.isPrivAutofillLoading = true;
+        this._fillArchiveCard(cardEl, c, index);
+        try {
+          const live = this.data.characters.find(x => x.id === charId);
+          if (!live) return;
+          const ctx = getSTContext();
+          const worldHint = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || '');
+          const res = await autoCompletePrivateProfileViaApi({
+            character: live,
+            settings: this.settings,
+            worldHint,
+            allowMainApi: true,
+            forceRewriteAll,
+          });
+          saveChatData(this.data);
+          syncMVUPromptInjection(this.settings, this.data);
+          showToast(res.filledCount > 0 ? `✨ 已为「${live.name}」AI 补全/扩写 ${res.filledCount} 项私密 NSFW 栏位` : (res.reason || '无可更新栏位'), false, 2800);
+        } catch (err) {
+          showToast(err?.message || 'AI 补全私密档案失败', true, 3600);
+        } finally {
+          this.isPrivAutofillLoading = false;
+          const latest = this.data.characters.find(x => x.id === charId);
+          if (cardEl.isConnected && latest) this._fillArchiveCard(cardEl, latest, index);
+          else if (this.isOpen) this.render({ preserveScroll: true });
+        }
+      };
+      if (pChk.isComplete) {
+        this._confirmAction({
+          title: `重新扩写「${c.name}」的私密 NSFW 档案？`,
+          message: '当前栏位均已有内容。是否调用 AI 将全部隐秘特质与私密身体按人设重新扩写深化为完整 NSFW 描写？（不会改动私密对象与行房记录）',
+          confirmLabel: '✨ 全部扩写',
+          onConfirm: () => runFill(true),
         });
-        saveChatData(this.data);
-        syncMVUPromptInjection(this.settings, this.data);
-        if (cardEl.isConnected) this._fillArchiveCard(cardEl, live, index);
-        else this.render({ preserveScroll: true });
-        showToast(r.filledCount ? `♥ 已补全「${live.name}」${r.filledCount} 项 NSFW 私密档案（${r.engine}）` : '私密档案已完整');
-      } catch (err) {
-        showToast(err?.message || 'AI 补全私密档案失败', true, 3600);
-        if (btn.isConnected) { btn.disabled = false; btn.textContent = origTxt; }
+      } else {
+        runFill(false);
       }
     });
 
@@ -2480,7 +2503,7 @@ class ChronicleGrimoireApp {
               <div class="cg-info-block-head" style="margin:0;">当前着装概览</div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-size:0.73em;color:var(--cg-card-faint);">已穿戴 ${wornCloth.length} 件服饰 · ${wornEquip.length} 件装备</span>
-                <button type="button" class="cg-mini-icon-btn${this.settings.inject?.outfitToStory ? ' is-on' : ''}" data-action="toggle-outfit-story" title="开启后将典籍中的脱衣/换装操作同步提示给主 AI 写入正文（默认关闭以省 Token）">${this.settings.inject?.outfitToStory ? '✦ 同步正文：开' : '○ 同步正文：关'}</button>
+                <button type="button" class="cg-mini-icon-btn${this.settings?.inject?.outfitToStory ? ' is-active-pill' : ''}" data-action="toggle-outfit-to-story" title="开启后，在此脱衣/换装会在下一轮同步注入给主 AI 写入正文（关闭可省 Token）">${this.settings?.inject?.outfitToStory ? '✦ 正文同步：开' : '○ 正文同步：关'}</button>
                 <button type="button" class="cg-mini-icon-btn" data-action="refresh-outfit-comment" title="同步刷新着装段落描写与角色性格评价" ${this.isOutfitCommentLoading ? 'disabled' : ''}>${this.isOutfitCommentLoading ? '⏳ 刷新中…' : '↻ 刷新概览与评价'}</button>
               </div>
             </div>
@@ -2575,7 +2598,7 @@ class ChronicleGrimoireApp {
                 let tagCls = '';
                 if (it._cat === 'clothing') {
                   if (/(贴身|内衣|内裤|文胸|胸罩|抹胸|肚兜|胖次|亵裤|真空)/i.test(sig)) tagCls = ' cg-card-badge-inner';
-                  else if (/(袜|丝袜|过膝袜|及膝袜|裸足)/i.test(sig) || (/过膝/.test(sig) && !/裙|裤|靴|鞋|大衣|外套/.test(sig))) tagCls = ' cg-card-badge-sock';
+                  else if (/(袜|丝袜|裸足)/i.test(sig) || (/过膝/.test(sig) && !/(裙|靴|鞋|衣|袍|裤(?!袜)|外套|大衣)/.test(it.name || ''))) tagCls = ' cg-card-badge-sock';
                   else if (/(鞋|靴|高跟|赤脚)/i.test(sig)) tagCls = ' cg-card-badge-shoe';
                 } else if (it._cat === 'equipment') {
                   tagCls = ' cg-card-badge-equip';
@@ -2660,10 +2683,12 @@ class ChronicleGrimoireApp {
         const idx = Number(el.dataset.toggleIdx);
         const res = toggleItemEquippedWithSlots(c, cat, idx);
         if (!res.ok) return;
-        recordPendingOutfitEvent(this.data, {
+        recordPendingOutfitChange(this.data, {
+          charId: c.id,
           charName: c.name,
-          action: res.equipped ? 'equip' : 'unequip',
-          itemName: res.item?.name || '',
+          action: 'toggle',
+          added: res.equipped ? [res.item.name] : [],
+          removed: res.equipped ? (res.replaced || []) : [res.item.name],
         });
         this._syncOutfitFromInventory(c, { refreshComment: true });
         saveChatData(this.data);
@@ -2682,25 +2707,23 @@ class ChronicleGrimoireApp {
           const note = res.replaced.length ? `（自动卸下冲突：${res.replaced.join('、')}）` : '';
           showToast(`已${verb}「${res.item.name}」${dualHint}${note}`, false, res.replaced.length ? 2600 : 1600);
         } else {
-          showToast(`已卸下「${res.item.name}」`, false, 1500);
+          const storyNote = this.settings?.inject?.outfitToStory ? ' · 下轮正文将体现' : '';
+          showToast(`已卸下「${res.item.name}」${storyNote}`, false, 1800);
         }
       });
     });
 
-    cardEl.querySelector('[data-action="toggle-outfit-story"]')?.addEventListener('click', () => {
+    cardEl.querySelector('[data-action="toggle-outfit-to-story"]')?.addEventListener('click', () => {
       if (!this.settings.inject || typeof this.settings.inject !== 'object') {
         this.settings.inject = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.inject));
       }
       this.settings.inject.outfitToStory = !this.settings.inject.outfitToStory;
       saveSettings(this.settings);
       syncMVUPromptInjection(this.settings, this.data);
-      const sc = cardEl.querySelector('.cg-card-scroll');
-      const prevTop = sc ? sc.scrollTop : 0;
       this._fillInventoryCard(cardEl, c, index);
-      const nextSc = cardEl.querySelector('.cg-card-scroll');
-      if (nextSc) nextSc.scrollTop = prevTop;
-      showToast(this.settings.inject.outfitToStory ? '✦ 已开启「着装变化同步正文」：穿脱操作将体现在下轮正文' : '已关闭「着装变化同步正文」（省 Token）', false, 2400);
+      showToast(this.settings.inject.outfitToStory ? '✦ 已开启「着装变化同步正文」：脱衣/换装将在下轮正文体现' : '已关闭「着装变化同步正文」（省 Token）', false, 2400);
     });
+
     cardEl.querySelectorAll('[data-action="refresh-outfit-comment"]').forEach(btn => {
       btn.addEventListener('click', async () => {
         if (this.isOutfitCommentLoading) return;
@@ -2804,8 +2827,17 @@ class ChronicleGrimoireApp {
         if (!live) return;
         const preset = normalizeOutfitPresets(live.outfitPresets).find(x => x.id === pid);
         if (!preset) return;
+        const prevWorn = [...(live.inventory?.clothing || []), ...(live.inventory?.equipment || [])].filter(isItemEquipped).map(x => x.name);
         const res = applyOutfitPresetToChar(live, preset, enforceEquipExclusivity);
-        recordPendingOutfitEvent(this.data, { charName: live.name, action: 'preset', itemName: preset.name });
+        const nextWorn = [...(live.inventory?.clothing || []), ...(live.inventory?.equipment || [])].filter(isItemEquipped).map(x => x.name);
+        recordPendingOutfitChange(this.data, {
+          charId: live.id,
+          charName: live.name,
+          action: 'preset',
+          presetName: preset.name,
+          added: nextWorn,
+          removed: prevWorn.filter(n => !nextWorn.includes(n)),
+        });
         this._syncOutfitFromInventory(live, { refreshComment: true, forceRotate: true });
         live.updatedAt = Date.now();
         saveChatData(this.data);
@@ -3055,7 +3087,7 @@ class ChronicleGrimoireApp {
             ${chars.map(c => `<option value="${esc(c.id)}" ${c.id === active.id ? 'selected' : ''}>${c.isUser ? '✦ ' : ''}${esc(c.name)}</option>`).join('')}
           </select>
           <button class="cg-btn cg-btn-sm" id="cg-reset-star-layout" style="${this.starMap?.hasCustomLayout() ? '' : 'display:none;'}" title="恢复星辰默认排布与视角">↺ 复位星位</button>
-          <button class="cg-btn cg-btn-sm" id="cg-sync-card-bonds" title="立即将星辉典籍中的所有好恶感数值覆写到角色卡自带变量（以典籍为准）">⇄ 校正卡内好感</button>
+          <button class="cg-btn cg-btn-sm" id="cg-sync-host-bonds" title="以星辉典籍当前好恶感为准，立即校正角色卡/宿主 stat_data 变量（消除 30 vs 15 的数值差异）">⇄ 校正卡内好感</button>
           <button class="cg-btn cg-btn-primary" id="cg-add-bond">＋ 添加关系</button>
         </div>
       </div>
@@ -3128,6 +3160,15 @@ class ChronicleGrimoireApp {
       ` : `<div class="cg-empty-state" style="padding:18px 8px;">「${esc(active.name)}」尚未记录羁绊连线。</div>`}
     `;
 
+    panelEl.querySelector('#cg-sync-host-bonds')?.addEventListener('click', async () => {
+      const ov = await overrideHostBondVariables(this.data, this.settings, { force: true });
+      if (ov?.count > 0) {
+        saveChatData(this.data, { bumpRevision: false });
+        showToast(`✓ 已用典籍好恶感校正角色卡变量 ${ov.count} 项（如前端面板未即时刷新，发一轮消息或切页即可更新）`, false, 3400);
+      } else {
+        showToast(ov?.reason || '未在宿主 stat_data 中找到需要变更的好感键（可能已一致或当前卡无 MVU 变量）', false, 3000);
+      }
+    });
     panelEl.querySelector('#cg-star-char-select')?.addEventListener('change', (e) => {
       this.starSelectedId = e.target.value;
       this.starMap?.focusNode(this.starSelectedId, true);
@@ -3136,15 +3177,6 @@ class ChronicleGrimoireApp {
     panelEl.querySelector('#cg-reset-star-layout')?.addEventListener('click', () => {
       this.starMap?.resetLayout();
       showToast('已复位星图排布与视角');
-    });
-    panelEl.querySelector('#cg-sync-card-bonds')?.addEventListener('click', async () => {
-      const r = await overrideHostBondVariables(this.data, this.settings, { force: true });
-      if (r.count > 0) {
-        saveChatData(this.data, { bumpRevision: false });
-        showToast(`✓ 已按星辉典籍校正宿主/角色卡好恶感变量 ${r.count} 项`, false, 2800);
-      } else {
-        showToast(r.reason || '宿主变量已与典籍一致，或当前卡未检测到可匹配的好感键', false, 2600);
-      }
     });
     panelEl.querySelector('#cg-add-bond')?.addEventListener('click', () => {
       this._openBondEditor(active, null, () => { this.starMap?.setData(this.data.characters, active.id); this._renderBondDetail(panelEl); });
@@ -3858,7 +3890,7 @@ class ChronicleGrimoireApp {
                     <label class="cg-check"><input type="checkbox" id="emo-strictEarlyIce" ${emo.strictEarlyIcebreak ? 'checked' : ''}/><span>早期破冰硬校验：恶感在 <code>1~${threshold}</code>（未封锁）期间，代码层也强制先按 <code>${ratio}:1</code> 抵消恶感</span></label>
                     <label class="cg-check"><input type="checkbox" id="emo-strictZeroLock" ${emo.strictZeroLock ? 'checked' : ''}/><span>严苛模式：只要恶感 &gt; 0 即锁死好感（不勾则为 &gt; ${threshold} 触发滞回锁）</span></label>
                     <label class="cg-check"><input type="checkbox" id="emo-sameSexCap" ${ssOn ? 'checked' : ''}/><span>同性之间好感最高不超过 <strong>${ssVal}</strong>（后续为更进一步的阶段）</span></label>
-                    <label class="cg-check"><input type="checkbox" id="emo-overrideHostVars" ${emo.overrideHostVars ? 'checked' : ''}/><span>同步后反向覆写宿主 <code>stat_data</code> 对应角色的好感 / 恶感变量（自动避开关系网防误改）</span></label>
+                    <label class="cg-check"><input type="checkbox" id="emo-overrideHostVars" ${emo.overrideHostVars ? 'checked' : ''}/><span><b>以典籍好恶感为准自动校正角色卡 <code>stat_data</code> 变量</b>（默认开 · 未开情感规则世界书时也生效，自动避开 NPC↔NPC 关系网）</span></label>
                   </div>
                 </div>
               </div>
@@ -4998,7 +5030,7 @@ class ChronicleGrimoireApp {
                     <label class="cg-check" title="附加观测者 v5.4 识别的防清洗白名单标记，防止其预设清洗正则误改 JSON 协议"><input type="checkbox" id="inj-obsCompat" ${inj.observerCompat !== false ? 'checked' : ''}/>观测者防误清洗保护</label>
                     <label class="cg-check" title="隐藏聊天气泡中 AI 输出的 <grimoire_update> 裸文本（兼容 DOMPurify 剥离标签形态）"><input type="checkbox" id="inj-hideInChat" ${inj.hideInChat !== false ? 'checked' : ''}/>隐藏气泡内更新标签</label>
                     <label class="cg-check" title="隐藏标签后在消息底部展示极简「✦ 星辉典籍已收录」点击微条"><input type="checkbox" id="inj-showChip" ${inj.showChatChip !== false ? 'checked' : ''}/>显示同步微条</label>
-                    <label class="cg-check" title="省 Token 默认关闭；开启后将典籍中的脱衣/穿戴操作与实时着装同步给主 AI，使其自然体现在正文互动中"><input type="checkbox" id="inj-outfitToStory" ${inj.outfitToStory === true ? 'checked' : ''}/>着装变化同步正文</label>
+                    <label class="cg-check" title="省 Token 默认关闭；开启后将典籍中脱衣/穿戴变化同步提示给主 AI 写入正文（也可在物品页一键切换）"><input type="checkbox" id="inj-outfitToStory" ${inj.outfitToStory === true ? 'checked' : ''}/>着装变化同步正文</label>
                     <label class="cg-check" title="同步把精简镜像写入宿主 stat_data.grimoire（仅写指定子路径，不覆盖角色卡原有变量）"><input type="checkbox" id="inj-syncVars" ${inj.syncToHostVars ? 'checked' : ''}/>镜像写入 stat_data</label>
                   </div>
                 </div>
@@ -5122,6 +5154,7 @@ class ChronicleGrimoireApp {
                     <div class="cg-inline-row" style="flex-wrap:wrap;">
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="inj-preview" type="button">👁 预览注入内容 &amp; Token</button>
                       <button class="cg-btn cg-btn-sm" id="inj-push-vars" type="button">⇄ 立即写入 MVU 变量</button>
+                      <button class="cg-btn cg-btn-sm" id="inj-sync-bonds" type="button" title="以星辉典籍好恶感为准校正角色卡自带 stat_data 好感变量">⇄ 校正卡内好感</button>
                     </div>
                     <button class="cg-btn cg-btn-sm" id="inj-reset" type="button">↺ 恢复默认</button>
                   </div>
@@ -5324,7 +5357,7 @@ class ChronicleGrimoireApp {
                     </label>
                     <label class="cg-check">
                       <input type="checkbox" id="sub-autoGenPrivateNsfw" ${s.subApi.autoGenPrivateNsfw !== false ? 'checked' : ''}/>
-                      <span>♥ 填入 API 时，<strong>自动补全背面私密档案 NSFW 栏位</strong>（除私密对象与行房记录外绝不留空，有设定照设定扩展）</span>
+                      <span>♥ 除私密对象与行房记录外，<strong>自动按 NSFW 补全/扩写隐秘特质与私密身体各部位</strong>（不准留空/禁写未公开）</span>
                     </label>
                   </div>
                 </div>
@@ -5344,7 +5377,7 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
                     <div class="cg-legacy-prompt-tip">
-                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「私密档案全量NSFW补全 / 物品技能严苛准入 / 自动生成服饰 / 实名防冲突」铁律）。</span>
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「私密档案全量 NSFW 补全 / 主角真名与邂逅去重 / 物品技能严苛准入 / 自动生成服饰」铁律）。</span>
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
@@ -6010,6 +6043,15 @@ class ChronicleGrimoireApp {
       const r = await syncGrimoireToHostVars(this.data, this.settings, { force: true });
       if (r.ok) showToast(`已镜像写入 ${r.path}（${r.count} 位角色，未改动原有变量）`, false, 2400);
       else showToast(r.reason || '当前环境无宿主变量', true, 2200);
+    });
+    bind('#inj-sync-bonds', 'click', async () => {
+      const ov = await overrideHostBondVariables(this.data, this.settings, { force: true });
+      if (ov?.count > 0) {
+        saveChatData(this.data, { bumpRevision: false });
+        showToast(`✓ 已用典籍好恶感校正角色卡变量 ${ov.count} 项`, false, 2800);
+      } else {
+        showToast(ov?.reason || '未找到需要变更的宿主好感键（可能已一致或无自带变量）', false, 2600);
+      }
     });
 
     bind('#inj-reset', 'click', () => {
@@ -6808,7 +6850,6 @@ class ChronicleGrimoireApp {
         <div class="cg-seg" id="ed-tab-seg" style="margin-bottom:12px;">
           <button type="button" class="cg-seg-btn${focusSection !== 'private' ? ' is-active' : ''}" data-edtab="front">正面档案</button>
           <button type="button" class="cg-seg-btn${focusSection === 'private' ? ' is-active' : ''}" data-edtab="private">♥ 背面私密档案</button>
-          <button type="button" class="cg-btn cg-btn-sm" id="ed-autofill-nsfw" style="margin-left:auto;" title="有 API 时调用 AI 按人设生成 NSFW 私密描写；无 API 时填补基础 NSFW 模板">✦ 补全私密 NSFW</button>
         </div>
 
         <div id="ed-pane-front" style="${focusSection === 'private' ? 'display:none;' : ''}">
@@ -6865,7 +6906,11 @@ class ChronicleGrimoireApp {
         <div id="ed-pane-private" style="${focusSection === 'private' ? '' : 'display:none;'}">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
             <span style="font-size:0.84em;color:#ff9ec9;font-weight:700;">♥ 私密对象列表（仅发生过关系）</span>
-            <button type="button" class="cg-btn cg-btn-sm cg-btn-primary" id="ed-add-partner">＋ 新增对象</button>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button type="button" class="cg-btn cg-btn-sm" id="ed-ai-fill-nsfw" title="调用副 API 或已授权主 API 按角色人设生成/扩写全部 NSFW 隐秘特质与私密身体">✨ AI 补全 NSFW</button>
+              <button type="button" class="cg-btn cg-btn-sm" id="ed-tpl-fill-nsfw" title="离线快速填充空白或「未公开」的私密 NSFW 栏位">⚡ 模板防空</button>
+              <button type="button" class="cg-btn cg-btn-sm cg-btn-primary" id="ed-add-partner">＋ 新增对象</button>
+            </div>
           </div>
           <div id="ed-partners-host">${renderPartnerRows()}</div>
 
@@ -6913,7 +6958,15 @@ class ChronicleGrimoireApp {
           summary: v('ps_summary'),
           milestones: parseLines3(v('ps_milestones')).map(([time, stage, note]) => ({ time, stage, note })),
         };
-        target.fatefulEncounters = parseLines3(v('fatefulEncounters')).map(([targetName, scene, roast]) => ({ targetName, scene, roast }));
+        target.fatefulEncounters = sanitizeAndDedupeEncounters(
+          parseLines3(v('fatefulEncounters')).map(([targetName, scene, roast]) => ({ targetName, scene, roast })),
+          {
+            userName: this.data.characters[0]?.name || '',
+            ignoredNames: this.data.ignoredNames || {},
+            charName: target.name,
+            isUserChar: !!target.isUser,
+          }
+        );
 
         const validDraftPartners = draftPartners.filter(p => p.name && !/^(无|无对象|暂无)$/.test(p.name));
         for (const dp of validDraftPartners) {
@@ -6950,59 +7003,58 @@ class ChronicleGrimoireApp {
           this.archiveIndex = Math.max(0, this._getArchiveChars().findIndex(x => x.id === target.id));
           this.archiveFlipped = false;
         }
+        if (target.isUser && !isGenericUserPlaceholder(target.name)) {
+          ensureUserFirstAndNormalized(this.data);
+        }
         saveChatData(this.data);
+        syncMVUPromptInjection(this.settings, this.data);
         this.render({ preserveScroll: !isNew });
         showToast(isNew ? `已新建「${target.name}」` : `已保存「${target.name}」`);
       },
     });
 
 
-    const fillNsfwFallbackInModal = () => {
+    bd.querySelector('#ed-tpl-fill-nsfw')?.addEventListener('click', () => {
       const nVal = bd.querySelector('[name="name"]')?.value.trim() || c.name || '该角色';
       const gVal = normalizeGender(bd.querySelector('#ed-gender')?.value || c.gender || '');
       const isFem = gVal === '女' || gVal === '扶她' || !gVal;
       const isMale = gVal === '男' || gVal === '扶她';
-      const fillEmpty = (fieldName, txt) => {
-        const el = bd.querySelector(`[name="${fieldName}"]`);
+      const put = (fname, txt) => {
+        const el = bd.querySelector(`[name="${fname}"]`);
         if (!el) return;
-        if (isPlaceholderPrivateVal(el.value)) el.value = txt;
+        if (isPrivatePlaceholder(el.value)) el.value = txt;
       };
-      fillEmpty('pp_preferences', `${nVal}在亲密接触中偏爱循序渐进的贴身挑逗与耳畔低语，对肌肤相贴的温热压迫感格外敏感`);
-      fillEmpty('pp_weaknesses', `颈侧、耳后与腰窝为高敏感带，被轻吻或指尖反复摩挲时极易呼吸紊乱、腿软颤栗`);
-      fillEmpty('pp_scent', `贴身肌肤透着淡淡的温热体香与清浅汗意，动情靠近时荷尔蒙气息愈发撩人`);
-      fillEmpty('pb_nakedFull', `褪去衣物后全身肌肤细腻紧致，体态比例匀称分明，随呼吸起伏在胸颈与腰际泛起微红`);
+      put('pp_preferences', `${nVal}在亲密欢爱中偏爱循序渐进的挑逗与紧贴耳畔的暧昧低语，享受被温柔掌控又夹杂着羞耻反差的感官刺激。`);
+      put('pp_weaknesses', '颈侧、耳根、锁骨与腰窝是高度敏感带，遇湿热轻吻或指尖反复摩挲便会呼吸紊乱、腿软颤栗，极易在情动时破防失守。');
+      put('pp_scent', '贴身肌肤散发着温热的自然奶香与淡淡汗意，动情升温后在颈窝与锁骨间愈发浓郁撩人。');
+      put('pb_nakedFull', '褪去衣物后肌肤白皙细腻、紧致富有光泽，随急促呼吸在胸口与腰腹间泛起诱人绯红，体态曲线一览无余。');
       if (isFem) {
-        fillEmpty('pb_breasts', `胸型饱满匀称、肤质柔滑富有弹性，动情或体温升高时乳肉微胀，触手温软`);
-        fillEmpty('pb_nipples', `乳晕粉润大小适中，乳尖小巧敏感，遇微凉空气或轻捻便迅速充血挺立`);
-        fillEmpty('pb_hips', `臀胯圆润翘挺、腰臀衔接流畅，大腿内侧肌肤软嫩紧致，发力时极富肉感`);
-        fillEmpty('pb_vagina', `私处娇嫩紧致，花唇色泽粉润细腻，情动时很快渗出温热清亮的爱液，内壁敏感`);
-        fillEmpty('pb_anus', `后庭紧实隐秘、色泽柔和，边缘褶皱细腻，稍受抚触便会本能地轻微收缩`);
-        fillEmpty('pb_feet', `足型秀气匀称、足弓弧度柔和，脚踝纤细，足底与趾缝敏感易在挑逗中蜷缩`);
+        put('pb_breasts', '双峰饱满匀称、弧度柔和，肤质嫩滑富有弹性，情动或受揉捏时会微微发胀泛红。');
+        put('pb_nipples', '乳晕色泽粉润细腻，乳尖小巧敏感，稍受轻舔或指腹捻弄便会迅速充血挺立变硬。');
+        put('pb_hips', '腰臀比例柔美流畅，臀肉圆润饱满且紧实有弹性，托握或拍打时肉感十足。');
+        put('pb_vagina', '阴阜毛发纤细柔顺，花唇粉嫩紧闭，内壁温热紧致且褶皱细腻，动情后爱液分泌充沛滑腻。');
+        put('pb_anus', '后庭紧致隐秘、色泽浅淡，平日严实闭合，受轻触安抚时会泛起细微敏感的收缩战栗。');
+        put('pb_feet', '足型纤巧匀称，脚背白皙、足弓弧度优雅，脚踝与足底敏感怕痒，挑逗时脚趾会不自觉蜷缩。');
       }
       if (isMale) {
-        fillEmpty('pb_penis', `阴茎形态挺拔修长、肤色温润，勃起时充血坚挺且青筋微显，冠状沟与系带尤为敏感`);
-        fillEmpty('pb_scrotum', `阴囊饱满紧实、肤质细嫩，随体温与情欲波动自然收紧或垂坠`);
+        put('pb_penis', '形态修长匀称、色泽健康，充血勃起后坚挺有力且青筋微显，冠状沟与龟头敏感度高。');
+        put('pb_scrotum', '阴囊饱满紧实、肤质细嫩，随体温变化与情动起伏自然收缩。');
       }
-    };
-    bd.querySelector('#ed-autofill-nsfw')?.addEventListener('click', async (ev) => {
+      showToast('⚡ 已离线补全所有空白 /「未公开」的私密 NSFW 栏位（可继续手动微调）');
+    });
+    bd.querySelector('#ed-ai-fill-nsfw')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const origTxt = btn.textContent;
-      const hasApi = isSubApiReady(this.settings) || isMainApiUnlocked(this.settings);
-      if (!hasApi) {
-        fillNsfwFallbackInModal();
-        bd.querySelector('[data-edtab="private"]')?.click();
-        showToast('未配置 API，已用基础 NSFW 模板补齐空白栏位（配置副 API 后可按人设深度定制）', false, 3000);
-        return;
-      }
+      if (btn.disabled) return;
       btn.disabled = true;
+      const oldLbl = btn.textContent;
       btn.textContent = '⏳ 生成中…';
       try {
         const draftChar = structuredCloneSafe(c);
         draftChar.name = bd.querySelector('[name="name"]')?.value.trim() || c.name;
-        draftChar.gender = normalizeGender(bd.querySelector('#ed-gender')?.value || c.gender);
+        draftChar.gender = normalizeGender(bd.querySelector('#ed-gender')?.value || c.gender || '');
+        draftChar.title = bd.querySelector('[name="title"]')?.value.trim() || c.title;
         draftChar.age = bd.querySelector('[name="age"]')?.value.trim() || c.age;
         draftChar.height = bd.querySelector('[name="height"]')?.value.trim() || c.height;
-        draftChar.title = bd.querySelector('[name="title"]')?.value.trim() || c.title;
         draftChar.personality = bd.querySelector('[name="personality"]')?.value.trim() || c.personality;
         draftChar.appearance = bd.querySelector('[name="appearance"]')?.value.trim() || c.appearance;
         draftChar.background = bd.querySelector('[name="background"]')?.value.trim() || c.background;
@@ -7023,27 +7075,26 @@ class ChronicleGrimoireApp {
             scrotum: bd.querySelector('[name="pb_scrotum"]')?.value.trim() || '',
           },
         };
-        const chk = inspectCharMissingPrivate(draftChar);
-        const r = await autoCompletePrivateProfileViaApi({
+        const ctx = getSTContext();
+        const res = await autoCompletePrivateProfileViaApi({
           character: draftChar,
           settings: this.settings,
-          worldHint: String(getSTContext()?.name2 || '').trim(),
-          forceAll: chk.isComplete,
+          worldHint: String(ctx?.name2 || ''),
           allowMainApi: true,
+          forceRewriteAll: true,
         });
-        const setEl = (nm, val) => { const el = bd.querySelector(`[name="${nm}"]`); if (el && val) el.value = val; };
-        setEl('pp_preferences', draftChar.privateProfile.preferences);
-        setEl('pp_weaknesses', draftChar.privateProfile.weaknesses);
-        setEl('pp_scent', draftChar.privateProfile.scent);
+        const setVal = (n, val) => { const el = bd.querySelector(`[name="${n}"]`); if (el && val) el.value = val; };
+        setVal('pp_preferences', draftChar.privateProfile.preferences);
+        setVal('pp_weaknesses', draftChar.privateProfile.weaknesses);
+        setVal('pp_scent', draftChar.privateProfile.scent);
         for (const bk of ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']) {
-          setEl(`pb_${bk}`, draftChar.privateProfile.body?.[bk]);
+          setVal(`pb_${bk}`, draftChar.privateProfile.body?.[bk]);
         }
-        bd.querySelector('[data-edtab="private"]')?.click();
-        showToast(`♥ AI 已补全 ${r.filledCount} 项 NSFW 私密栏位，确认后点击「保存」生效`, false, 3000);
+        showToast(`✨ AI 已扩写填充 ${res.filledCount} 项私密 NSFW 栏位（记得点「保存」）`, false, 3000);
       } catch (err) {
-        showToast(err?.message || 'AI 补全失败', true, 3600);
+        showToast(err?.message || 'AI 补全失败，可改点「⚡ 模板防空」', true, 3600);
       } finally {
-        if (btn.isConnected) { btn.disabled = false; btn.textContent = origTxt; }
+        if (btn.isConnected) { btn.disabled = false; btn.textContent = oldLbl; }
       }
     });
 

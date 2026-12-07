@@ -4908,10 +4908,10 @@ grimoire_update {
 }
 
 
-/* v2.1.0 着装同步正文快捷开关激活态 */
-.cg-mini-icon-btn.is-on {
-  border-color: rgba(68, 178, 122, 0.72);
-  background: rgba(68, 178, 122, 0.16);
-  color: #166a42;
+/* v2.1.0 物品页「正文同步」快捷切换胶囊激活态 */
+.cg-mini-icon-btn.is-active-pill {
+  border-color: rgba(68, 178, 122, 0.78);
+  background: rgba(68, 178, 122, 0.18);
+  color: #13633d;
   font-weight: 700;
 }
