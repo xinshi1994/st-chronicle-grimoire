@@ -1,4 +1,4 @@
-// data-engine.js — v2.0.0 完全体引擎（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
+// data-engine.js — v2.1.0 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全）（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
 
 import {
   CG_VERSION,
@@ -171,6 +171,7 @@ import {
   TOKEN_INJECT_PRESETS,
   applyWordLimitsToMvuPrompt,
   buildAutoClothingPrompt,
+  buildAutoPrivateProfilePrompt,
   buildCompactGrimoireRulePrompt,
   buildDiaryCommentsPrompt,
   buildDiaryPrompt,
@@ -241,6 +242,7 @@ export const DEFAULT_SETTINGS = {
     position: 'tail',          // 'tail'（末尾锚点·Prefill前）| 'top'（顶部系统）| 'depth'（倒数第 N 层）
     depth: 2,
     cotPrefillAnchor: true,    // 预设末尾含未闭合 <thinking>/<thought>/<cot> 时追加极短校准
+    outfitToStory: false,      // 省 Token 默认关：开启后将典籍穿戴/卸衣变化同步提示给主 AI 写入正文
     observerCompat: true,      // 观测者 v5.4 防误清洗白名单兼容标记
     hideInChat: true,          // 自动隐藏聊天气泡内的 <grimoire_update> 裸文本
     showChatChip: true,        // 隐藏后在气泡底部展示极简「✦ 典籍已同步」单行微条
@@ -303,7 +305,7 @@ export const DEFAULT_SETTINGS = {
     // 覆写角色卡变量 & 代码层数学硬校验
     overrideCardRule: true,       // Tier-0 提示词最高优先级覆写角色卡/预设/外部世界书规则
     forceDefaultZero: true,       // 新建/新收录羁绊默认好感归 0、恶感归 0
-    overrideHostVars: false,      // 同步后反向覆写宿主 stat_data 对应角色的好感/恶感键
+    overrideHostVars: true,       // 默认开启：同步/编辑后以星辉典籍好恶感为准自动校正宿主/角色卡变量
     enforceMathGuard: true,       // 代码层硬校验（恶感>20封锁至归0 + 3:1 破冰换算累计）
     hostilityLockThreshold: 20,   // 恶感封锁阈值（恶感超过此值锁死好感，直至恶感归 0）
     strictZeroLock: false,        // 勾选后只要恶感 > 0 即锁死好感增长
@@ -344,6 +346,7 @@ export const DEFAULT_SETTINGS = {
     timeoutSec: 120,
     twoStageDiscover: true,
     autoGenOutfit: true,               // 填入 API 且未特别标注服饰时自动生成合理穿戴服饰
+    autoGenPrivateNsfw: true,          // 填入 API 时自动补全背面私密档案 NSFW 栏位（除 partners 外不留空）
     customSystemPrompt: DEFAULT_SUB_API_SYSTEM_PROMPT,
   },
   // 命名接口预设（可保存/切换多套 Base URL + Key + 模型 + 参数）
@@ -774,7 +777,7 @@ const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤
 const INNER_TOP_RE = /(贴身内衣|文胸|胸罩|抹胸|裹胸|肚兜|运动内衣|贴身衬衣|贴身背心|汗衫|打底内衣|内衬衣|未穿内衣|bra|bustier|bralette)/i;
 const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|未穿内裤|panties|briefs|boxers|thong)/i;
 const INNER_SET_RE = /(连体内衣|情趣连体|死库水|连体泳衣|bodysuit|teddy|swimsuit)/i;
-const SOCK_CLOTH_RE = /(袜|丝袜|过膝|长筒|中筒|短袜|连裤袜|船袜|渔网|裸足|未穿袜|sock|stocking|tights)/i;
+const SOCK_CLOTH_RE = /(袜|丝袜|过膝袜|及膝袜|大腿袜|长筒袜|中筒袜|短袜|连裤袜|船袜|渔网袜|堆堆袜|裸足|未穿袜|sock|stocking|tights)/i;
 const SHOE_CLOTH_RE = /(鞋|靴|高跟|拖鞋|凉鞋|草鞋|木屐|赤脚|未穿鞋|shoe|boot|heel|sandal|slipper)/i;
 const SLEEPWEAR_RE = /(睡裙|睡衣|睡袍|浴袍|居家连衣裙|居家裙|居家服|晨袍|寝衣|nightgown|pajama|robe)/i;
 
@@ -857,9 +860,9 @@ export function inferItemSlot(it, cat = 'clothing') {
     if (INNER_BOT_RE.test(head)) return 'inner_bottom';
     if (INNER_TOP_RE.test(head)) return 'inner_top';
     if (/内衣|贴身/.test(tag) && !/裤/.test(name)) return 'inner_top';
-    if (SOCK_CLOTH_RE.test(head) && !/靴|鞋|高跟/.test(name)) return 'socks';
+    if ((SOCK_CLOTH_RE.test(head) || (/过膝|长筒|渔网/.test(head) && !/裙|裤|靴|鞋|高跟|大衣|外套|风衣|袍|衣|衫|袖|手套/.test(name))) && !/靴|鞋|高跟|裙|大衣|外套|风衣|袍/.test(name) && (!/裤/.test(name) || /连裤袜|裤袜/.test(name))) return 'socks';
     if (SHOE_CLOTH_RE.test(head)) return 'shoes';
-    if (SOCK_CLOTH_RE.test(head)) return 'socks';
+    if (SOCK_CLOTH_RE.test(head) && !/裙/.test(name)) return 'socks';
     if (/围裙|罩裙|apron/i.test(head)) return 'apron';
     if (/(手套|手甲|露指|glove|mitten)/i.test(head)) return 'gloves';
     if (/(头饰|帽子|礼帽|贝雷帽|草帽|兜帽|鸭舌帽|发冠|头纱|发箍|hat|cap|hood|crown)/i.test(head)) return 'headwear';
@@ -1117,6 +1120,24 @@ export function enforceEquipExclusivity(list, cat = 'clothing', preferIdx = -1) 
     else active.push({ item: it, slot: sl });
   }
   return removed;
+}
+
+
+export function recordPendingOutfitEvent(data, { charName, action = 'unequip', itemName = '' } = {}) {
+  if (!data || typeof data !== 'object' || !charName || !itemName) return;
+  if (!Array.isArray(data._pendingOutfitEvents)) data._pendingOutfitEvents = [];
+  data._pendingOutfitEvents = data._pendingOutfitEvents.filter(
+    (e) => !(e && e.charName === charName && e.itemName === itemName)
+  );
+  data._pendingOutfitEvents.push({
+    charName: String(charName).trim(),
+    action: action === 'preset' ? 'preset' : (action === 'equip' ? 'equip' : 'unequip'),
+    itemName: String(itemName).trim(),
+    at: Date.now(),
+  });
+  if (data._pendingOutfitEvents.length > 8) {
+    data._pendingOutfitEvents = data._pendingOutfitEvents.slice(-8);
+  }
 }
 
 export function toggleItemEquippedWithSlots(c, cat, idx) {
@@ -2620,24 +2641,86 @@ export function getUserPersonaRaw(ctx = getSTContext()) {
   return '';
 }
 
+export function isGenericUserPlaceholder(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return true;
+  return /^(?:user|you|player|protagonist|unknown|none|null|n\/a|{{user}}|<user>|你|玩家|主角|旅者|未知|未知名|未知人物|未命名|默认用户|自己)$/i.test(s);
+}
+
+export function isPlaceholderPrivateVal(raw) {
+  const s = String(raw ?? '').replace(/[。．.！!？?~～…\s]+$/g, '').trim();
+  if (!s) return true;
+  return /^(?:暂无|暂无记录|未知|未记录|未公开|未透露|未披露|未提及|未描述|未设|未设定|未填写|未明确|保密|秘密|私密|无变化|无|无特殊|略|待补充|待完善|待定|不详|不清楚|不可见|none|null|unknown|n\/a|tbd|secret|hidden)$/i.test(s);
+}
+
 export function resolvePlayerName(ctx = getSTContext()) {
   const hw = getHostWin();
-  // 先看人设文本里是否明确写了 姓名：xxx
+  const doc = getHostDoc();
+  const pickIfReal = (v) => {
+    const s = String(v ?? '').trim();
+    if (!s || isGenericUserPlaceholder(s) || isInvalidCharName(s)) return '';
+    return s;
+  };
+
+  // 1. 优先从人设预设正文解析 姓名/名字/Name 字段（即使 ctx.name1 为 "User" 也能取到真实姓名）
   const personaRaw = getUserPersonaRaw(ctx);
   if (personaRaw) {
     const p = parseStructuredPersona(personaRaw, '');
-    if (p.name && !isInvalidCharName(p.name)) {
-      const ctxName = String(ctx?.name1 || '').trim();
-      if (!ctxName || ctxName === 'User' || ctxName === 'user' || ctxName === '你' || ctxName === p.name) {
-        return p.name;
+    const pn = pickIfReal(p.name);
+    if (pn) return pn;
+    const mLine = personaRaw.match(/(?:^|\n)\s*(?:【([^】\n]{1,16})】|#\s*([^\n（(：:]{1,16})|(?:姓名|名字|称呼|角色名|真名|主角名|Name)\s*[:：=]\s*([^\n,，;；/｜|（(]{1,16}))/i);
+    const mHit = pickIfReal(mLine?.[1] || mLine?.[2] || mLine?.[3]);
+    if (mHit && !/^(基础信息|人物设定|个人资料|人设|外貌|性格|背景|简介|设定|档案)$/.test(mHit)) return mHit;
+  }
+
+  // 2. SillyTavern Persona 映射表（powerUserSettings.personas[avatarFile] 常存真实人设名）
+  try {
+    const pu = ctx?.powerUserSettings;
+    const avatarKey = ctx?.userAvatar || pu?.default_persona || hw?.user_avatar || '';
+    if (avatarKey && pu?.personas && typeof pu.personas === 'object') {
+      const hit = pickIfReal(pu.personas[avatarKey]);
+      if (hit) return hit;
+    }
+    const selTitle = avatarKey && pu?.persona_descriptions?.[avatarKey]?.title;
+    const hitTitle = pickIfReal(selTitle);
+    if (hitTitle) return hitTitle;
+  } catch (_) {}
+
+  // 3. 酒馆上下文与 DOM 输入框
+  const domYourName = (() => {
+    try { return doc?.querySelector?.('#your_name')?.value || doc?.querySelector?.('.persona_name.selected, .avatar-container.selected .ch_name')?.textContent || ''; }
+    catch (_) { return ''; }
+  })();
+  const cands = [ctx?.name1, ctx?.chatMetadata?.user_name, ctx?.user_name, hw?.name1, domYourName];
+  for (const c of cands) {
+    const hit = pickIfReal(c);
+    if (hit) return hit;
+  }
+
+  // 4. 若酒馆 persona 与 name1 确实都是 "User"，尝试读取当前楼层用户消息自带的 sender name
+  try {
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    for (let i = chat.length - 1; i >= Math.max(0, chat.length - 12); i--) {
+      const m = chat[i];
+      if (m?.is_user && !m.is_system) {
+        const mn = pickIfReal(m.name);
+        if (mn) return mn;
       }
     }
-  }
-  const cands = [ctx?.name1, ctx?.chatMetadata?.user_name, ctx?.user_name, hw?.name1];
-  for (const c of cands) {
-    const s = String(c ?? '').trim();
-    if (s && s !== '你' && s !== 'User' && s !== 'user') return s;
-  }
+  } catch (_) {}
+
+  // 5. 若用户头像文件名本身是中文实名（如 "秦默.png"），作为轻量兜底
+  try {
+    const av = String(ctx?.userAvatar || hw?.user_avatar || '').trim();
+    if (av) {
+      const base = decodeURIComponent(av.split('/').pop() || '').replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+      if (/^[\u4e00-\u9fa5]{2,5}$/.test(base)) {
+        const hit = pickIfReal(base);
+        if (hit) return hit;
+      }
+    }
+  } catch (_) {}
+
   return String(ctx?.name1 || '你').trim() || '你';
 }
 
@@ -2676,17 +2759,17 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!isLegacySubApiPrompt(s)) return false;
-  return (
-    s.includes('10. **羁绊星图**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。') &&
-    s.includes('输出顶层结构：{"characters":[...]}') &&
-    s.length <= 2600
-  );
+  const isV1Old = s.includes('10. **羁绊星图**：category 仅限 love|friend|neutral|enemy|complex') && s.length <= 2600;
+  const isV135To200Default = s.includes('7. **背面私密档案（privateProfile）**：')
+    && s.includes('通用项：preferences（隐秘偏好）, weaknesses（私密弱点）, scent（私密体香）。')
+    && s.includes('输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。');
+  return isV1Old || isV135To200Default;
 }
 
 export function loadSettings() {
@@ -2730,6 +2813,7 @@ export function loadSettings() {
   inj.maxCharsCount = Math.max(1, Math.min(24, Math.round(Number(inj.maxCharsCount) || 6)));
   inj.maxCharBudget = Math.max(0, Math.min(8000, Math.round(Number(inj.maxCharBudget) || 0)));
   inj.ruleInterval = Math.max(1, Math.min(5, Math.round(Number(inj.ruleInterval) || 1)));
+  inj.outfitToStory = inj.outfitToStory === true;
   inj.fields = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
   const wb = (inj.worldbook && typeof inj.worldbook === 'object') ? inj.worldbook : {};
   inj.worldbook = {
@@ -2769,7 +2853,13 @@ export function loadSettings() {
   emo.injectSubApi = emo.injectSubApi !== false;
   emo.overrideCardRule = emo.overrideCardRule !== false;
   emo.forceDefaultZero = emo.forceDefaultZero !== false;
-  emo.overrideHostVars = emo.overrideHostVars === true;
+  // v2.1.0 起默认开启以典籍好恶感为准自动校正宿主/角色卡变量（老版本未显式关闭过时平滑开启一次）
+  if (!saved?._v210OverrideMigrated && saved?.emotion?.overrideHostVars === false) {
+    emo.overrideHostVars = true;
+  } else {
+    emo.overrideHostVars = emo.overrideHostVars !== false;
+  }
+  merged._v210OverrideMigrated = true;
   emo.enforceMathGuard = emo.enforceMathGuard !== false;
   emo.hostilityLockThreshold = Math.max(0, Math.min(99, Math.round(Number(emo.hostilityLockThreshold ?? 20))));
   emo.strictZeroLock = emo.strictZeroLock === true;
@@ -2835,6 +2925,7 @@ export function loadSettings() {
   merged.subApi.maxTokens = Math.max(256, Math.min(131072, Math.round(numOr(merged.subApi.maxTokens, 16000))));
   merged.subApi.timeoutSec = Math.max(15, Math.min(420, Math.round(numOr(merged.subApi.timeoutSec, 120))));
   merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
+  merged.subApi.autoGenPrivateNsfw = merged.subApi.autoGenPrivateNsfw !== false;
   merged.autoRollbackOnSwipe = merged.autoRollbackOnSwipe !== false;
 
   if (typeof merged.subApi.customSystemPrompt === 'string' && isUnmodifiedLegacySubApiPrompt(merged.subApi.customSystemPrompt)) {
@@ -3370,8 +3461,106 @@ export function ensureUserFirstAndNormalized(data, ctx = getSTContext()) {
   if (ctx && !isPreviewMode()) {
     const u = data.characters[0];
     const liveName = resolvePlayerName(ctx);
-    if (liveName && (!u.name || u.name === '旅者' || u.name === '你' || u.name === 'User')) {
+    const oldUserName = String(u.name || '').trim();
+    if (liveName && !isGenericUserPlaceholder(liveName) && (!oldUserName || isGenericUserPlaceholder(oldUserName))) {
       u.name = liveName;
+    }
+    const authUserName = String(u.name || liveName || '').trim();
+    const hasRealUser = !!authUserName && !isGenericUserPlaceholder(authUserName);
+    const ignoredHeroes = new Set(
+      Object.entries(data.ignoredNames || {})
+        .filter(([, reason]) => reason === 'card_hero')
+        .map(([k]) => k)
+    );
+    if (oldUserName && hasRealUser && oldUserName !== authUserName && isGenericUserPlaceholder(oldUserName)) {
+      ignoredHeroes.add(oldUserName);
+    }
+
+    // 统一清理全员 bonds / fatefulEncounters / privateProfile 中的「未知 / User / 冲突主角 / 未公开」与重复项
+    for (const ch of data.characters) {
+      if (!ch || typeof ch !== 'object') continue;
+      if (ch.privateProfile && typeof ch.privateProfile === 'object') {
+        for (const tk of ['preferences', 'weaknesses', 'scent']) {
+          if (ch.privateProfile[tk] && isPlaceholderPrivateVal(ch.privateProfile[tk])) {
+            ch.privateProfile[tk] = '';
+          }
+        }
+        if (ch.privateProfile.body && typeof ch.privateProfile.body === 'object') {
+          for (const bk of ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']) {
+            if (ch.privateProfile.body[bk] && isPlaceholderPrivateVal(ch.privateProfile.body[bk])) {
+              ch.privateProfile.body[bk] = '';
+            }
+          }
+        }
+        if (hasRealUser && Array.isArray(ch.privateProfile.partners)) {
+          for (const p of ch.privateProfile.partners) {
+            if (!p) continue;
+            const pn = String(p.name || '').trim();
+            if (!ch.isUser && (ignoredHeroes.has(pn) || /^(?:user|you|{{user}}|<user>|你)$/i.test(pn))) {
+              p.name = authUserName;
+            }
+          }
+        }
+      }
+      if (Array.isArray(ch.bonds) && ch.bonds.length) {
+        const mergedBonds = [];
+        for (const b of ch.bonds) {
+          if (!b || typeof b !== 'object') continue;
+          let tn = String(b.targetName || '').trim();
+          const pointsToUser = b.targetId === 'user'
+            || (!ch.isUser && (ignoredHeroes.has(tn) || /^(?:user|you|{{user}}|<user>|你|玩家|主角)$/i.test(tn)));
+          if (pointsToUser && hasRealUser) {
+            b.targetId = 'user';
+            b.targetName = authUserName;
+            tn = authUserName;
+          }
+          if (ch.isUser && (b.targetId === 'user' || tn === authUserName || isGenericUserPlaceholder(tn))) continue;
+          if (!ch.isUser && tn === ch.name) continue;
+          const dupIdx = mergedBonds.findIndex(x =>
+            (b.targetId === 'user' && x.targetId === 'user') ||
+            (tn && x.targetName === tn)
+          );
+          if (dupIdx >= 0) {
+            const ex = mergedBonds[dupIdx];
+            if ((String(b.comment || '').length > String(ex.comment || '').length) || ((b.milestones?.length || 0) > (ex.milestones?.length || 0))) {
+              mergedBonds[dupIdx] = { ...ex, ...b, milestones: normalizeBondMilestones([...(ex.milestones || []), ...(b.milestones || [])]) };
+            }
+          } else {
+            mergedBonds.push(b);
+          }
+        }
+        ch.bonds = mergedBonds;
+      }
+      if (Array.isArray(ch.fatefulEncounters) && ch.fatefulEncounters.length) {
+        const dedupFe = [];
+        for (const fe of ch.fatefulEncounters) {
+          if (!fe || typeof fe !== 'object') continue;
+          let tn = String(fe.targetName || '').trim();
+          const scene = String(fe.scene || '').trim();
+          const roast = String(fe.roast || '').trim();
+          if (!tn && !scene && !roast) continue;
+          if (!ch.isUser && (ignoredHeroes.has(tn) || isGenericUserPlaceholder(tn))) {
+            tn = hasRealUser ? authUserName : (authUserName || '主角');
+          }
+          if (ch.isUser && (tn === authUserName || isGenericUserPlaceholder(tn))) continue;
+          if (!ch.isUser && tn === ch.name) continue;
+          const dupIdx = dedupFe.findIndex(x =>
+            (tn && x.targetName === tn) ||
+            (roast && x.roast && x.roast === roast)
+          );
+          if (dupIdx >= 0) {
+            const ex = dedupFe[dupIdx];
+            dedupFe[dupIdx] = {
+              targetName: tn || ex.targetName,
+              scene: scene.length >= ex.scene.length ? (scene || ex.scene) : ex.scene,
+              roast: roast || ex.roast,
+            };
+          } else {
+            dedupFe.push({ targetName: tn, scene, roast });
+          }
+        }
+        ch.fatefulEncounters = dedupFe;
+      }
     }
     if (!u.avatar) {
       const av = getUserAvatarFromST(ctx);
@@ -5061,7 +5250,41 @@ export function buildGrimoireInjectionPayload({
       ? `[档案阁·星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`
       : `[星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`;
     sections.push(guardHead);
-    if (stateBlock) sections.push(stateBlock);
+    if (stateBlock) {
+      if (settings?.emotion?.overrideHostVars !== false) {
+        stateBlock += `\n[权威对齐：若角色卡自带好感/恶感变量与上方星辉典籍数值有出入，一律以星辉典籍为准并同步修正卡内变量。]`;
+      }
+      sections.push(stateBlock);
+    }
+    if (inj.outfitToStory === true && Array.isArray(data?.characters) && data.characters.length) {
+      const pendingEvs = Array.isArray(data._pendingOutfitEvents) ? data._pendingOutfitEvents.slice(-6) : [];
+      const cueLines = [];
+      if (pendingEvs.length) {
+        const evText = pendingEvs.map((ev) => {
+          if (ev.action === 'preset') return `${ev.charName} 换上套装「${ev.itemName}」`;
+          if (ev.action === 'unequip') return `${ev.charName} 脱下/卸下「${ev.itemName}」`;
+          return `${ev.charName} 穿上/装备「${ev.itemName}」`;
+        }).join('；');
+        cueLines.push(`⚡ 玩家刚在典籍衣橱操作：${evText}（请在本轮正文中自然体现脱衣/换装后的动作、露肤度、手感或角色情绪反应，勿生硬报菜名）。`);
+      }
+      const targets = selected.length ? selected : data.characters.filter(c => c && c.name && !isCharacterArchived(c)).slice(0, 4);
+      for (const ch of targets) {
+        if (!ch?.name || isCharacterArchived(ch)) continue;
+        const st = groupWornState(ch);
+        const wornClothNames = st.wornCloth.map(x => x.name).filter(Boolean);
+        const unwornClothNames = (ch.inventory?.clothing || []).filter(x => x && !isItemEquipped(x)).map(x => x.name).filter(Boolean);
+        if (!st.wornCloth.length && (ch.inventory?.clothing?.length || 0) > 0) {
+          cueLines.push(`- ${ch.name}：已脱去全部衣物（赤裸/未着寸缕）。`);
+        } else if (!st.hasSurface && st.innerAll.length) {
+          cueLines.push(`- ${ch.name}：已脱去外装，仅着贴身衣物（${wornClothNames.slice(0, 4).join('、')}）${unwornClothNames.length ? `｜已卸：${unwornClothNames.slice(0, 3).join('、')}` : ''}。`);
+        } else if (wornClothNames.length) {
+          cueLines.push(`- ${ch.name}：正穿「${wornClothNames.slice(0, 6).join('、')}」${unwornClothNames.length ? `｜已卸下：${unwornClothNames.slice(0, 3).join('、')}` : ''}。`);
+        }
+      }
+      if (cueLines.length) {
+        sections.push(`<grimoire_outfit_sync>\n以下角色实时着装状态必须准确反映在本轮正文描写中：\n${cueLines.join('\n')}\n</grimoire_outfit_sync>`);
+      }
+    }
     if (ruleBlock) sections.push(ruleBlock);
   }
 
@@ -6076,50 +6299,81 @@ const REL_CONTAINER_KEYS = new Set([
 
 export async function overrideHostBondVariables(data, settings, { force = false } = {}) {
   const emo = settings?.emotion;
-  if (!force && (!emo?.enabled || !emo?.overrideHostVars)) return { ok: false, skipped: true, count: 0 };
+  if (!force && emo?.overrideHostVars === false) return { ok: false, skipped: true, count: 0 };
   const ctx = getSTContext();
   if (!ctx || isPreviewMode()) return { ok: false, reason: '预览模式无宿主变量', count: 0 };
 
   const chars = Array.isArray(data?.characters) ? data.characters : [];
-  const userName = chars[0]?.name || resolvePlayerName(ctx);
+  const userChar = chars.find(c => c && (c.isUser || c.id === 'user')) || chars[0] || null;
+  const userName = userChar?.name || resolvePlayerName(ctx);
   const bondByCharName = new Map();
+  const registerTarget = (charObj, bond) => {
+    const val = {
+      affinity: clamp0100(bond.affinity ?? 0),
+      hostility: clamp0100(bond.hostility ?? 0),
+    };
+    const nm = String(charObj?.name || bond.targetName || '').trim();
+    if (nm && !bondByCharName.has(nm)) bondByCharName.set(nm, val);
+    for (const al of splitAliases(charObj?.aliases || '')) {
+      if (al && !bondByCharName.has(al)) bondByCharName.set(al, val);
+    }
+  };
+  // 优先采用 NPC → 主角 的好恶感
   for (const c of chars) {
     if (!c || c.isUser || !c.name) continue;
-    const toU = (c.bonds || []).find(b => b.targetId === 'user' || b.targetName === userName);
-    if (toU) {
-      bondByCharName.set(c.name, {
-        affinity: clamp0100(toU.affinity ?? 0),
-        hostility: clamp0100(toU.hostility ?? 0),
-      });
+    const toU = (c.bonds || []).find(b => b.targetId === 'user' || b.targetName === userName || /^(?:user|you|{{user}}|<user>|你)$/i.test(String(b.targetName || '').trim()));
+    if (toU) registerTarget(c, toU);
+  }
+  // 兜底：若某 NPC 尚未建立指向主角的羁绊，但主角卡已记录对该 NPC 的好恶感，同样对齐校正
+  if (userChar && Array.isArray(userChar.bonds)) {
+    for (const b of userChar.bonds) {
+      if (!b?.targetName) continue;
+      const npc = chars.find(c => c && !c.isUser && ((b.targetId && c.id === b.targetId) || c.name === b.targetName));
+      const keyName = npc?.name || String(b.targetName).trim();
+      if (keyName && !bondByCharName.has(keyName)) {
+        registerTarget(npc || { name: keyName }, b);
+      }
     }
   }
   if (!bondByCharName.size) return { ok: true, count: 0 };
 
-  const AFF_KEYS = ['好感度', '好感', '亲密度', 'affinity', 'affection', 'favor', 'likeability'];
-  const HOS_KEYS = ['恶感度', '恶感', '敌意', '厌恶度', 'hostility', 'dislike', 'hatred'];
+  const AFF_KEYS = ['好感度', '好感', '好感值', '亲密度', '喜爱度', 'affinity', 'affection', 'favor', 'favorability', 'likeability', 'likability', 'intimacy', 'bond'];
+  const HOS_KEYS = ['恶感度', '恶感', '敌意', '厌恶度', 'hostility', 'dislike', 'hatred', 'antipathy'];
+
+  const setNumSlot = (node, key, numVal) => {
+    if (!Object.prototype.hasOwnProperty.call(node, key)) return 0;
+    const cur = node[key];
+    if (typeof cur === 'number') {
+      if (cur === numVal) return 0;
+      node[key] = numVal;
+      return 1;
+    }
+    if (typeof cur === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur.trim())) {
+      if (Number(cur.trim()) === numVal) return 0;
+      node[key] = numVal;
+      return 1;
+    }
+    if (Array.isArray(cur) && (typeof cur[0] === 'number' || (typeof cur[0] === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur[0].trim())))) {
+      if (Number(cur[0]) === numVal) return 0;
+      cur[0] = typeof cur[0] === 'number' ? numVal : String(numVal);
+      return 1;
+    }
+    if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
+      for (const subK of ['value', 'val', 'current', '当前', '当前值', '数值']) {
+        if (typeof cur[subK] === 'number') {
+          if (cur[subK] === numVal) return 0;
+          cur[subK] = numVal;
+          return 1;
+        }
+      }
+    }
+    return 0;
+  };
 
   const writeValues = (node, target) => {
     let h = 0;
-    for (const ak of AFF_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(node, ak)) {
-        const cur = node[ak];
-        if (typeof cur === 'number' || (typeof cur === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur.trim()))) {
-          node[ak] = target.affinity; h++;
-        } else if (Array.isArray(cur) && typeof cur[0] === 'number') {
-          cur[0] = target.affinity; h++;
-        }
-      }
-    }
-    for (const hk of HOS_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(node, hk)) {
-        const cur = node[hk];
-        if (typeof cur === 'number' || (typeof cur === 'string' && /^-?\d+(?:\.\d+)?$/.test(cur.trim()))) {
-          node[hk] = target.hostility; h++;
-        } else if (Array.isArray(cur) && typeof cur[0] === 'number') {
-          cur[0] = target.hostility; h++;
-        }
-      }
-    }
+    for (const ak of AFF_KEYS) h += setNumSlot(node, ak, target.affinity);
+    for (const hk of HOS_KEYS) h += setNumSlot(node, hk, target.hostility);
     return h;
   };
 
@@ -6127,7 +6381,7 @@ export async function overrideHostBondVariables(data, settings, { force = false 
     let hits = 0;
     const seen = new Set();
     const walk = (node, keyHint, depth, ownerCharName, inRelSubtree) => {
-      if (!node || typeof node !== 'object' || node._cgMirror === true || depth > 5 || seen.has(node)) return;
+      if (!node || typeof node !== 'object' || node._cgMirror === true || depth > 8 || seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
         for (let i = 0; i < node.length && i < 60; i++) {
@@ -6139,7 +6393,7 @@ export async function overrideHostBondVariables(data, settings, { force = false 
       if (inRelSubtree) {
         // 仅当关系条目明确指向 {{user}} 且已知所属角色时才覆写，绝不误改 NPC↔NPC！
         const targetLabel = String(node.targetName || node.target || node.对象 || node.目标 || node.姓名 || keyHint || '').trim();
-        if (ownerCharName && targetLabel === userName) {
+        if (ownerCharName && (targetLabel === userName || /^(?:user|you|{{user}}|<user>|你|主角|队长)$/i.test(targetLabel))) {
           const t = bondByCharName.get(ownerCharName);
           if (t) hits += writeValues(node, t);
         }
@@ -6396,6 +6650,10 @@ export function createGrimoirePromptInterceptor(getState) {
               INJECT_RUNTIME_STATS.lastCharsTotal = payload.stats.charsTotal;
               INJECT_RUNTIME_STATS.lastActiveNames = payload.stats.activeNames;
               INJECT_RUNTIME_STATS.lastModeLabel = payload.stats.modeLabel;
+              if (inj.outfitToStory === true && Array.isArray(data?._pendingOutfitEvents) && data._pendingOutfitEvents.length) {
+                data._pendingOutfitEvents = [];
+                try { saveChatData(data, { bumpRevision: false }); } catch (_) {}
+              }
               INJECT_RUNTIME_STATS.lastNativeVarSummary = payload.stats.nativeVarSummary;
               INJECT_RUNTIME_STATS.lastSkippedRule = payload.stats.skippedRuleByInterval;
               INJECT_RUNTIME_STATS.lastBudgetTrimmed = payload.stats.budgetTrimmed;
@@ -6484,6 +6742,10 @@ export function createGrimoirePromptInterceptor(getState) {
               INJECT_RUNTIME_STATS.lastCharsTotal = payload.stats.charsTotal;
               INJECT_RUNTIME_STATS.lastActiveNames = payload.stats.activeNames;
               INJECT_RUNTIME_STATS.lastModeLabel = payload.stats.modeLabel;
+              if (inj.outfitToStory === true && Array.isArray(data?._pendingOutfitEvents) && data._pendingOutfitEvents.length) {
+                data._pendingOutfitEvents = [];
+                try { saveChatData(data, { bumpRevision: false }); } catch (_) {}
+              }
               INJECT_RUNTIME_STATS.lastNativeVarSummary = payload.stats.nativeVarSummary;
               INJECT_RUNTIME_STATS.lastSkippedRule = payload.stats.skippedRuleByInterval;
               INJECT_RUNTIME_STATS.lastBudgetTrimmed = payload.stats.budgetTrimmed;
@@ -6600,9 +6862,13 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
     return { ok: false, reason: '变量路径不合法' };
   }
 
+  if (settings?.emotion?.overrideHostVars !== false && Array.isArray(data?.characters)) {
+    await overrideHostBondVariables(data, settings, { force: false }).catch(() => {});
+  }
+
   const mirror = {
     _cgMirror: true,
-    version: '2.0.0',
+    version: '2.1.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7055,6 +7321,124 @@ export async function autoCompleteClothingViaApi({ character, settings, worldHin
   return { skipped: false, addedCount, character };
 }
 
+
+const PRIV_LABEL_MAP = {
+  preferences: '隐秘偏好(NSFW)',
+  weaknesses: '私密弱点(NSFW)',
+  scent: '私密体香',
+  nakedFull: '私密全身(裸体)',
+  breasts: '胸部',
+  nipples: '乳头',
+  hips: '臀胯',
+  vagina: '蜜穴',
+  anus: '后庭',
+  feet: '足部',
+  penis: '阳具',
+  scrotum: '阴囊',
+};
+
+const SFW_PRIVATE_NOISE_RE = /^(?:无菌环境|安静|安宁|清静|看书|喝茶|睡觉|极度晕血|晕血|怕黑|恐高|SAN值|san值|见血会导致|洁癖|整洁|发育良好|发育正常|身材纤细|身形单薄纤细|正常|普通|一般)[。，,、；;！!\s]*$/i;
+
+export function inspectCharMissingPrivate(c) {
+  const priv = (c?.privateProfile && typeof c.privateProfile === 'object') ? c.privateProfile : {};
+  const body = (priv.body && typeof priv.body === 'object') ? priv.body : {};
+  const g = normalizeGender(c?.gender || '');
+  const bodyKeys = g === '扶她'
+    ? ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']
+    : g === '男'
+      ? ['nakedFull', 'penis', 'scrotum']
+      : ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet'];
+
+  const isWeak = (v) => {
+    const s = String(v || '').trim();
+    if (isPlaceholderPrivateVal(s)) return true;
+    if (s.length <= 6 && SFW_PRIVATE_NOISE_RE.test(s)) return true;
+    if (/(?:SAN值|san值|见血会导致|极度晕血|无菌环境)/i.test(s) && s.length <= 24) return true;
+    return false;
+  };
+
+  const missingKeys = [];
+  for (const tk of ['preferences', 'weaknesses', 'scent']) {
+    if (isWeak(priv[tk])) missingKeys.push(tk);
+  }
+  for (const bk of bodyKeys) {
+    if (isWeak(body[bk])) missingKeys.push(bk);
+  }
+  return {
+    missingKeys,
+    missingLabels: missingKeys.map(k => PRIV_LABEL_MAP[k] || k),
+    isComplete: missingKeys.length === 0,
+    bodyKeys,
+  };
+}
+
+export async function autoCompletePrivateProfileViaApi({
+  character,
+  settings,
+  worldHint = '',
+  forceAll = false,
+  signal = null,
+  allowMainApi = true,
+} = {}) {
+  if (!character || typeof character !== 'object') return { ok: false, filledCount: 0, reason: '无效角色' };
+  const chk = inspectCharMissingPrivate(character);
+  if (!forceAll && chk.isComplete) return { ok: true, filledCount: 0, reason: '已完整' };
+
+  const ctx = getSTContext();
+  const subReady = isSubApiReady(settings);
+  const mainReady = allowMainApi && isMainApiUnlocked(settings, ctx);
+  if (!subReady && !mainReady) {
+    throw new Error('未配置副 API 且未解锁酒馆主 API（可在「编辑私密」中使用本地一键补全模板）');
+  }
+
+  const { systemPrompt, userPrompt, bodyKeys } = buildAutoPrivateProfilePrompt({
+    character,
+    worldHint,
+    missingFields: forceAll ? [] : chk.missingLabels,
+    existingPrivate: character.privateProfile || {},
+  });
+
+  const raw = subReady
+    ? await callOpenAICompatible(settings.subApi, [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ], { temperature: 0.72, maxTokens: 2800, signal })
+    : await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
+
+  const parsed = safeParseJSON(raw);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('AI 未返回合法的私密档案 JSON，请重试');
+  }
+
+  if (!character.privateProfile || typeof character.privateProfile !== 'object') {
+    character.privateProfile = createEmptyCharacter({ gender: character.gender }).privateProfile;
+  }
+  if (!character.privateProfile.body || typeof character.privateProfile.body !== 'object') {
+    character.privateProfile.body = {};
+  }
+
+  let filledCount = 0;
+  for (const tk of ['preferences', 'weaknesses', 'scent']) {
+    const nv = String(parsed[tk] || '').trim();
+    if (!nv || isPlaceholderPrivateVal(nv)) continue;
+    if (forceAll || chk.missingKeys.includes(tk) || isPlaceholderPrivateVal(character.privateProfile[tk])) {
+      character.privateProfile[tk] = nv;
+      filledCount++;
+    }
+  }
+  const pBody = (parsed.body && typeof parsed.body === 'object') ? parsed.body : parsed;
+  for (const bk of bodyKeys) {
+    const nv = String(pBody[bk] || '').trim();
+    if (!nv || isPlaceholderPrivateVal(nv)) continue;
+    if (forceAll || chk.missingKeys.includes(bk) || isPlaceholderPrivateVal(character.privateProfile.body[bk])) {
+      character.privateProfile.body[bk] = nv;
+      filledCount++;
+    }
+  }
+  if (filledCount > 0) character.updatedAt = Date.now();
+  return { ok: filledCount > 0, filledCount, engine: subReady ? `副API (${settings.subApi.model})` : '酒馆主API' };
+}
+
 async function runLlmExtractionInternal(settings, currentData, { provider = 'sub_api', onProgress = null, onDegrade = null, onRequestReady = null, onAttemptUpdate = null } = {}) {
   const ctx = getSTContext();
   const isMain = provider === 'main_api';
@@ -7185,6 +7569,10 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     discardedHeroes.size ? `【已舍弃的角色卡冲突主角（⚠️严禁输出！他人对其关系请改连向 ${userName}）】：${Array.from(discardedHeroes).join('、')}` : '',
     `【物品记录范围】：${settings.inventoryScope === 'user_only' ? 'user_only' : 'all'}`,
     formatWordLimitRules(settings.wordLimits, settings.archiveDetail),
+    settings.subApi?.autoGenPrivateNsfw !== false
+      ? `【♥强制私密档案全量NSFW补全指令】：对本次名单中任意角色，**除 partners（私密对象与行房记录：无实际性关系必须保持 []）外**，privateProfile.preferences（性癖偏好）、privateProfile.weaknesses（身体敏感带/情欲弱点）、privateProfile.scent（贴身私密体香）以及按性别对应的 privateProfile.body 全部位（女：nakedFull/breasts/nipples/hips/vagina/anus/feet；男：nakedFull/penis/scrotum；扶她：全部）**必须 100% 为 NSFW 成人向感官描写，设定有则扩展，没有则由你原创补全，严禁留空、严禁写「未公开/暂无/未知/发育良好」、严禁拿“晕血/喜欢安静/SAN值”等日常词凑数！**`
+      : '',
+    `【👤唯一主角实名铁律】：主角唯一真实姓名为「${userName}」。严禁把「User / 你 / 未知」或角色卡默认主角另当他人写入 bonds 或 fatefulEncounters；每个 NPC 的 fatefulEncounters 对同一对象严格只保留 1 条！`,
     settings.subApi?.autoGenOutfit !== false
       ? `【👗自动生成穿戴服饰指令】：对本次名单中任意角色，若正文与角色卡未特别标注穿着（且未明写全裸/未着寸缕/刚脱光），**必须自动生成一整套合理穿戴服饰（equipped: true）**，逐件拆入 inventory.clothing（含外装、女性内衣、男女内裤、袜类、鞋履），并同步写流畅 outfit 段落与角色口癖 outfitComment！`
       : '',
@@ -7317,6 +7705,31 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     }
   }
 
+  // 副 API 模式下：若开启「自动补全私密档案 NSFW」，对仍缺栏位或含占位词的角色补全一次（最多 4 人）
+  let autoPrivChars = 0;
+  if (!isMain && settings.subApi?.autoGenPrivateNsfw !== false && !extractCtrl.signal.aborted) {
+    const worldHintPriv = [cardName, baseCtx.cardDigest?.slice(0, 220)].filter(Boolean).join('｜');
+    for (const ch of nextData.characters) {
+      if (autoPrivChars >= 4 || extractCtrl.signal.aborted) break;
+      const pChk = inspectCharMissingPrivate(ch);
+      if (pChk.isComplete) continue;
+      try {
+        const prRes = await autoCompletePrivateProfileViaApi({
+          character: ch,
+          settings,
+          worldHint: worldHintPriv,
+          forceAll: false,
+          signal: extractCtrl.signal,
+          allowMainApi: false,
+        });
+        if (prRes.filledCount > 0) autoPrivChars++;
+      } catch (err) {
+        if (err?.isUserCancel) break;
+        console.warn(`[ChronicleGrimoire] 自动补全「${ch.name}」私密档案跳过:`, err);
+      }
+    }
+  }
+
   if (_activeExtractController === extractCtrl) _activeExtractController = null;
   nextData.lastSyncAt = Date.now();
   nextData.lastSyncSource = isMain ? '酒馆主API（手动）' : `副API (${settings.subApi.model})`;
@@ -7330,6 +7743,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       guardIntercepts: guardIntercepts || 0,
       guardDetails: guardDetails || [],
       autoClothChars,
+      autoPrivChars,
       requestText,
       rawResponse: rawOut,
       attempts,
@@ -7579,8 +7993,8 @@ export function mergePatchIntoData(
     const rawName = String(inc.name || inc.姓名 || '').trim();
 
     if (isU) {
-      // 主角永远以人设预设主角为准；如果 incoming 的名字不同，直接舍弃！
-      if (preserveUserPersona && rawName && userName && userName !== '你' && rawName !== userName) {
+      // 主角永远以人设预设主角为准；若 incoming 写的是占位词（User/你/{{user}}）则视同当前主角不丢弃；若为不同实名则判为角色卡冲突主角舍弃！
+      if (preserveUserPersona && rawName && !isGenericUserPlaceholder(rawName) && userName && !isGenericUserPlaceholder(userName) && rawName !== userName) {
         next.ignoredNames[rawName] = 'card_hero';
         continue;
       }
@@ -7670,18 +8084,32 @@ export function mergePatchIntoData(
       }
     }
 
-    // 命运的邂逅
+    // 命运的邂逅（自动把 未知 / User / 冲突主角 归一到唯一主角实名并去重）
     if (Array.isArray(inc.fatefulEncounters) && inc.fatefulEncounters.length) {
       const curFe = target.fatefulEncounters || [];
       for (const fe of inc.fatefulEncounters) {
         let tn = String(fe?.targetName || '').trim();
         if (next.ignoredNames[tn] === 'card_hero') tn = userName;
-        if (!tn && !fe?.scene) continue;
-        const exist = curFe.find(x => x.targetName && x.targetName === tn);
-        const scene = isValidVal(fe?.scene) ? String(fe.scene).trim() : (exist?.scene || '');
-        const roast = isValidVal(fe?.roast) ? String(fe.roast).trim() : (exist?.roast || '');
+        if (!target.isUser && isGenericUserPlaceholder(tn)) tn = userName;
+        if (target.isUser && (isGenericUserPlaceholder(tn) || tn === userName)) continue;
+        if (!target.isUser && tn === target.name) continue;
+        const scene = isValidVal(fe?.scene) ? String(fe.scene).trim() : '';
+        const roast = isValidVal(fe?.roast) ? String(fe.roast).trim() : '';
+        if (!tn && !scene && !roast) continue;
+        const exist = curFe.find(x =>
+          (tn && x.targetName === tn) ||
+          (roast && x.roast && x.roast === roast)
+        );
         if (exist) {
-          if (exist.scene !== scene || exist.roast !== roast) { exist.scene = scene; exist.roast = roast; changed = true; }
+          const nextScene = scene || exist.scene || '';
+          const nextRoast = roast || exist.roast || '';
+          const nextTn = (!isGenericUserPlaceholder(tn) && tn) ? tn : (exist.targetName || tn);
+          if (exist.targetName !== nextTn || exist.scene !== nextScene || exist.roast !== nextRoast) {
+            exist.targetName = nextTn;
+            exist.scene = nextScene;
+            exist.roast = nextRoast;
+            changed = true;
+          }
         } else {
           curFe.push({ targetName: tn, scene, roast });
           changed = true;
@@ -7694,15 +8122,17 @@ export function mergePatchIntoData(
     if (inc.privateProfile && typeof inc.privateProfile === 'object') {
       const pp = inc.privateProfile;
       for (const tk of ['preferences', 'weaknesses', 'scent']) {
-        if (isValidVal(pp[tk]) && target.privateProfile[tk] !== String(pp[tk]).trim()) {
-          target.privateProfile[tk] = String(pp[tk]).trim();
+        const val = String(pp[tk] || '').trim();
+        if (isValidVal(val) && !isPlaceholderPrivateVal(val) && target.privateProfile[tk] !== val) {
+          target.privateProfile[tk] = val;
           changed = true;
         }
       }
       if (pp.body && typeof pp.body === 'object') {
         for (const bk of ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']) {
-          if (isValidVal(pp.body[bk]) && target.privateProfile.body[bk] !== String(pp.body[bk]).trim()) {
-            target.privateProfile.body[bk] = String(pp.body[bk]).trim();
+          const val = String(pp.body[bk] || '').trim();
+          if (isValidVal(val) && !isPlaceholderPrivateVal(val) && target.privateProfile.body[bk] !== val) {
+            target.privateProfile.body[bk] = val;
             changed = true;
           }
         }
@@ -7747,9 +8177,10 @@ export function mergePatchIntoData(
         target.appearance = [inc.body.face, inc.body.physique].filter(isValidVal).map(s => String(s).trim()).join('；');
         changed = true;
       }
-      for (const bk of ['breasts', 'hips', 'vagina', 'feet', 'penis']) {
-        if (isValidVal(inc.body[bk]) && !target.privateProfile.body[bk]) {
-          target.privateProfile.body[bk] = String(inc.body[bk]).trim();
+      for (const bk of ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']) {
+        const val = String(inc.body[bk] || '').trim();
+        if (isValidVal(val) && !isPlaceholderPrivateVal(val) && isPlaceholderPrivateVal(target.privateProfile.body[bk])) {
+          target.privateProfile.body[bk] = val;
           changed = true;
         }
       }
@@ -7851,6 +8282,10 @@ export function mergePatchIntoData(
       if (!b || (!b.targetName && !b.targetId)) continue;
       let tName = String(b.targetName || '').trim();
       if (next.ignoredNames[tName] === 'card_hero') tName = userName;
+      if (!target.isUser && (b.targetId === 'user' || /^(?:user|you|{{user}}|<user>|你|玩家|主角)$/i.test(tName))) {
+        tName = userName;
+      }
+      if (target.isUser && (b.targetId === 'user' || isGenericUserPlaceholder(tName))) continue;
       if (tName === target.name) continue;
       if (tName && tName !== userName && isInvalidCharName(tName, cardName)) continue;
 
