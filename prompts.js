@@ -1,4 +1,4 @@
-// prompts.js — v2.1.0 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.1.1 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.1.0]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.1.1]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -110,7 +110,7 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
       "background": "背景故事",
       "relationsSummary": "关系概述",
       "fatefulEncounters": [
-        { "targetName": "{{user}}", "scene": "雨夜客栈屋檐下避雨初遇", "roast": "当时觉得这人浑身湿透还死要面子，简直是个呆子。" }
+        { "targetName": "主角真实姓名（严禁写未知或User）", "scene": "雨夜客栈屋檐下避雨初遇", "roast": "当时觉得这人浑身湿透还死要面子，简直是个呆子。" }
       ],
       "privateProfile": {
         "partners": [
@@ -127,9 +127,9 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
             "abilityRoast": "对房事能力的吐槽"
           }
         ],
-        "preferences": "NSFW 隐秘性癖与情欲偏好（必填，禁留空/禁写清水习惯）",
-        "weaknesses": "NSFW 身体敏感带与情欲破防弱点（必填，禁留空/禁写未公开）",
-        "scent": "NSFW 私密体香与情动气息（必填，禁留空）",
+        "preferences": "NSFW性癖与亲密偏好（严禁留空或填喜欢安静等日常词）",
+        "weaknesses": "私密弱点",
+        "scent": "私密体香",
         "body": { "nakedFull": "", "breasts": "", "nipples": "", "hips": "", "vagina": "", "anus": "", "feet": "" }
       },
       "inventory": {
@@ -176,24 +176,25 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
 核心规则：
 1. **只输出纯 JSON**，绝不输出多余解释、注释或尾逗号。
 2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色（含 id: "user" 的主角），绝不输出角色卡标题、版本号、面板名、小队名、载具名或未出场简介人物。
-3. **人设主角唯一优先（严禁输出 User / 未知 / 冲突双主角）**：id: "user" 永远以【{{user}} 人设预设】的真实姓名为唯一主角（绝不写成 "User"、"user" 或 "未知"）。若角色卡/状态栏自带另一位不同名默认主角，必须直接舍弃剔除；全员对主角的 `bonds[].targetName` 与 `fatefulEncounters[].targetName` 必须统一填写主角真实姓名，同一对象与场景只保留 1 条初遇记录（以 {{user}} 人设视角为准，严禁把两套冲突主角的初遇同时塞进来）。
+3. **人设主角唯一优先（严禁双主角冲突 / 严禁写 "User" 或 "未知"）**：id: "user" 永远以【{{user}} 人设预设】的真实姓名为唯一主角。**严禁把「酒馆人设预设」与「角色卡自带默认主角」当成两个人同时写入，也严禁在 name / bonds[].targetName / fatefulEncounters[].targetName 中写 "User"、"user"、"你" 或 "未知"！** 若角色卡/状态栏自带另一位不同名默认主角，直接舍弃剔除；所有 NPC 对其好感、关系与初遇邂逅统一合并改记为指向【唯一主角】的真实姓名。
 4. **性别严禁瞎猜**：未明确提及性别时必须填 ""，严禁默认填“女”。
 5. **严禁原文堆砌与错位**：禁止把整段含【基础信息】的人设原文塞进 background；禁止把作者文风要求塞进 personality。
 6. **正面档案字段（已剔除正面身体档案）**：
    - innerThoughts：此刻心里话；mentalState：当前心理状态。
    - powerSystem：有超凡力量填 mode: "supernatural"（含 systemName、currentLevel、summary 及关键突破节点 milestones: [{time, stage, note}]）；无超凡力量世界观填 mode: "wealth"（记录财富概况与资产关键节点）。
    - appearance：整体外形，同时包含五官模样与**穿着状态下的身材体格**。
-   - fatefulEncounters：精简记录与其他角色初次认识的情景（scene）及第一人称吐槽（roast）。`targetName` 必须填写明确人名（对主角直接填主角真实姓名，严禁留空或填 "未知" / "User"），同一 `(targetName, scene)` 只留 1 条，不重复录入。
-7. **背面私密档案（privateProfile · 全量 NSFW 强制补全铁律）**：
-   - `partners`（私密对象与行房记录）：**仅实际发生过性关系才收录**，无则填 `[]`（严禁虚构不存在的性经历）。若角色已婚/夫妻且未明确不行房事，须登记配偶；婚前发生过关系的前任一并登记。`relationType` 仅限：`夫妻 | 情侣 | 炮友 | 强迫`。每条含 `name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast`。**行房次数 `count` 必须为明确阿拉伯数字正整数**（如 `"1次"`、`"6次"`、`"14次"`），严禁写「约/大约/左右/数次/多次/几次/若干次」等模糊词。
-   - **除 `partners` 外，以下所有字段全部必须自动补全为成人向 NSFW / 情欲感官与私密生理描写，严禁留空、严禁写「未公开 / 暂无 / 未知 / 保密 / 略」或敷衍短词（如仅写“发育良好”），也严禁用纯清水生活习惯（如“喜欢安静/晕血”）冒充！** 原设定已写明的按原设定扩展细化；原设定未写明的由 AI 结合角色年龄、性别、体型、职业、性格与世界观合理原创补全：
-     * `preferences`：隐秘性癖与情欲偏好（喜欢的体位、挑逗方式、掌控/服从倾向、前戏与氛围癖好等）。
-     * `weaknesses`：私密敏感带与情欲弱点（最怕被触碰/亲吻/刺激的部位、情动破防点、失控时的生理与心理反应等）。
-     * `scent`：私密体香与情动气味（颈窝/胸口/贴身衣物/私处与汗液交织的官能气息描写）。
-     * `body` 部位按性别**逐项完整补全**（具象刻画形态、尺寸/罩杯、肤质色泽、毛发修剪、触感弹性与情动反应）：
-       - 女：`nakedFull`（全裸体态与肌肤感官）、`breasts`（胸部罩杯/形态/软弹触感）、`nipples`（乳头乳晕色泽/大小/敏感挺立反应）、`hips`（腰臀胯线条/蜜桃臀肉感弹性）、`vagina`（阴阜毛发/花唇色泽/紧致度/爱液湿润与高潮反应）、`anus`（后庭色泽/褶皱紧致度/开发与敏感度）、`feet`（足型尺码/足弓趾甲/脚踝足底敏感与恋足细节）
-       - 男：`nakedFull`（全裸体态与肌肉线条）、`penis`（常态与勃起尺寸/粗细形态/色泽包皮/龟头敏感与持久度）、`scrotum`（阴囊形态/肤质紧实度/毛发与情动收缩）
-       - 扶她/其他：按实际性别特征补全全部对应部位
+   - fatefulEncounters：精简记录与其他真实角色初次认识的情景（scene）及第一人称吐槽（roast）。**同一对象（尤其主角）严格只保留 1 条初遇记录，targetName 必须为真实姓名，严禁输出 targetName 为「未知 / User」或同一场初遇重复写两条！**
+7. **背面私密档案（privateProfile · 私密档案全量NSFW补全铁律）**：
+   - **唯一例外 \`partners\`（私密对象与行房记录）**：**必须实际发生过性关系才收录**；若无则填 \`[]\`，严禁编造虚假性经历。若角色为已婚/夫妻且未明确不行房事，须登记配偶姓名；婚前发生过关系的前任一并登记。relationType 仅限 \`夫妻 | 情侣 | 炮友 | 强迫\`。每条含：name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast。**行房次数 \`count\` 必须为明确阿拉伯数字正整数（如 \`"1次"\`、\`"6次"\`、\`"14次"\`），严禁模糊词**。
+   - **⚠️ 其余全部栏位强制自动补全且必须为 NSFW 成人向描写（绝不留空！）**：除 \`partners\` 外，\`preferences\`、\`weaknesses\`、\`scent\` 以及对应性别的全部 \`body\` 部位**必须全部输出在 \`privateProfile\` 对象内（勿塞进顶层旧 \`body\`）**。设定/正文已有描述的**照设定扩展细化**；设定未提及的**必须由 AI 结合角色身份、年龄、体型、性格与职业自主合理原创补全**！**严禁留空，严禁填「未公开 / 保密 / 暂无 / 未知 / 略 / 发育良好 / 正常」等敷衍占位词，严禁拿“喜欢安静 / 无菌环境 / 晕血 / SAN值暴跌”等非性向 SFW 日常设定凑数！**
+   - **隐秘特质（全部 NSFW 成人向）**：
+     * \`preferences\`：性癖、情欲幻想、偏爱的亲密体位/前戏/挑逗方式或支配/臣服倾向。
+     * \`weaknesses\`：最易动情的身体敏感带、被触碰/亲吻/刺激时的失控生理反应与情欲软肋。
+     * \`scent\`：贴身私密体香、肌肤/发丝/汗液与动情时散发的荷尔蒙气息（可融合职业环境余韵）。
+   - **\`privateProfile.body\` 部位按性别全部补全（NSFW 感官细节，含形态/色泽/质感/敏感反应）**：
+     * 女：\`nakedFull\`（全裸体态比例、肤质、腰臀胸腿曲线与视觉诱惑）, \`breasts\`（罩杯形态、挺翘弹性、乳肉质感）, \`nipples\`（乳晕大小色泽、乳头形态与充血挺立反应）, \`hips\`（臀型肉感、大腿根弹性与弧度）, \`vagina\`（阴毛修剪、花唇色泽形态、紧致度与爱液湿润反应）, \`anus\`（后庭色泽紧致度、褶皱与敏感收缩反应）, \`feet\`（尺码足型、足弓脚趾、趾甲肌肤与足底敏感度）
+     * 男：\`nakedFull\`（全裸体格肌肉、肤色线条与毛发分布）, \`penis\`（疲软与勃起尺寸形态、包皮/龟头色泽硬度与敏感点）, \`scrotum\`（阴囊紧致垂坠度、毛发与触碰反应）
+     * 扶她/其他：按实际性征补全以上全部对应部位
 8. **思维链优先**：若含 <思维链>，优先用于提取 innerThoughts、mentalState、bonds[].comment 与 privateProfile.partners[].psychology / abilityRoast。
 9. **随身名录五分类与穿着服饰铁律（严禁偷懒）**：user_only 仅填 user 的 inventory；all 填所有目标角色的 inventory（五个独立栏目：clothing 穿着服饰 / equipment 武器装备 / items 随身物品 / props 特殊道具 / skills 持有技能；刀剑枪械铠甲护具暗器请归入 equipment）。
    - **物品 / 道具 / 技能严苛准入铁律（严禁从正文或人设纯文本抓取入库）**：\`items\` / \`props\` / \`skills\` 仅以【实时状态栏变量】为准（本引擎已自动拦截正文侧写入 \`items\`/\`props\`/\`skills\`），**绝不可**把正文顺口提及的物件、场景摆设塞进物品栏，也**绝不可**把体质体能、性格特点（如“口风严密”）、生活小动作/普通运动（如“长跑”“单手剥鸡蛋极快”）或弱点痛点（如“弱点：身高是绝对痛点”）当成技能写入 \`skills\`！这些描述请正确归入 \`appearance\`、\`personality\`、\`background\` 或 \`privateProfile.weaknesses\`。
@@ -471,8 +472,8 @@ export function buildCompactGrimoireRulePrompt({
     `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持；items/props/skills 严禁从正文随口抓取，skills 仅录明确技能/功法/专业技艺/天赋（体能/性格/习惯/弱点分别归入外形、性格、背景或私密弱点）。`,
     `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
     includePrivate
-      ? `4. privateProfile.partners 仅录实际发生过性关系者（relationType: 夫妻|情侣|炮友|强迫），count 必须为精确正整数（如"6次"）。其余 preferences/weaknesses/scent 及按性别对应的 body 全部位须为完整 NSFW 情欲与私密生理描写（设定有则扩展，无则合理补全，禁留空/禁写"未公开/暂无"）。`
-      : `4. 若剧情发生实质亲密关系，可补写 privateProfile.partners（count 须为精确正整数如"1次"）；新角色建档时如补写 privateProfile 其余栏位，须为完整 NSFW 描写且禁填"未公开"。`,
+      ? `4. privateProfile.partners 仅录实际发生过性关系者（count 须精确正整数如"6次"）；其余 preferences/weaknesses/scent 及按性别对应的 body 全部位须为 NSFW 成人向描写，设定有则扩展、无则补全，严禁留空或写"未公开/暂无"及日常 SFW 词。`
+      : `4. 若剧情发生实质亲密关系，补写 privateProfile.partners（count 须精确正整数如"1次"）；新建档角色请同时按 NSFW 补全 privateProfile 的隐秘特质与身体部位（勿留空/未公开）。`,
     emotionEnabled ? `5. 情感规则已启用：破好感锁时在对应 bonds[] 加 "unlockLocks":[锁值]；既有亲友/补录首记加 "isBaseline":true 或 "lateRegistered":true（⚠️夫妻/恋人等名分≠必然高好感，须结合背景）。` : '',
     extra ? `${emotionEnabled ? 6 : 5}. 补充要求：${extra}` : '',
   ].filter(Boolean).join('\n');
@@ -530,56 +531,60 @@ export function buildAutoClothingPrompt({ character, worldHint = '', missingLabe
 
 
 // =========================================================================
-// 自动补全私密档案 NSFW 设定提示词（除 partners 外全量补全 · v2.1.0）
+// 自动补全背面私密档案 NSFW 提示词（v2.1.0 · 除 partners 外全量补全，绝不留空）
 // =========================================================================
 
-export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missingLabels = [], existingPrivate = null }) {
+export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missingFields = [], existingPrivate = {} }) {
   const gender = character?.gender || '未知';
-  const isFemale = gender === '女';
   const isMale = gender === '男';
-  const bodyKeys = isMale
-    ? ['nakedFull', 'penis', 'scrotum']
-    : (isFemale
-        ? ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet']
-        : ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']);
+  const isFuta = gender === '扶她';
+  const bodyKeys = isFuta
+    ? ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet', 'penis', 'scrotum']
+    : isMale
+      ? ['nakedFull', 'penis', 'scrotum']
+      : ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet'];
 
-  const bodySchema = bodyKeys.map(k => `    "${k}": "具体细腻的 NSFW 生理形态、色泽、触感与敏感反应描写（35~85字）"`).join(',\n');
-  const ep = existingPrivate || character?.privateProfile || {};
-  const eb = ep.body || {};
-  const existLines = [
-    ep.preferences ? `- 已有隐秘偏好：${ep.preferences}` : '- 隐秘偏好：（空/待重写为NSFW）',
-    ep.weaknesses ? `- 已有私密弱点：${ep.weaknesses}` : '- 私密弱点：（空/待重写为NSFW）',
-    ep.scent ? `- 已有私密体香：${ep.scent}` : '- 私密体香：（空/待重写为NSFW）',
-    ...bodyKeys.map(k => eb[k] ? `- 已有 body.${k}：${eb[k]}` : `- body.${k}：（空）`),
-  ].join('\n');
+  const bodySchemaHint = bodyKeys.map(k => `"${k}": "细腻NSFW描写"`).join(', ');
+  const needHint = missingFields.length
+    ? `本次必须补齐/改写为 NSFW 的空缺或敷衍栏位：${missingFields.join('、')}。`
+    : '请检查并按 NSFW 成人向标准完整补全/扩展该角色的隐秘特质与全部私密身体部位。';
 
-  const systemPrompt = `你是「星辉典籍」成人向角色私密档案设定师。
-请严格依据角色的性别、年龄、体型、职业、性格、背景与世界观，为该角色**完整补全并扩写 ` + '`' + `privateProfile` + '`' + ` 的全部 NSFW 栏位（绝不涉及或修改 ` + '`' + `partners` + '`' + ` 行房对象列表）**。
+  const systemPrompt = `你是「星辉典籍」成人向角色私密档案设定师（纯虚构文学创作 / RPG 角色卡档案）。
+请严格结合角色的世界观、职业身份、年龄、性别、体型外形与性格反差，补全或扩展该角色的**背面私密档案（privateProfile）**。
 
-硬性要求：
-1. **全部必须是成年人向 NSFW / 情欲感官与私密生理描写**，贴合该角色人设与职业特征（例如：禁欲系医护/精英在情动时的反差、健身/战斗系的紧致肌理等）。
-2. **设定已有则照设定扩写深化；设定没有或原内容过于清水/敷衍（如“无菌环境”“晕血”“发育良好”“未公开”）的，必须由你改写或原创补全，严禁留空！**
-3. 严禁输出任何「未公开 / 暂无 / 未知 / 保密 / 隐私 / 略 / 发育良好」等占位敷衍词。
-4. 只输出合法纯 JSON，无解释文字、无注释、无尾逗号：
+铁律：
+1. **只输出纯 JSON**，绝不输出解释、拒绝词、注释或尾逗号。
+2. **绝不修改或编造 partners（行房经历）**：本次不要输出 partners 字段。
+3. **100% NSFW 成人向描写**：
+   - \`preferences\`：隐秘性癖、情欲幻想、偏爱的挑逗/前戏/体位或支配/臣服心理（严禁写“喜欢安静/无菌环境/看书”等日常词）。
+   - \`weaknesses\`：高度敏感带、被抚触/亲吻/刺激时的失控生理与心理反应（严禁写“晕血/怕黑/SAN值”等非性向词）。
+   - \`scent\`：贴身私密体香、肌肤余温、汗液与情动时散发的荷尔蒙气息（可融合职业气味形成反差）。
+   - \`body\` 各部位：写出具体的形态、大小/比例、色泽、肤质手感、毛发/细节与受刺激时的充血/湿润/收缩等感官反应（每项约 28~65 字，生动贴合人设）。
+4. **设定优先 + 缺失自补 + 严禁留空**：原档案中已有具体 NSFW 描写的请保留核心并自然扩写润色；原档案为空、过短敷衍（如“发育良好”“身形纤细”）、为占位词（如“未公开”“暂无”“未知”）或为非性向日常词的，**必须直接原创补全/改写为贴合人设的 NSFW 描写**，所有必需栏位**绝不留空**！
+
+输出 JSON 结构：
 {
-  "preferences": "NSFW 隐秘性癖与情欲偏好（体位/挑逗方式/掌控或服从倾向/反差癖好，35~85字）",
-  "weaknesses": "NSFW 私密敏感带与情欲破防弱点（最敏感部位与失控反应，35~85字）",
-  "scent": "NSFW 私密体香与情动气息（肌肤/贴身处/汗液与情欲交织气味，25~65字）",
-  "body": {
-${bodySchema}
-  }
+  "preferences": "NSFW性癖与亲密偏好",
+  "weaknesses": "NSFW敏感带与情欲弱点",
+  "scent": "贴身私密体香与情动气息",
+  "body": { ${bodySchemaHint} }
 }`;
 
   const userPrompt = [
-    `【角色】：${character?.name || '角色'}（性别：${gender}，年龄：${character?.age || '未知'}，身高：${character?.height || '未知'}，种族：${character?.race || '人类'}，身份：${character?.title || '无'}）`,
+    worldHint ? `【世界观与背景参考】：${worldHint}` : '',
+    `【角色基础信息】：姓名「${character?.name || '角色'}」｜性别：${gender}｜年龄：${character?.age || '未知'}｜身高：${character?.height || '未知'}｜种族：${character?.race || '人类'}｜身份：${character?.title || '未知'}`,
     character?.personality ? `【性格】：${character.personality}` : '',
-    character?.appearance ? `【外形参考】：${String(character.appearance).slice(0, 220)}` : '',
-    character?.outfit ? `【当前着装参考】：${String(character.outfit).slice(0, 140)}` : '',
-    character?.background ? `【背景参考】：${String(character.background).slice(0, 260)}` : '',
-    worldHint ? `【世界观 / 场景参考】：${String(worldHint).slice(0, 320)}` : '',
-    `【当前已有私密档案（如有清水/过短/未公开项请一并扩写补全为完整 NSFW）】：\n${existLines}`,
-    missingLabels.length ? `【重点空缺或待改写栏位】：${missingLabels.join('、')}` : '请对全部栏位进行高质量 NSFW 扩写与补全。',
-    '请只输出纯 JSON。',
+    character?.appearance ? `【外形体格】：${character.appearance}` : '',
+    character?.outfit ? `【当前着装】：${character.outfit}` : '',
+    character?.background ? `【身世背景】：${String(character.background).slice(0, 320)}` : '',
+    `【当前已有私密档案（供保留扩写；占位词或日常SFW词请直接替换为NSFW）】：\n${JSON.stringify({
+      preferences: existingPrivate?.preferences || '',
+      weaknesses: existingPrivate?.weaknesses || '',
+      scent: existingPrivate?.scent || '',
+      body: existingPrivate?.body || {},
+    }, null, 2)}`,
+    needHint,
+    `请直接输出完整的纯 JSON。`,
   ].filter(Boolean).join('\n\n');
 
   return { systemPrompt, userPrompt, bodyKeys };
