@@ -1,4 +1,4 @@
-// data-engine.js — v2.3.2 引擎（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.3.3 引擎（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -77,8 +77,12 @@ import {
   DEFAULT_MVU_PROJECTOR,
   applyGrimoireProjectionToStatRoot,
   bindMvuVariableUpdateEndedHook,
+  buildMissingNpcPromptSnippet,
+  getLastProjectionUndoInfo,
+  getProjectionHistory,
   previewMvuProjection,
   runMvuProjection,
+  undoLastMvuProjection,
 } from './mvu-projector.js';
 import {
   clearConsoleLines,
@@ -168,8 +172,12 @@ export {
   DEFAULT_MVU_PROJECTOR,
   applyGrimoireProjectionToStatRoot,
   bindMvuVariableUpdateEndedHook,
+  buildMissingNpcPromptSnippet,
+  getLastProjectionUndoInfo,
+  getProjectionHistory,
   previewMvuProjection,
   runMvuProjection,
+  undoLastMvuProjection,
 };
 
 import {
@@ -912,8 +920,10 @@ export function hasNtrGreenCorners() {
 
 const UNEQUIPPED_TAG_RE = /^(未穿戴|已卸下|未装备|收纳|收纳中|备用|衣柜|闲置|库存|未穿)$/;
 const INNER_CLOTH_RE = /(贴身|内衣|文胸|胸罩|抹胸|裹胸|肚兜|内裤|平角|三角|丁字|四角|胖次|亵裤|真空|未穿内|bra|panties|briefs|boxers|underwear|lingerie)/i;
-const INNER_TOP_RE = /(贴身内衣|文胸|胸罩|抹胸|裹胸|肚兜|运动内衣|贴身衬衣|贴身背心|汗衫|打底内衣|内衬衣|未穿内衣|bra|bustier|bralette)/i;
-const INNER_BOT_RE = /(贴身内裤|内裤|平角|三角|丁字|四角|胖次|亵裤|安全裤|未穿内裤|panties|briefs|boxers|thong)/i;
+const INNER_TOP_RE = /(贴身内衣|文胸|胸罩|抹胸|裹胸|肚兜|运动内衣|未穿内衣|bra|bustier|bralette)/i;
+const BASE_TOP_RE = /(内搭|打底衫|打底衬衫|打底衬衣|打底t恤|打底背心|打底内衣|打底上衣|打底衣|吸汗背心|纯棉.*背心|白背心|黑背心|工字.*背心|速干背心|运动背心|紧身.*背心|吊带背心|贴身背心|贴身衬衣|内衬衣|汗衫|秋衣|保暖内衣|undershirt|tank.?top|base.?layer)/i;
+const OUTER_VEST_RE = /(战术背心|防弹背心|防刺背心|多功能背心|机能背心|反光背心|救生背心|摄影背心|钓鱼背心|工装背心|皮背心|牛仔背心|羽绒背心|针织背心|毛衣背心|西装背心|马甲|坎肩|tactical.?vest|vest)/i;
+const INNER_BOT_RE = /(贴身内裤|内裤|平角裤|平角|三角裤|三角|丁字裤|丁字|四角裤|四角|胖次|亵裤|安全裤|生理裤|衬裤|秋裤|少女短裤|女士短裤|纯棉.*打底短裤|打底短裤|未穿内裤|panties|briefs|boxers|thong|knickers)/i;
 const INNER_SET_RE = /(连体内衣|情趣连体|死库水|连体泳衣|bodysuit|teddy|swimsuit)/i;
 const SOCK_CLOTH_RE = /(袜|丝袜|过膝袜|及膝袜|大腿袜|长筒袜|中筒袜|短袜|连裤袜|船袜|渔网袜|堆堆袜|裸足|未穿袜|sock|stocking|tights)/i;
 const SHOE_CLOTH_RE = /(鞋|靴|高跟|拖鞋|凉鞋|草鞋|木屐|赤脚|未穿鞋|shoe|boot|heel|sandal|slipper)/i;
@@ -923,6 +933,7 @@ export const CLOTHING_SLOT_OPTIONS = [
   { id: 'auto',         label: '自动识别部位' },
   { id: 'outer',        label: '外套 / 披风' },
   { id: 'top',          label: '上衣' },
+  { id: 'base_top',     label: '内搭 / 打底上衣' },
   { id: 'bottom',       label: '下装 / 裤裙' },
   { id: 'fullbody',     label: '连身 / 长裙 / 睡袍' },
   { id: 'apron',        label: '围裙' },
@@ -954,6 +965,7 @@ export const EQUIPMENT_SLOT_OPTIONS = [
 const SLOT_LABELS = {
   outer: '外套',
   top: '上衣',
+  base_top: '内搭',
   bottom: '下装',
   fullbody: '连身',
   apron: '围裙',
@@ -994,10 +1006,14 @@ export function inferItemSlot(it, cat = 'clothing') {
   const full = `${tag} ${name} ${desc}`;
 
   if (cat === 'clothing') {
+    const idHint = String(it.id || '').toLowerCase();
     if (INNER_SET_RE.test(head)) return 'inner_set';
-    if (INNER_BOT_RE.test(head)) return 'inner_bottom';
+    if (INNER_BOT_RE.test(head) && !/(牛仔|工装|运动|休闲|西装|皮)短裤/.test(name)) return 'inner_bottom';
+    if (/短裤/.test(name) && !/(牛仔|工装|运动|休闲|皮)短裤/.test(name) && (/(panties|briefs|boxers|under)/.test(idHint) || /贴身|内裤|内穿|底裤/.test(`${tag} ${desc}`))) {
+      return 'inner_bottom';
+    }
     if (INNER_TOP_RE.test(head)) return 'inner_top';
-    if (/内衣|贴身/.test(tag) && !/裤/.test(name)) return 'inner_top';
+    if (/内衣|贴身/.test(tag) && !/裤/.test(name) && !BASE_TOP_RE.test(name)) return 'inner_top';
     if ((SOCK_CLOTH_RE.test(head) || (/过膝|长筒|渔网/.test(head) && !/裙|裤|靴|鞋|高跟|大衣|外套|风衣|袍|衣|衫|袖|手套/.test(name))) && !/靴|鞋|高跟|裙|大衣|外套|风衣|袍/.test(name) && (!/裤/.test(name) || /连裤袜|裤袜/.test(name))) return 'socks';
     if (SHOE_CLOTH_RE.test(head)) return 'shoes';
     if (SOCK_CLOTH_RE.test(head) && !/裙/.test(name)) return 'socks';
@@ -1008,16 +1024,26 @@ export function inferItemSlot(it, cat = 'clothing') {
     if (/(耳环|耳钉|戒指|手链|手镯|脚链|胸针|发带|发夹|发簪|眼镜|墨镜|腰链|吊坠|项链|饰品|配饰|ring|earring|bracelet|brooch)/i.test(head) && !/(裙|衣|裤|衫|袍|外套|风衣|大衣|披肩|大氅)/.test(name)) {
       return 'accessory';
     }
+    // 战术背心 / 防弹背心 / 马甲 / 坎肩 优先归入 outer，避免顶掉内搭背心
+    if (OUTER_VEST_RE.test(head)) return 'outer';
+    // 打底衫 / 打底衬衫 / 白背心 / 速干背心 / 工字背心 归入 base_top，与 outer / top / inner_top(文胸) 四层共存
+    if (BASE_TOP_RE.test(head) || (/内搭|打底/.test(tag) && !/裤|裙|袜/.test(name)) || (/背心/.test(name) && /打底|贴身|吸汗|内衬|内着/.test(desc))) {
+      return 'base_top';
+    }
+    // 半身长裙 / 过膝长裙 / 百褶长裙 / 高腰长裙 属于下装 bottom，不与上衣互斥
+    if (/(半身|过膝|及膝|高腰|百褶|包臀|伞|a字|鱼尾|直筒|牛仔|碎花半身).*长裙|过膝裙|及膝裙/i.test(name) && !/连衣|连身/.test(name)) {
+      return 'bottom';
+    }
     if (/(睡袍|浴袍|晨袍|连衣裙|连身|长裙|礼服|晚礼|旗袍|睡裙|居家裙|套裙|套装|和服|振袖|汉服|法袍|道袍|长袍|修女服|女仆装|制服裙|婚纱|连体|背带裤|背带裙|dress|gown|nightgown|kimono|robe)/i.test(head)) {
       return 'fullbody';
     }
-    if (/(外套|风衣|大衣|夹克|开衫|披风|大氅|斗篷|披肩|西装|羽绒服|棉服|冲锋衣|马甲|坎肩|常服外套|外袍|罩袍|coat|jacket|cloak|cape|cardigan|shawl|blazer|hoodie)/i.test(head)) {
+    if (/(外套|风衣|大衣|夹克|开衫|披风|大氅|斗篷|披肩|西装|羽绒服|棉服|冲锋衣|白大褂|大褂|常服外套|外袍|罩袍|coat|jacket|cloak|cape|cardigan|shawl|blazer)/i.test(head)) {
       return 'outer';
     }
     if (/(下装|裤|长裤|短裤|马裤|牛仔裤|西裤|运动裤|热裤|百褶裙|半身裙|短裙|迷你裙|包臀裙|伞裙|a字裙|裙裤|pants|trousers|shorts|jeans|skirt)/i.test(head)) {
       return 'bottom';
     }
-    if (/(上衣|衬衫|衬衣|毛衣|针织|卫衣|t恤|短袖|长袖|背心|吊带|罩衫|短衫|小衫|露脐|抹胸上衣|水手服上衣|shirt|blouse|sweater|top|tee)/i.test(head)) {
+    if (/(上衣|衬衫|衬衣|毛衣|针织|卫衣|t恤|短袖|长袖|背心|吊带|罩衫|短衫|小衫|露脐|抹胸上衣|水手服上衣|hoodie|shirt|blouse|sweater|top|tee)/i.test(head)) {
       return 'top';
     }
     if (/睡衣|居家服|寝衣/i.test(head)) return 'fullbody';
@@ -1355,7 +1381,7 @@ function groupWornState(c) {
   const wornCloth = (inv.clothing || []).filter(isItemEquipped);
   const wornEquip = (inv.equipment || []).filter(isItemEquipped);
   const g = {
-    outer: [], top: [], bottom: [], fullbody: [], apron: [],
+    outer: [], top: [], base_top: [], bottom: [], fullbody: [], apron: [],
     inner_top: [], inner_bottom: [], inner_set: [],
     socks: [], shoes: [], headwear: [], neckwear: [], gloves: [], accessory: [],
     weapon_2h: [], weapon_1h: [], offhand: [], ammo_hidden: [],
@@ -1375,7 +1401,7 @@ function groupWornState(c) {
   if (g.weapon_1h.length > 1) {
     g.weapon_1h.sort((a, b) => (Number(a.equippedAt) || 0) - (Number(b.equippedAt) || 0));
   }
-  g.hasSurface = !!(g.outer.length || g.top.length || g.bottom.length || g.fullbody.length || g.apron.length);
+  g.hasSurface = !!(g.outer.length || g.top.length || g.base_top.length || g.bottom.length || g.fullbody.length || g.apron.length);
   g.innerAll = [...g.inner_set, ...g.inner_top, ...g.inner_bottom];
   g.weaponsAll = [...g.weapon_2h, ...g.weapon_1h];
   g.armorAll = [...g.armor_body, ...g.armor_head, ...g.armor_wrist, ...g.armor_legs, ...g.armor_back];
@@ -1432,14 +1458,25 @@ export function composeOutfitProse(c, { variant = null, avoidText = '' } = {}) {
         if (st.apron.length) pieces.push(`腰间系着${fn(st.apron)}`);
       } else {
         if (st.outer.length && st.top.length) {
+          const baseHint = st.base_top.length ? `（里衬${fn(st.base_top)}）` : '';
           pieces.push(vIdx === 1
-            ? `${nm}上身以${fn(st.top)}打底，外搭${f(st.outer)}`
-            : `${pron}外罩${f(st.outer)}，内搭${f(st.top, vIdx === 0)}`);
+            ? `${nm}上身以${fn(st.top)}打底${baseHint}，外搭${f(st.outer)}`
+            : `${pron}外罩${f(st.outer)}，内搭${f(st.top, vIdx === 0)}${baseHint}`);
+        } else if (st.outer.length && st.base_top.length) {
+          pieces.push(vIdx === 1
+            ? `${nm}内穿${f(st.base_top, false)}，外罩${f(st.outer)}`
+            : `${pron}外罩${f(st.outer)}，内搭${f(st.base_top, vIdx === 0)}`);
         } else if (st.outer.length) {
           const underTop = st.inner_top.length ? `，内里贴身穿着${fn(st.inner_top)}` : '，内侧未套上衣';
           pieces.push(`${pron}身披${f(st.outer)}${underTop}`);
+        } else if (st.top.length && st.base_top.length) {
+          pieces.push(vIdx === 1
+            ? `${nm}上身穿着${f(st.top)}，内里以${fn(st.base_top)}打底`
+            : `${pron}上身穿着${f(st.top)}，内衬${fn(st.base_top)}`);
         } else if (st.top.length) {
           pieces.push(`${pron}上身穿着${f(st.top)}`);
+        } else if (st.base_top.length) {
+          pieces.push(`${pron}上身单穿着${f(st.base_top)}`);
         }
         if (st.apron.length) pieces.push(`身前系着${f(st.apron, vIdx === 2)}`);
         if (st.bottom.length) {
@@ -1473,7 +1510,7 @@ export function composeOutfitProse(c, { variant = null, avoidText = '' } = {}) {
 
     // 3. 贴身衣物层（当有外装时补充）
     if (st.hasSurface) {
-      const innerForLine = (!st.top.length && !st.fullbody.length && st.outer.length)
+      const innerForLine = (!st.top.length && !st.base_top.length && !st.fullbody.length && st.outer.length)
         ? [...st.inner_set, ...st.inner_bottom]
         : st.innerAll;
       if (innerForLine.length) {
@@ -3086,6 +3123,9 @@ export function loadSettings() {
     userBasicOnlyEmpty: mp.userBasicOnlyEmpty !== false,
     syncNpcBasic: mp.syncNpcBasic === true,
     syncOutfitText: mp.syncOutfitText === true,
+    syncDeathStatus: mp.syncDeathStatus === true,
+    customMappings: String(mp.customMappings || '').slice(0, 2000),
+    excludePaths: String(mp.excludePaths || '').slice(0, 1200),
   };
   // 规范化命名接口预设
   merged.apiPresets = (merged.apiPresets && typeof merged.apiPresets === 'object' && !Array.isArray(merged.apiPresets))
@@ -7077,25 +7117,38 @@ export function bindGrimoirePromptHooks(getState) {
 }
 
 /** 统一执行「典籍 → 原卡 stat_data」通用字段投影，并自动刷新 _processedMvuHashes 防自我重复触发 */
-export async function projectGrimoireToNativeMvu(data, settings, { force = false } = {}) {
+async function refreshProcessedMvuHashForData(data, ctx) {
+  if (!data || typeof data !== 'object' || !ctx) return;
+  const freshHost = await readAllHostVariables(ctx);
+  const freshRoot = getStatRoot(freshHost);
+  if (freshRoot && typeof freshRoot === 'object') {
+    const sStr = JSON.stringify(freshRoot, (k, v) => (v && typeof v === 'object' && v._cgMirror === true ? undefined : v));
+    if (sStr && sStr !== '{}') {
+      const h = `sd:${sStr.length}:${hashTextSeed(sStr)}`;
+      const prevH = Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes : [];
+      if (!prevH.includes(h)) data._processedMvuHashes = [...prevH, h].slice(-80);
+    }
+  }
+}
+
+export async function projectGrimoireToNativeMvu(data, settings, { force = false, allowedPaths = null } = {}) {
   const ctx = getSTContext();
   if (!ctx || isPreviewMode()) return { ok: false, reason: '预览模式无宿主变量', count: 0, report: null };
-  const refreshHash = async () => {
-    if (!data || typeof data !== 'object') return;
-    const freshHost = await readAllHostVariables(ctx);
-    const freshRoot = getStatRoot(freshHost);
-    if (freshRoot && typeof freshRoot === 'object') {
-      const sStr = JSON.stringify(freshRoot, (k, v) => (v && typeof v === 'object' && v._cgMirror === true ? undefined : v));
-      if (sStr && sStr !== '{}') {
-        const h = `sd:${sStr.length}:${hashTextSeed(sStr)}`;
-        const prevH = Array.isArray(data._processedMvuHashes) ? data._processedMvuHashes : [];
-        if (!prevH.includes(h)) data._processedMvuHashes = [...prevH, h].slice(-80);
-      }
-    }
-  };
-  const res = await runMvuProjection(data, settings, { force, hashUpdater: refreshHash });
+  const res = await runMvuProjection(data, settings, {
+    force,
+    allowedPaths,
+    hashUpdater: () => refreshProcessedMvuHashForData(data, ctx),
+  });
   if (res?.count > 0) EMOTION_RUNTIME_STATS.lastHostOverrideCount = res.count;
   return res;
+}
+
+export async function undoGrimoireMvuProjection(data) {
+  const ctx = getSTContext();
+  if (!ctx || isPreviewMode()) return { ok: false, count: 0, reason: '预览模式无宿主变量' };
+  return undoLastMvuProjection({
+    hashUpdater: () => refreshProcessedMvuHashForData(data, ctx),
+  });
 }
 
 export async function syncGrimoireToHostVars(data, settings, { force = false } = {}) {
@@ -7116,7 +7169,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.3.2',
+    version: '2.3.3',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,

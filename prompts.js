@@ -1,4 +1,4 @@
-// prompts.js — v2.3.2 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.3.3 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.2]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.3]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -201,7 +201,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
 9. **随身名录五分类与穿着服饰铁律（严禁偷懒）**：user_only 仅填 user 的 inventory；all 填所有目标角色的 inventory（五个独立栏目：clothing 穿着服饰 / equipment 武器装备 / items 随身物品 / props 特殊道具 / skills 持有技能；刀剑枪械铠甲护具暗器请归入 equipment）。
    - **物品 / 道具 / 技能严苛准入铁律（严禁从正文或人设纯文本抓取入库）**：\`items\` / \`props\` / \`skills\` 仅以【实时状态栏变量】为准（本引擎已自动拦截正文侧写入 \`items\`/\`props\`/\`skills\`），**绝不可**把正文顺口提及的物件、场景摆设塞进物品栏，也**绝不可**把体质体能、性格特点（如“口风严密”）、生活小动作/普通运动（如“长跑”“单手剥鸡蛋极快”）或弱点痛点（如“弱点：身高是绝对痛点”）当成技能写入 \`skills\`！这些描述请正确归入 \`appearance\`、\`personality\`、\`background\` 或 \`privateProfile.weaknesses\`。
    - **自动生成穿戴服饰铁律（未特别标注时必须自动补全）**：只要正文/角色卡**没有明确写明**角色处于全裸/赤裸/未着寸缕/刚脱光状态，且未特别标注穿着细节，**必须自动为该角色生成一整套符合世界观、时代、性别、年龄、身份与性格的合理穿戴服饰（全部 \`equipped: true\`）**，严禁把 \`inventory.clothing\` 留空！
-   - **逐件拆分（强制包含贴身内衣/内裤、鞋与袜）**：外套/上衣/下装（或连身裙/袍）逐件拆分；女性必填上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。若正文明确未穿才写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
+   - **逐件拆分（强制包含贴身内衣/内裤、鞋与袜）**：外套/上衣/下装（或连身裙/袍）逐件拆分；女性必填文胸/上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**内搭打底衫/白背心/速干背心/打底衬衫穿在里面时请保持 equipped: true（可填 slot: "base_top"），勿误标为 false**；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。若正文明确未穿才写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
 10. **羁绊星图与初始好感防误判**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
     - **防漏记补录**：若角色在上一楼或更早楼层已出场但尚未建档，**禁止机械归 0**，须回溯前文互动与历史状态栏累计推算当前应有好恶感，并在该条 bond 中标记 \`"lateRegistered": true\`。
     - **既有亲友基础好感（⚠️名分 ≠ 高好感）**：无交集的陌生初见角色初始 \`affinity: 0, hostility: 0\`；若背景设定本身是**亲人、朋友、青梅竹马、同门、挚友**等既有关系，按真实感情深浅赋予基础好感并标记 \`"isBaseline": true\`。**切记：夫妻、未婚夫妻、恋人、情侣、道侣等名分绝不等于必然高好感！** 若背景为联姻、契约婚姻、父母之命、强迫婚配、感情冷淡/破裂、分居冷战或利益利用，初始好感完全可以是 \`0~20\` 甚至伴随 \`20~80\` 恶感，必须严格结合角色背景判定。

@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.3.2（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.3.3（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -145,8 +145,12 @@ import {
   recordOffscreenEntry,
   DEFAULT_MVU_PROJECTOR,
   bindMvuVariableUpdateEndedHook,
+  buildMissingNpcPromptSnippet,
+  getLastProjectionUndoInfo,
+  getProjectionHistory,
   previewMvuProjection,
   projectGrimoireToNativeMvu,
+  undoGrimoireMvuProjection,
   runOffscreenActivitiesViaApi,
   linkIntimateMilestones,
   matchesCharSearch,
@@ -291,6 +295,13 @@ function centerActiveInScrollBar(bar, activeSel = '.is-active', { prevScrollLeft
   } else {
     run();
   }
+}
+
+
+const PIXEL_NEW_PATH_D = 'M0,0h1v5h-1zM1,1h1v1h-1zM2,2h1v1h-1zM3,0h1v5h-1zM5,0h4v1h-4zM5,1h1v3h-1zM6,2h2v1h-2zM5,4h4v1h-4zM10,0h1v5h-1zM11,3h1v1h-1zM12,2h1v1h-1zM13,3h1v1h-1zM14,0h1v5h-1z';
+function renderPixelNewBadge(title = '本轮有更新', extraCls = '') {
+  const cls = extraCls ? `cg-px-new ${extraCls}` : 'cg-px-new';
+  return `<span class="${cls}" role="img" aria-label="NEW" title="${esc(title)}"><svg class="cg-px-new-svg" viewBox="0 0 16 6" shape-rendering="crispEdges" aria-hidden="true"><path class="cg-px-new-sh" transform="translate(1,1)" d="${PIXEL_NEW_PATH_D}"/><path class="cg-px-new-fg" d="${PIXEL_NEW_PATH_D}"/></svg></span>`;
 }
 
 function showToast(msg, isError = false, duration = 2400) {
@@ -696,7 +707,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.3.2</b>
+        <b>星辉典籍 · MVU通用记录册 v2.3.3</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -2415,7 +2426,7 @@ class ChronicleGrimoireApp {
   // =========================================================================
 
   // =========================================================================
-  // TAB 1.5: ☰ 角色名册（全员列表 · 后台行动动态 · 死亡置灰管理 · v2.3.0）
+  // TAB 1.5: ☰ 角色名册（精致分组卡片 · 仪表统计 · 迷你好恶感条 · 幕后情报笺 · 死亡置灰 · v2.3.3）
   // =========================================================================
   _renderRosterTab(container) {
     if (this._isStandbyState()) { this._renderStandbyPane(container, '角色名册'); return; }
@@ -2425,144 +2436,255 @@ class ChronicleGrimoireApp {
     const q = this.rosterSearch || '';
     const f = this.rosterFilter || 'all';
 
+    // 若当前选中的分组已清空（如最后一位已故角色复活），平滑回落到 all
+    if ((f === 'archived' && counts.archived === 0) || (f === 'dead' && counts.dead === 0)) {
+      this.rosterFilter = 'all';
+    }
+    const activeFilter = this.rosterFilter || 'all';
+
     const list = all.filter((c) => {
       if (!c) return false;
       if (!matchesCharSearch(c, q)) return false;
       const st = classifyCharacterPresence(c, pCtx);
-      if (f === 'active') return st === 'active';
-      if (f === 'away') return st === 'away';
-      if (f === 'archived') return st === 'archived';
-      if (f === 'dead') return st === 'dead';
+      if (activeFilter === 'active') return st === 'active';
+      if (activeFilter === 'away') return st === 'away';
+      if (activeFilter === 'archived') return st === 'archived';
+      if (activeFilter === 'dead') return st === 'dead';
       return true;
     });
 
-    // 排序：主角置顶 → 在场 → 暂离 → 归档 → 已故置灰沉底
-    const rank = (st, c) => (c.isUser || c.id === 'user') ? 0 : (st === 'active' ? 1 : (st === 'away' ? 2 : (st === 'archived' ? 3 : 4)));
-    const sorted = list
-      .map((c, i) => ({ c, i, st: classifyCharacterPresence(c, pCtx) }))
-      .sort((a, b) => (rank(a.st, a.c) - rank(b.st, b.c)) || (a.i - b.i));
-
-    const userName = all.find(c => c?.isUser || c?.id === 'user')?.name || '';
+    const userChar = all.find(c => c?.isUser || c?.id === 'user') || null;
+    const userName = userChar?.name || '';
     const hasApi = isSubApiReady(this.settings) || isMainApiUnlocked(this.settings);
 
-    const renderRow = ({ c, st }) => {
+    const renderCard = ({ c, st }) => {
+      const isU = !!(c.isUser || c.id === 'user');
       const dead = st === 'dead';
       const arch = st === 'archived';
       const away = st === 'away';
+      const roleKey = isU ? 'user' : st;
       const mono = (c.name || '?').slice(0, 1);
       const os = normalizeOffscreenState(c.offscreen);
       const cd = this.lastSyncDiff?.chars?.[c.id];
-      const diffTag = cd ? `<span class="cg-diff-art-new${cd.isNew ? ' is-added' : ''}" title="${cd.isNew ? '本轮新登场' : '本轮有更新'}">new</span>` : '';
-      const toU = !c.isUser ? (c.bonds || []).find(b => b && (b.targetId === 'user' || (userName && b.targetName === userName))) : null;
-      const badgeHtml = c.isUser
-        ? '<span class="cg-roster-badge is-user">✦ 主角</span>'
-        : dead
-          ? '<span class="cg-roster-badge is-dead">⚰ 已故</span>'
-          : arch
-            ? '<span class="cg-roster-badge is-arch">📦 归档</span>'
-            : away
-              ? '<span class="cg-roster-badge is-away">○ 暂离 · 幕后</span>'
-              : '<span class="cg-roster-badge is-live">● 在场</span>';
+      const diffTag = cd ? renderPixelNewBadge(cd.isNew ? '本轮新登场' : '本轮有更新', `is-roster${cd.isNew ? ' is-added' : ''}`) : '';
 
-      const bodyBlock = dead
+      // 优先显示 NPC -> 主角 好恶感；若无则回退 主角 -> NPC
+      let bondToU = null;
+      let bondDirHint = '';
+      if (!isU) {
+        bondToU = (c.bonds || []).find(b => b && (b.targetId === 'user' || (userName && b.targetName === userName))) || null;
+        if (!bondToU && userChar && Array.isArray(userChar.bonds)) {
+          bondToU = userChar.bonds.find(b => b && ((b.targetId && b.targetId === c.id) || b.targetName === c.name)) || null;
+          if (bondToU) bondDirHint = '单向';
+        }
+      }
+
+      const statusLabel = isU
+        ? '✦ 主角'
+        : dead
+          ? '⚰ 已故'
+          : arch
+            ? '📦 归档'
+            : away
+              ? '○ 暂离'
+              : '● 在场';
+
+      const metaBits = [
+        c.title || (isU ? '唯一主角' : ''),
+        c.gender,
+        c.age,
+        c.race && c.race !== '人类' ? c.race : '',
+        c.powerSystem?.currentLevel,
+      ].filter(Boolean);
+
+      const aff = bondToU ? Math.min(100, Math.max(0, Math.round(Number(bondToU.affinity) || 0))) : 0;
+      const hos = bondToU ? Math.min(100, Math.max(0, Math.round(Number(bondToU.hostility) || 0))) : 0;
+      const bondStripHtml = (!isU && bondToU) ? `
+        <div class="cg-rcard-bond" data-rjmp-star="${esc(c.id)}" title="点击前往羁绊星图查看详情">
+          <div class="cg-rcard-bond-top">
+            <span class="cg-rcard-rel">${esc(bondToU.relation || '相识')}${bondDirHint ? ` <em>(${bondDirHint})</em>` : ''}</span>
+            <span class="cg-rcard-nums">
+              <span class="is-aff">♥ ${aff}</span>
+              ${hos > 0 ? `<span class="is-hos">⚡ ${hos}</span>` : ''}
+            </span>
+          </div>
+          <div class="cg-rcard-bars">
+            <div class="cg-rcard-bar-track"><div class="cg-rcard-bar-aff" style="width:${aff}%"></div></div>
+            ${hos > 0 ? `<div class="cg-rcard-bar-track is-hos-track"><div class="cg-rcard-bar-hos" style="width:${hos}%"></div></div>` : ''}
+          </div>
+        </div>
+      ` : '';
+
+      const bodyHtml = dead
         ? `
-          <div class="cg-roster-dead-info">
-            ${c.deathTime ? `<span>时间：${esc(c.deathTime)}</span>` : ''}
-            <span>${c.deathCause ? `死因：${esc(c.deathCause)}` : '已标记死亡（档案与日记完整保留，不参与活跃注入）'}</span>
+          <div class="cg-rcard-memorial">
+            <div class="cg-rcard-mem-row">
+              <span class="cg-rcard-mem-icon">✝</span>
+              <div class="cg-rcard-mem-txt">
+                ${c.deathTime ? `<div class="cg-rcard-mem-time">${esc(c.deathTime)}</div>` : ''}
+                <div>${c.deathCause ? esc(c.deathCause) : '已确认殒命 · 档案与日记永久封存'}</div>
+              </div>
+            </div>
           </div>
         `
-        : c.isUser
-          ? `<div class="cg-roster-brief">${c.mentalState ? esc(c.mentalState) : (c.innerThoughts ? `「${esc(c.innerThoughts)}」` : '<span class="cg-empty-text">暂无近期心理记录</span>')}</div>`
-          : (away || arch)
-            ? `
-              <div class="cg-roster-offscreen">
-                <div class="cg-roster-os-row">
-                  <span class="cg-roster-os-loc">📍 ${esc(os.location || '去向未知')}</span>
-                  ${os.updatedAt ? `<span class="cg-roster-os-time">更新于 ${esc(formatDateTime(new Date(os.updatedAt)).slice(5))}</span>` : ''}
-                </div>
-                <div class="cg-roster-os-act">
-                  ${os.activity ? `🎭 ${esc(os.activity)}` : '<span class="cg-empty-text">暂无后台行动记录（可点右侧 ↻ 推演或 ✎ 手动填写）</span>'}
-                </div>
-                ${os.goal ? `<div class="cg-roster-os-goal">🎯 打算：${esc(os.goal)}</div>` : ''}
-                ${os.history.length > 1 ? `
-                  <details class="cg-roster-os-hist">
-                    <summary>📜 后台轨迹（${os.history.length} 条）</summary>
-                    <div class="cg-bond-tl-list">
-                      ${os.history.slice().reverse().map(h => `
-                        <div class="cg-bond-tl-row">
-                          <span class="cg-bond-tl-time">${h.floor > 0 ? `#${h.floor}` : esc(formatDateTime(new Date(h.at)).slice(5))}${h.location ? ` · ${esc(h.location)}` : ''}</span>
-                          <span>${esc(h.text)}</span>
-                        </div>
-                      `).join('')}
-                    </div>
-                  </details>
-                ` : ''}
+        : (away || arch)
+          ? `
+            <div class="cg-rcard-slip">
+              <div class="cg-rcard-slip-head">
+                <span class="cg-rcard-loc-tag">📍 ${esc(os.location || '去向未明')}</span>
+                ${os.updatedAt ? `<span class="cg-rcard-slip-time">${esc(formatDateTime(new Date(os.updatedAt)).slice(5))}</span>` : '<span class="cg-rcard-slip-time">幕后</span>'}
               </div>
-            `
-            : `
-              <div class="cg-roster-brief">
-                ${c.mentalState ? esc(c.mentalState) : (c.innerThoughts ? `「${esc(c.innerThoughts)}」` : (c.personality ? esc(String(c.personality).slice(0, 68)) : '<span class="cg-empty-text">当前在场</span>'))}
+              <div class="cg-rcard-slip-act">
+                ${os.activity ? `「${esc(os.activity)}」` : '<span class="cg-empty-text">暂无后台行动记录，点下方 ↻ 推演或 ✎ 手填</span>'}
               </div>
-              ${(os.location || os.activity) ? `<div class="cg-roster-os-mini">上次幕后：${os.location ? `[${esc(os.location)}] ` : ''}${esc(os.activity)}</div>` : ''}
-            `;
+              ${os.goal ? `<div class="cg-rcard-slip-goal"><span>🎯</span><span>${esc(os.goal)}</span></div>` : ''}
+              ${os.history.length > 1 ? `
+                <details class="cg-roster-os-hist">
+                  <summary>📜 后台轨迹（${os.history.length} 条）</summary>
+                  <div class="cg-bond-tl-list">
+                    ${os.history.slice().reverse().map(h => `
+                      <div class="cg-bond-tl-row">
+                        <span class="cg-bond-tl-time">${h.floor > 0 ? `#${h.floor}` : esc(formatDateTime(new Date(h.at)).slice(5))}${h.location ? ` · ${esc(h.location)}` : ''}</span>
+                        <span>${esc(h.text)}</span>
+                      </div>
+                    `).join('')}
+                  </div>
+                </details>
+              ` : ''}
+            </div>
+          `
+          : `
+            <div class="cg-rcard-quote">
+              ${c.innerThoughts
+                ? `<span class="cg-rcard-qmark">“</span>${esc(String(c.innerThoughts).slice(0, 74))}${String(c.innerThoughts).length > 74 ? '…' : ''}<span class="cg-rcard-qmark">”</span>`
+                : (c.mentalState
+                    ? esc(String(c.mentalState).slice(0, 82))
+                    : (c.personality ? esc(String(c.personality).slice(0, 72)) : '<span class="cg-empty-text">当前在场 · 暂无心声</span>'))}
+            </div>
+            ${!isU && (os.location || os.activity) ? `<div class="cg-rcard-last-os">上次幕后：${os.location ? `[${esc(os.location)}] ` : ''}${esc(os.activity)}</div>` : ''}
+          `;
+
+      const clothWorn = (c.inventory?.clothing || []).filter(isItemEquipped).length;
+      const diaryCount = (c.diaries || []).length;
 
       return `
-        <article class="cg-roster-card is-${st}" data-rcid="${esc(c.id)}">
-          <div class="cg-roster-card-top">
-            <div class="cg-roster-who" data-rjmp-archive="${esc(c.id)}" title="点击查看完整纸卡档案">
-              <div class="cg-bond-who-avatar cg-roster-av${dead ? ' is-dead-av' : ''}">${c.avatar ? buildMediaImgAttrs(c.avatar, c.name) : esc(mono)}</div>
-              <div class="cg-roster-meta">
-                <div class="cg-roster-name-row">
-                  <span class="cg-roster-name${dead ? ' is-dead-name' : ''}">${esc(c.name)}</span>
-                  ${badgeHtml}
+        <article class="cg-rcard is-role-${roleKey}" data-rcid="${esc(c.id)}">
+          <div class="cg-rcard-rail" aria-hidden="true"></div>
+          <div class="cg-rcard-inner">
+            <div class="cg-rcard-head" data-rjmp-archive="${esc(c.id)}" title="点击打开完整纸卡档案">
+              <div class="cg-rcard-av-wrap">
+                <div class="cg-bond-who-avatar cg-rcard-av${dead ? ' is-dead-av' : ''}">
+                  ${c.avatar ? buildMediaImgAttrs(c.avatar, c.name) : esc(mono)}
+                </div>
+                <span class="cg-rcard-dot is-${roleKey}" title="${statusLabel}"></span>
+              </div>
+              <div class="cg-rcard-title-col">
+                <div class="cg-rcard-name-row">
+                  <span class="cg-rcard-name${dead ? ' is-dead-name' : ''}">${esc(c.name)}</span>
                   ${diffTag}
+                  <span class="cg-roster-badge is-${isU ? 'user' : (dead ? 'dead' : (arch ? 'arch' : (away ? 'away' : 'live')))}">${statusLabel}</span>
                 </div>
-                <div class="cg-roster-sub">
-                  ${[c.title || (c.isUser ? '唯一主角' : '角色'), c.gender, c.age, c.powerSystem?.currentLevel].filter(Boolean).map(esc).join(' · ')}
-                  ${toU ? ` · <span style="color:var(--cg-love-bright);">好${toU.affinity ?? 0}</span>${(toU.hostility || 0) > 0 ? `/<span style="color:var(--cg-enemy-bright);">恶${toU.hostility}</span>` : ''}` : ''}
-                </div>
+                <div class="cg-rcard-meta">${metaBits.length ? metaBits.map(esc).join(' · ') : '未设身份'}</div>
+                ${c.aliases ? `<div class="cg-rcard-alias">又称：${esc(c.aliases)}</div>` : ''}
               </div>
             </div>
-            <div class="cg-roster-acts">
-              <button type="button" class="cg-btn cg-btn-sm" data-rjmp-archive="${esc(c.id)}" title="打开角色档案卡">档案</button>
-              ${!c.isUser && !dead ? `<button type="button" class="cg-btn cg-btn-sm" data-redit-os="${esc(c.id)}" title="编辑位置 / 后台行动 / 目标">✎ 动态</button>` : ''}
-              ${!c.isUser && !dead && hasApi ? `<button type="button" class="cg-btn cg-btn-sm" data-rsim-one="${esc(c.id)}" ${this.isOffscreenLoading ? 'disabled' : ''} title="AI 单独推演此角色的后台行动">↻</button>` : ''}
-              ${!c.isUser ? `<button type="button" class="cg-btn cg-btn-sm${dead ? '' : ' cg-btn-ghost-dead'}" data-rtog-dead="${esc(c.id)}" title="${dead ? '取消死亡状态，恢复存活' : '标记角色已死亡（名字置灰保留回忆）'}">${dead ? '↩ 复活' : '⚰'}</button>` : ''}
+
+            ${bondStripHtml}
+            ${bodyHtml}
+
+            <div class="cg-rcard-foot">
+              <div class="cg-rcard-foot-left">
+                <button type="button" class="cg-rbtn" data-rjmp-archive="${esc(c.id)}" title="打开角色档案">◈ 档案</button>
+                <button type="button" class="cg-rbtn" data-rjmp-inv="${esc(c.id)}" title="查看穿着与物品（已穿 ${clothWorn} 件）">❖ 名录</button>
+                <button type="button" class="cg-rbtn" data-rjmp-star="${esc(c.id)}" title="在羁绊星图中聚焦">✦ 星图</button>
+                ${diaryCount > 0 ? `<button type="button" class="cg-rbtn" data-rjmp-diary="${esc(c.id)}" title="查看 ${diaryCount} 篇人物日记">✒ ${diaryCount}</button>` : ''}
+              </div>
+              <div class="cg-rcard-foot-right">
+                ${!isU && !dead ? `<button type="button" class="cg-rbtn is-accent" data-redit-os="${esc(c.id)}" title="编辑位置 / 后台行动 / 目标">✎ 动态</button>` : ''}
+                ${!isU && !dead && hasApi ? `<button type="button" class="cg-rbtn is-icon" data-rsim-one="${esc(c.id)}" ${this.isOffscreenLoading ? 'disabled' : ''} title="AI 单独推演此角色的后台行动">↻</button>` : ''}
+                ${!isU ? `<button type="button" class="cg-rbtn ${dead ? 'is-revive' : 'is-dead-btn'}" data-rtog-dead="${esc(c.id)}" title="${dead ? '取消死亡状态，恢复存活' : '标记角色已死亡（名字置灰保留回忆）'}">${dead ? '↩ 复活' : '⚰'}</button>` : ''}
+              </div>
             </div>
           </div>
-          ${bodyBlock}
         </article>
       `;
     };
 
+    const items = list.map((c) => ({ c, st: classifyCharacterPresence(c, pCtx) }));
+    const groupDefs = [
+      { key: 'user',     label: '唯一主角',       icon: '✦', cls: 'is-user',     match: (x) => !!(x.c.isUser || x.c.id === 'user') },
+      { key: 'active',   label: '当前在场',       icon: '●', cls: 'is-live',     match: (x) => !(x.c.isUser || x.c.id === 'user') && x.st === 'active' },
+      { key: 'away',     label: '暂离 · 幕后动态', icon: '○', cls: 'is-away',     match: (x) => !(x.c.isUser || x.c.id === 'user') && x.st === 'away' },
+      { key: 'archived', label: '已归档角色',     icon: '📦', cls: 'is-arch',    match: (x) => !(x.c.isUser || x.c.id === 'user') && x.st === 'archived' },
+      { key: 'dead',     label: '逝者名录',       icon: '⚰', cls: 'is-dead',     match: (x) => !(x.c.isUser || x.c.id === 'user') && x.st === 'dead' },
+    ];
+
+    let contentHtml = '';
+    if (!items.length) {
+      contentHtml = '<div class="cg-empty-state" style="padding:40px 12px;">当前筛选条件下暂无符合的角色。</div>';
+    } else if (activeFilter === 'all') {
+      const blocks = [];
+      for (const gd of groupDefs) {
+        const sub = items.filter(gd.match);
+        if (!sub.length) continue;
+        blocks.push(`
+          <section class="cg-roster-section">
+            <div class="cg-roster-sec-head ${gd.cls}">
+              <span class="cg-roster-sec-title"><i>${gd.icon}</i>${gd.label}</span>
+              <span class="cg-roster-sec-line"></span>
+              <span class="cg-roster-sec-cnt">${sub.length}</span>
+            </div>
+            <div class="cg-roster-grid${gd.key === 'user' ? ' is-single' : ''}">
+              ${sub.map(renderCard).join('')}
+            </div>
+          </section>
+        `);
+      }
+      contentHtml = blocks.join('');
+    } else {
+      contentHtml = `<div class="cg-roster-grid">${items.map(renderCard).join('')}</div>`;
+    }
+
     container.innerHTML = `
-      <div class="cg-roster-bar">
-        <div class="cg-roster-filters">
-          <button type="button" class="cg-filter-chip${f === 'all' ? ' is-active' : ''}" data-rf="all">全部 (${counts.total})</button>
-          <button type="button" class="cg-filter-chip${f === 'active' ? ' is-active' : ''}" data-rf="active">在场 (${counts.active})</button>
-          <button type="button" class="cg-filter-chip${f === 'away' ? ' is-active' : ''}" data-rf="away">暂离幕后 (${counts.away})</button>
-          ${counts.archived > 0 ? `<button type="button" class="cg-filter-chip${f === 'archived' ? ' is-active' : ''}" data-rf="archived">归档 (${counts.archived})</button>` : ''}
-          ${counts.dead > 0 ? `<button type="button" class="cg-filter-chip is-dead-chip${f === 'dead' ? ' is-active' : ''}" data-rf="dead">⚰ 已故 (${counts.dead})</button>` : ''}
+      <div class="cg-roster-hero">
+        <div class="cg-roster-stats" role="tablist" aria-label="角色状态筛选">
+          <button type="button" class="cg-rstat is-all${activeFilter === 'all' ? ' is-active' : ''}" data-rf="all">
+            <span class="cg-rstat-num">${counts.total}</span>
+            <span class="cg-rstat-lbl">全部登记</span>
+          </button>
+          <button type="button" class="cg-rstat is-live${activeFilter === 'active' ? ' is-active' : ''}" data-rf="active">
+            <span class="cg-rstat-num">${counts.active}</span>
+            <span class="cg-rstat-lbl">● 在场</span>
+          </button>
+          <button type="button" class="cg-rstat is-away${activeFilter === 'away' ? ' is-active' : ''}" data-rf="away">
+            <span class="cg-rstat-num">${counts.away}</span>
+            <span class="cg-rstat-lbl">○ 暂离幕后</span>
+          </button>
+          ${counts.archived > 0 ? `
+            <button type="button" class="cg-rstat is-arch${activeFilter === 'archived' ? ' is-active' : ''}" data-rf="archived">
+              <span class="cg-rstat-num">${counts.archived}</span>
+              <span class="cg-rstat-lbl">📦 归档</span>
+            </button>
+          ` : ''}
+          ${counts.dead > 0 ? `
+            <button type="button" class="cg-rstat is-dead${activeFilter === 'dead' ? ' is-active' : ''}" data-rf="dead">
+              <span class="cg-rstat-num">${counts.dead}</span>
+              <span class="cg-rstat-lbl">⚰ 已故</span>
+            </button>
+          ` : ''}
         </div>
-        <div class="cg-roster-right">
-          <input type="search" class="cg-roster-search" id="cg-roster-search" value="${esc(this.rosterSearch)}" placeholder="搜姓名 / 别名 / 身份…"/>
+        <div class="cg-roster-ctrl-bar">
+          <input type="search" class="cg-roster-search cg-roster-search-wide" id="cg-roster-search" value="${esc(this.rosterSearch)}" placeholder="搜姓名 / 别名 / 身份 / 境界…"/>
+          <div class="cg-roster-ctrl-btns">
+            <button type="button" class="cg-btn cg-btn-primary cg-btn-sm" id="cg-sim-all-os" ${this.isOffscreenLoading || counts.away === 0 ? 'disabled' : ''} title="为所有存活的暂离/未登场角色批量推演后台行动">
+              ${this.isOffscreenLoading ? '⏳ 推演中…' : `✦ 推演幕后 (${counts.away})`}
+            </button>
+            <button type="button" class="cg-btn cg-btn-sm" id="cg-roster-add-char">＋ 新建</button>
+          </div>
         </div>
       </div>
-      <div class="cg-scroll-pane">
-        <div class="cg-roster-toolbar">
-          <div class="cg-hint-line" style="margin:0;">
-            存活 ${counts.active + counts.away + counts.archived} 人（在场 ${counts.active} · 暂离 ${counts.away}）${counts.dead ? ` · 已故 ${counts.dead} 人（已置灰保留回忆）` : ''}
-          </div>
-          <div class="cg-inline-row" style="gap:6px;flex-wrap:wrap;">
-            <button type="button" class="cg-btn cg-btn-primary cg-btn-sm" id="cg-sim-all-os" ${this.isOffscreenLoading || counts.away === 0 ? 'disabled' : ''} title="为所有存活的暂离/未登场角色批量推演后台行动">
-              ${this.isOffscreenLoading ? '⏳ 推演中…' : `✦ 推演暂离后台 (${counts.away})`}
-            </button>
-            <button type="button" class="cg-btn cg-btn-sm" id="cg-roster-add-char">＋ 新建角色</button>
-          </div>
-        </div>
-        <div class="cg-roster-list">
-          ${sorted.length ? sorted.map(renderRow).join('') : '<div class="cg-empty-state" style="padding:36px 12px;">当前筛选条件下暂无角色。</div>'}
-        </div>
+      <div class="cg-scroll-pane cg-roster-scroll">
+        ${contentHtml}
       </div>
     `;
 
@@ -2637,6 +2759,31 @@ class ChronicleGrimoireApp {
         this.archiveIndex = idx >= 0 ? idx : 0;
         this.archiveFlipped = false;
         this.setTab('archive');
+      });
+    });
+    container.querySelectorAll('[data-rjmp-inv]').forEach(el => {
+      el.addEventListener('click', () => {
+        const cid = el.dataset.rjmpInv;
+        const invList = this._getInventoryChars();
+        const idx = invList.findIndex(x => x.id === cid);
+        if (idx >= 0) {
+          this.inventoryIndex = idx;
+          this.setTab('inventory');
+        } else {
+          showToast('该角色当前已归档/已故或仅记录主角物品');
+        }
+      });
+    });
+    container.querySelectorAll('[data-rjmp-star]').forEach(el => {
+      el.addEventListener('click', () => {
+        this.starSelectedId = el.dataset.rjmpStar;
+        this.setTab('starmap');
+      });
+    });
+    container.querySelectorAll('[data-rjmp-diary]').forEach(el => {
+      el.addEventListener('click', () => {
+        this.diaryCharId = el.dataset.rjmpDiary;
+        this.setTab('diary');
       });
     });
     container.querySelectorAll('[data-redit-os]').forEach(btn => {
@@ -2757,20 +2904,35 @@ class ChronicleGrimoireApp {
       return;
     }
     const r = pv.report;
+    const undoInfo = getLastProjectionUndoInfo();
+    const histList = getProjectionHistory();
+    const groupLabels = { user: '主角', bond: '好恶', npc: '队友', outfit: '着装', death: '死亡', custom: '自定义', basic: '基础' };
+
     const chHtml = r.changes.length
-      ? r.changes.map(c => `<div class="cg-proj-row is-chg"><code>${esc(c.path)}</code><span>${esc(String(c.from))} → <b>${esc(String(c.to))}</b></span></div>`).join('')
+      ? r.changes.map((c, i) => `
+          <label class="cg-proj-row is-chg is-pickable">
+            <span class="cg-proj-left">
+              <input type="checkbox" class="cg-proj-chk" data-proj-path="${esc(c.path)}" data-proj-idx="${i}" checked/>
+              <span class="cg-proj-grp is-g-${esc(c.group || 'basic')}">${esc(groupLabels[c.group] || '字段')}</span>
+              <code>${esc(c.path)}</code>
+            </span>
+            <span class="cg-proj-diff">${esc(String(c.from))} → <b>${esc(String(c.to))}</b></span>
+          </label>
+        `).join('')
       : '<div class="cg-hint-line" style="margin:4px 0;">✅ 所有已匹配字段均已与星辉典籍一致，暂无待改项。</div>';
+
     const skHtml = r.skipped.length
-      ? r.skipped.slice(0, 24).map(s => `<div class="cg-proj-row is-skip"><code>${esc(s.path)}</code><span>${esc(s.reason)}</span></div>`).join('')
-        + (r.skipped.length > 24 ? `<div class="cg-hint-line">… 其余 ${r.skipped.length - 24} 项略</div>` : '')
+      ? r.skipped.slice(0, 28).map(s => `<div class="cg-proj-row is-skip"><code>${esc(s.path)}</code><span>${esc(s.reason)}</span></div>`).join('')
+        + (r.skipped.length > 28 ? `<div class="cg-hint-line">… 其余 ${r.skipped.length - 28} 项略</div>` : '')
       : '<div class="cg-hint-line" style="margin:4px 0;">（无跳过项）</div>';
 
-    this._openSubModal({
+    const flatNote = r.matchedFlatMaps?.length ? ` ｜ 扁平表：${esc(r.matchedFlatMaps.join('、'))}` : '';
+    const bd = this._openSubModal({
       title: '🔍 典籍 → 原卡 MVU 投影预览与诊断',
-      saveLabel: r.changes.length ? `⇄ 立即写入 (${r.changes.length} 项)` : '重新对齐写入',
+      saveLabel: r.changes.length ? `⇄ 写入已选 (${r.changes.length})` : '重新对齐写入',
       bodyHtml: `
         <div class="cg-hint-line" style="margin:0 0 8px;">
-          铁律：<b>只改原卡 stat_data 中已存在且类型一致的键</b>，原卡没有的字段（如无恶感键、未建档队友、HP/SAN/六维/载具）全部自动跳过。
+          铁律：<b>只改原卡 stat_data 中已存在且类型一致的键</b>；支持扁平好感表、<code>队伍.队长</code> 空值补填、逐条勾选与一键撤销。
         </div>
         <div class="cg-inj-diag" style="margin:0 0 8px;">
           <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">读取来源</div><div class="cg-inj-stat-val">${esc(pv.source)}</div></div>
@@ -2779,27 +2941,92 @@ class ChronicleGrimoireApp {
           <div class="cg-inj-stat"><div class="cg-inj-stat-lbl">安全跳过</div><div class="cg-inj-stat-val">${r.skipped.length} 项</div></div>
         </div>
         <div class="cg-log-meta" style="margin-bottom:8px;">
-          顶层键：${esc((pv.topKeys || []).join('、') || '无')} ｜ 主角命中：${esc(r.matchedUserPaths.join('、') || '未命中')} ｜ 队友命中：${esc(r.matchedNpcs.join('、') || '无')}
+          顶层键：${esc((pv.topKeys || []).join('、') || '无')} ｜ 主角命中：${esc(r.matchedUserPaths.join('、') || '未命中')} ｜ 队友命中：${esc(r.matchedNpcs.join('、') || '无')}${flatNote}
+        </div>
+        <div class="cg-proj-actions-bar">
+          ${undoInfo ? `<button type="button" class="cg-btn cg-btn-sm" id="cg-proj-undo-btn" title="${esc(undoInfo.sample.join('；'))}">↩ 撤销上次投影 (${undoInfo.count} 项)</button>` : ''}
+          ${r.unmatchedNpcs.length ? `<button type="button" class="cg-btn cg-btn-sm" id="cg-proj-copy-missing" title="复制极简 OOC 补档指令发给主 AI，按原卡模板安全建档缺失队友">📋 复制补档提示 (${r.unmatchedNpcs.length} 人)</button>` : ''}
         </div>
         <div class="cg-inj-subbox">
-          <div class="cg-inj-subttl"><span>✦ 待更新字段（${r.changes.length}）</span></div>
+          <div class="cg-inj-subttl">
+            <span>✦ 待更新字段（可逐条勾选 · ${r.changes.length}）</span>
+            ${r.changes.length > 1 ? '<button type="button" class="cg-btn cg-btn-sm" id="cg-proj-toggle-all">全不选</button>' : ''}
+          </div>
           <div class="cg-proj-list">${chHtml}</div>
         </div>
         <details class="cg-details" style="margin-top:8px;">
           <summary>⏭ 已安全跳过的字段 / 未建档角色（${r.skipped.length}）</summary>
           <div class="cg-proj-list" style="margin-top:6px;">${skHtml}</div>
         </details>
+        ${histList.length ? `
+          <details class="cg-details" style="margin-top:6px;">
+            <summary>🕘 本次会话投影记录（${histList.length} 次）</summary>
+            <div class="cg-proj-list" style="margin-top:6px;">
+              ${histList.map(h => `<div class="cg-proj-row is-skip"><code>${esc(formatDateTime(new Date(h.at)).slice(11))} · ${h.count}项</code><span>${esc(h.summary)}</span></div>`).join('')}
+            </div>
+          </details>
+        ` : ''}
       `,
-      onSave: async () => {
-        const res = await projectGrimoireToNativeMvu(this.data, this.settings, { force: true });
-        if (res.count > 0) {
-          saveChatData(this.data, { bumpRevision: false });
-          showToast(`✓ 已投影更新原卡 ${res.count} 项（${(res.channels || []).slice(0, 2).join('/')}）`, false, 2800);
-        } else {
-          showToast('原卡变量已与典籍一致，无需改动');
+      onSave: (modal) => {
+        const chks = Array.from(modal.querySelectorAll('.cg-proj-chk'));
+        let allowedPaths = null;
+        if (chks.length > 0) {
+          allowedPaths = new Set(chks.filter(x => x.checked).map(x => x.dataset.projPath).filter(Boolean));
+          if (allowedPaths.size === 0) {
+            showToast('请至少勾选 1 个待更新字段');
+            return false;
+          }
         }
+        projectGrimoireToNativeMvu(this.data, this.settings, { force: true, allowedPaths })
+          .then((res) => {
+            if (res.count > 0) {
+              saveChatData(this.data, { bumpRevision: false });
+              showToast(`✓ 已投影更新原卡 ${res.count} 项（可随时撤销）`, false, 2600);
+              if (this.activeTab === 'settings') this.render({ preserveScroll: true });
+            } else {
+              showToast('原卡变量已与典籍一致，无需改动');
+            }
+          })
+          .catch((err) => showToast(err?.message || '投影写入失败', true, 3000));
+        return true;
       },
     });
+
+    if (bd) {
+      const saveBtn = bd.querySelector('[data-save]');
+      const togAllBtn = bd.querySelector('#cg-proj-toggle-all');
+      const syncPickCount = () => {
+        const chks = Array.from(bd.querySelectorAll('.cg-proj-chk'));
+        if (!chks.length) return;
+        const checked = chks.filter(x => x.checked).length;
+        if (saveBtn) saveBtn.textContent = `⇄ 写入已选 (${checked})`;
+        if (togAllBtn) togAllBtn.textContent = checked === chks.length ? '全不选' : '全选';
+      };
+      bd.querySelectorAll('.cg-proj-chk').forEach(el => el.addEventListener('change', syncPickCount));
+      togAllBtn?.addEventListener('click', () => {
+        const chks = Array.from(bd.querySelectorAll('.cg-proj-chk'));
+        const allOn = chks.every(x => x.checked);
+        chks.forEach(x => { x.checked = !allOn; });
+        syncPickCount();
+      });
+      bd.querySelector('#cg-proj-undo-btn')?.addEventListener('click', async () => {
+        const ur = await undoGrimoireMvuProjection(this.data);
+        if (ur.ok) {
+          saveChatData(this.data, { bumpRevision: false });
+          showToast(`↩ 已撤销上次投影（恢复 ${ur.count} 项）`);
+          this._closeSubModal();
+          this._openMvuProjectionModal();
+        } else {
+          showToast(ur.reason || '撤销失败', true);
+        }
+      });
+      bd.querySelector('#cg-proj-copy-missing')?.addEventListener('click', async () => {
+        const snippet = buildMissingNpcPromptSnippet(this.data, r.unmatchedNpcs);
+        if (!snippet) return;
+        const ok = await copyTextSafe(snippet);
+        showToast(ok ? `📋 已复制 ${r.unmatchedNpcs.length} 位队友的补档 OOC 提示` : '复制失败，请手动查看跳过名单', !ok, 2600);
+      });
+    }
   }
 
   _getInventoryChars() {
@@ -3055,6 +3282,7 @@ class ChronicleGrimoireApp {
                 let slotCls = ' cg-card-badge-slot';
                 if (it._cat === 'clothing') {
                   if (slot === 'inner_top' || slot === 'inner_bottom' || slot === 'inner_set') slotCls = ' cg-card-badge-inner';
+                  else if (slot === 'base_top') slotCls = ' cg-card-badge-base';
                   else if (slot === 'socks') slotCls = ' cg-card-badge-sock';
                   else if (slot === 'shoes') slotCls = ' cg-card-badge-shoe';
                 } else if (it._cat === 'equipment') {
@@ -3087,8 +3315,8 @@ class ChronicleGrimoireApp {
                       const cd = this.lastSyncDiff?.chars?.[c.id];
                       if (!cd) return '';
                       const ik = String(it.id || it.name || '').trim();
-                      if (cd.addedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-art-new is-added" title="本轮新增">new</span>';
-                      if (cd.changedItems?.[it._cat]?.includes(ik)) return '<span class="cg-diff-art-new" title="本轮有更新">new</span>';
+                      if (cd.addedItems?.[it._cat]?.includes(ik)) return renderPixelNewBadge('本轮新增', 'is-added is-item');
+                      if (cd.changedItems?.[it._cat]?.includes(ik)) return renderPixelNewBadge('本轮有更新', 'is-item');
                       return '';
                     })()}</span>
                     <div class="cg-item-badges">
@@ -3471,7 +3699,7 @@ class ChronicleGrimoireApp {
   _renderCharPill(c, isActive, idx) {
     const monogram = (c.name || '?').slice(0, 1);
     const cd = this.lastSyncDiff?.chars?.[c.id];
-    const diffBadge = cd ? `<span class="cg-diff-art-new is-pill${cd.isNew ? ' is-added' : ''}" title="${cd.isNew ? '本轮新登场' : '本轮有更新'}">new</span>` : '';
+    const diffBadge = cd ? renderPixelNewBadge(cd.isNew ? '本轮新登场' : '本轮有更新', `is-pill${cd.isNew ? ' is-added' : ''}`) : '';
     const dead = isCharacterDead(c);
     const archCls = dead ? ' is-dead' : (isCharacterArchived(c) ? ' is-archived' : '');
     const titleTip = dead ? `${esc(c.name)}（已故${c.deathCause ? `·${esc(c.deathCause)}` : ''}）` : (isCharacterArchived(c) ? `${esc(c.name)}（已归档）` : esc(c.name));
@@ -3562,7 +3790,7 @@ class ChronicleGrimoireApp {
                     const bd = this.lastSyncDiff?.chars?.[active.id]?.bonds?.[bk];
                     if (!bd) return '';
                     const tags = [];
-                    if (bd.isNew) tags.push('<span class="cg-diff-art-new is-added" title="本轮新增关系">new</span>');
+                    if (bd.isNew) tags.push(renderPixelNewBadge('本轮新增关系', 'is-added is-bond'));
                     if (bd.affDelta > 0) tags.push(`<span class="cg-diff-tag is-up">好+${bd.affDelta}</span>`);
                     else if (bd.affDelta < 0) tags.push(`<span class="cg-diff-tag is-down">好${bd.affDelta}</span>`);
                     if (bd.hosDelta > 0) tags.push(`<span class="cg-diff-tag is-hos-up">恶+${bd.hosDelta}</span>`);
@@ -5601,17 +5829,28 @@ class ChronicleGrimoireApp {
                       <div class="cg-inj-subbox">
                         <div class="cg-inj-subttl">
                           <span>⇄ 典籍 → 原卡 MVU 字段投影（有就记、没有跳过）</span>
-                          <button class="cg-btn cg-btn-sm" id="proj-preview-btn" type="button">🔍 预览 / 诊断</button>
+                          <div class="cg-inline-row" style="gap:5px;">
+                            <button class="cg-btn cg-btn-sm" id="proj-undo-btn" type="button" ${getLastProjectionUndoInfo() ? '' : 'disabled'} title="撤销本次会话最近一次写入原卡的投影改动">↩ 撤销</button>
+                            <button class="cg-btn cg-btn-sm" id="proj-preview-btn" type="button">🔍 预览 / 诊断</button>
+                          </div>
                         </div>
                         <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:6px;">
                           <label class="cg-check"><input type="checkbox" id="proj-enabled" ${mp.enabled !== false ? 'checked' : ''}/><span><b>启用反向投影到原卡 <code>stat_data</code></b>（仅改已存在且类型一致的键，绝不写坏 HP/SAN/载具等原卡机制）</span></label>
                           <label class="cg-check"><input type="checkbox" id="proj-autoMvuEnd" ${mp.autoOnMvuEnd !== false ? 'checked' : ''}/><span>监听 <code>VARIABLE_UPDATE_ENDED</code>：每轮原生 MVU 结算后自动对齐</span></label>
-                          <label class="cg-check"><input type="checkbox" id="proj-syncBonds" ${mp.syncBonds !== false ? 'checked' : ''}/><span>同步<b>好感 / 恶感 / 关系</b>（原卡有好感无恶感时自动跳过恶感）</span></label>
-                          <label class="cg-check"><input type="checkbox" id="proj-syncUserBasic" ${mp.syncUserBasic !== false ? 'checked' : ''}/><span>同步<b>主角基础资料</b>（姓名、性别、年龄、身高、种族、身份等，修复“未命名”）</span></label>
+                          <label class="cg-check"><input type="checkbox" id="proj-syncBonds" ${mp.syncBonds !== false ? 'checked' : ''}/><span>同步<b>好感 / 恶感 / 关系</b>（支持嵌套节点与扁平 <code>好感度[名]</code> 映射表，无恶感键自动跳过）</span></label>
+                          <label class="cg-check"><input type="checkbox" id="proj-syncUserBasic" ${mp.syncUserBasic !== false ? 'checked' : ''}/><span>同步<b>主角基础资料</b>（姓名、性别、外貌等 + <code>队伍.队长</code> 空值补填，修复“未命名”）</span></label>
                           <label class="cg-check" style="margin-left:18px;"><input type="checkbox" id="proj-userOnlyEmpty" ${mp.userBasicOnlyEmpty !== false ? 'checked' : ''}/><span>仅当原卡为空 / <code>未命名</code> / <code>User</code> 时补填（取消勾选则始终以典籍为准）</span></label>
                           <label class="cg-check"><input type="checkbox" id="proj-syncNpcBasic" ${mp.syncNpcBasic === true ? 'checked' : ''}/><span>同步<b>队友 / NPC 基础资料</b>（默认关；原卡未建档的新队友自动跳过）</span></label>
                           <label class="cg-check"><input type="checkbox" id="proj-syncOutfit" ${mp.syncOutfitText === true ? 'checked' : ''}/><span>同步<b>纯文本着装字段</b>（复杂多槽装备对象自动保护跳过）</span></label>
+                          <label class="cg-check"><input type="checkbox" id="proj-syncDeath" ${mp.syncDeathStatus === true ? 'checked' : ''}/><span>同步<b>已故角色存活 / 状态键</b>（默认关；仅在原卡已有 <code>存活/状态/isDead</code> 键时生效）</span></label>
                         </div>
+                        <details class="cg-details" style="margin-top:6px;">
+                          <summary>⚙ 进阶：自定义字段映射 &amp; 排除路径（冷门卡专用）</summary>
+                          <div class="cg-hint-line" style="margin:6px 0 4px;">自定义映射（每行一条 <code>源 -&gt; 目标路径</code>，支持 <code>user.*</code> 与 <code>npc.*</code> + <code>{name}</code>，仅改已存在键）：</div>
+                          <textarea class="cg-textarea" id="proj-customMappings" rows="2" placeholder="user.name -&gt; 队伍.队长&#10;npc.affinity -&gt; 羁绊.{name}.好感">${esc(mp.customMappings || '')}</textarea>
+                          <div class="cg-hint-line" style="margin:6px 0 4px;">排除路径（每行一个路径前缀或关键词，命中则绝不覆写）：</div>
+                          <textarea class="cg-textarea" id="proj-excludePaths" rows="2" placeholder="人物.外貌&#10;队友.老周.好感">${esc(mp.excludePaths || '')}</textarea>
+                        </details>
                       </div>
                     `;
                   })()}
@@ -5792,7 +6031,7 @@ class ChronicleGrimoireApp {
                   <input class="cg-input" type="number" id="sub-maxTokens" min="256" max="131072" value="${s.subApi.maxTokens}"/>
                 </div>
                 <div class="cg-field">
-                  <label><span>请求超时（防卡死）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTimeout">${s.subApi.timeoutSec || 120} 秒</span>${resetMiniBtnHtml('id="rst-subTimeout"', Number(s.subApi.timeoutSec ?? 120) !== DEFAULT_SETTINGS.subApi.timeoutSec, `恢复默认（${DEFAULT_SETTINGS.subApi.timeoutSec} 秒）`)}</span></label>
+                  <label><span title="流式输出时为「空闲超时」（只要持续吐字就不掐断，总上限 ≥ 3 倍或 7 分钟）；非流式为总超时">请求超时（流式=空闲超时）</span><span class="cg-val-group"><span class="cg-val-chip" id="lbl-subTimeout">${s.subApi.timeoutSec || 120} 秒</span>${resetMiniBtnHtml('id="rst-subTimeout"', Number(s.subApi.timeoutSec ?? 120) !== DEFAULT_SETTINGS.subApi.timeoutSec, `恢复默认（${DEFAULT_SETTINGS.subApi.timeoutSec} 秒）`)}</span></label>
                   <input class="cg-range" type="range" id="sub-timeoutSec" min="15" max="420" step="5" value="${s.subApi.timeoutSec || 120}"/>
                 </div>
                 <div class="cg-field">
@@ -5961,7 +6200,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.3.2</span>
+                <span class="cg-fold-summary">v2.3.3</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -6506,6 +6745,19 @@ class ChronicleGrimoireApp {
     bind('#proj-userOnlyEmpty', 'change', (e) => { ensureProj().userBasicOnlyEmpty = e.target.checked; persist(); });
     bind('#proj-syncNpcBasic', 'change', (e) => { ensureProj().syncNpcBasic = e.target.checked; persist(); });
     bind('#proj-syncOutfit', 'change', (e) => { ensureProj().syncOutfitText = e.target.checked; persist(); });
+    bind('#proj-syncDeath', 'change', (e) => { ensureProj().syncDeathStatus = e.target.checked; persist(); });
+    bind('#proj-customMappings', 'input', (e) => { ensureProj().customMappings = e.target.value; persist(); });
+    bind('#proj-excludePaths', 'input', (e) => { ensureProj().excludePaths = e.target.value; persist(); });
+    bind('#proj-undo-btn', 'click', async () => {
+      const ur = await undoGrimoireMvuProjection(this.data);
+      if (ur.ok) {
+        saveChatData(this.data, { bumpRevision: false });
+        showToast(`↩ 已撤销上次投影（恢复 ${ur.count} 项）`);
+        this.render({ preserveScroll: true });
+      } else {
+        showToast(ur.reason || '暂无可撤销的投影记录');
+      }
+    });
     bind('#proj-preview-btn', 'click', () => this._openMvuProjectionModal());
 
     bind('#inj-preview', 'click', () => this._openInjectPreviewModal());

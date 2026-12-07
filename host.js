@@ -1,6 +1,6 @@
 // host.js — 星辉典籍 v1.5.0 统一宿主抽象层、五维归属锁 & 跨 iframe 世界书串行锁
 
-export const CG_VERSION = '2.3.2';
+export const CG_VERSION = '2.3.3';
 const WB_LOCK_KEY = '__tavernHelperWorldbookWriteLocks_v1__';
 
 export function getHostWin() {

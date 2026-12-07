@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.3.2 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.3.3 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -69,20 +69,110 @@ function parseHttpErrorBody(status, bodyText) {
   return `${status}: ${detail || '未知错误'}${detectPolicyHint(detail)}`;
 }
 
-function extractMessageContent(choice) {
-  const content = choice?.message?.content;
-  if (typeof content === 'string' && content.length > 0) return content;
-  if (Array.isArray(content)) {
-    const joined = content
-      .map((part) => (typeof part === 'string' ? part : part?.text ?? part?.content ?? ''))
-      .filter(Boolean)
-      .join('');
-    if (joined) return joined;
+function isFatalClientError(status, msg = '') {
+  if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return true;
   }
+  return /unsupported model|model.*not found|does not exist|invalid api key|incorrect api key|unauthorized|invalid_api_key|authentication/i.test(String(msg || ''));
+}
+
+function isSafetyFinishReason(fr) {
+  return /content_filter|safety|prohibited|recitation|block|policy|nsfw/i.test(String(fr || ''));
+}
+
+function extractPartText(val) {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((part) => (typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')))
+      .filter((s) => typeof s === 'string' && s.length > 0)
+      .join('');
+  }
+  return '';
+}
+
+function extractMessageContent(choice) {
+  const fromMsg = extractPartText(choice?.message?.content);
+  if (fromMsg) return fromMsg;
   if (typeof choice?.text === 'string' && choice.text.length > 0) return choice.text;
   if (typeof choice?.message?.text === 'string' && choice.message.text.length > 0) return choice.message.text;
   if (typeof choice?.message?.content_text === 'string' && choice.message.content_text.length > 0) return choice.message.content_text;
   return '';
+}
+
+function extractReasoningText(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  return (
+    extractPartText(obj.reasoning_content) ||
+    extractPartText(obj.reasoning) ||
+    extractPartText(obj.thinking) ||
+    extractPartText(obj.thought) ||
+    ''
+  );
+}
+
+/** 若正文为空但思考链末尾包含完整的典籍 JSON，安全兜底抢救 */
+function tryRescueJsonFromReasoning(reasoning, finishReason) {
+  const text = String(reasoning || '').trim();
+  if (text.length < 40 || isSafetyFinishReason(finishReason)) return '';
+  const r = rescueParseJsonDetailed(text, { preferGrimoire: true, allowArray: false });
+  if (!r.ok || !r.data || typeof r.data !== 'object') return '';
+  const d = r.data;
+  const looksLikePayload = Array.isArray(d.characters) || Array.isArray(d.discovered) || Array.isArray(d.updates) || (d.preferences && d.body);
+  if (!looksLikePayload) return '';
+  try {
+    return JSON.stringify(d);
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildEmptyContentError({ model, reasoning, finishReason, isStream, choicesLen = 1 }) {
+  const rLen = String(reasoning || '').length;
+  const fr = finishReason ? String(finishReason) : 'unknown';
+  let msg = '';
+  if (isSafetyFinishReason(fr)) {
+    msg = `响应被上游内容安全策略拦截（finish_reason=${fr}${rLen > 0 ? `，已生成思考链 ${rLen} 字` : ''}），建议切换「防外审」通道或暂关私密 NSFW 自动补全`;
+  } else if (fr === 'length' && rLen > 0) {
+    msg = `Max Tokens 被思考链占满（已收推理 ${rLen} 字，finish_reason=length），请调大 Max Tokens（建议 32000~65536）或换用 -low / 非思考模型`;
+  } else if (rLen > 0) {
+    msg = `响应中无有效正文：仅收到推理内容（${rLen} 字，finish_reason=${fr}），可能是中转站提前断流、外审静默拦截或 Max Tokens 偏小`;
+  } else if (isStream) {
+    msg = `流式响应正文为空（模型=${model}，finish_reason=${fr}），可能是上游静默拦截、断流或模型名异常`;
+  } else {
+    msg = `响应正文为空（choices=${choicesLen}，finish_reason=${fr}），请检查模型名或切换通道`;
+  }
+  const err = new Error(msg);
+  err.finishReason = fr;
+  if (rLen > 0) err.reasoning = String(reasoning);
+  return err;
+}
+
+function parseNonStreamJsonPayload(json, model) {
+  if (json?.error) {
+    const m = typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error));
+    const code = Number(json.error?.code);
+    const e = new Error(`接口返回错误：${String(m).slice(0, 320)}${detectPolicyHint(m)}`);
+    if (isFatalClientError(Number.isFinite(code) ? code : undefined, m)) e.fatal = true;
+    throw e;
+  }
+  const choice = json?.choices?.[0];
+  const content = extractMessageContent(choice);
+  const fr = choice?.finish_reason ?? '';
+  if (content) return content;
+  const reasoning = extractReasoningText(choice?.message) || extractReasoningText(choice);
+  const rescued = tryRescueJsonFromReasoning(reasoning, fr);
+  if (rescued) {
+    recordConsoleLine('warn', `[星辉典籍] 正文为空，已从思考链兜底抢救出合法 JSON（${reasoning.length} 字）`);
+    return rescued;
+  }
+  throw buildEmptyContentError({
+    model,
+    reasoning,
+    finishReason: fr,
+    isStream: false,
+    choicesLen: Array.isArray(json?.choices) ? json.choices.length : 0,
+  });
 }
 
 async function callDirectFetch({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal }) {
@@ -90,11 +180,26 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
     const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
   }
   const ctrl = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
+  let timedOutKind = ''; // '' | 'idle' | 'total'
+  const idleMs = Math.max(15000, Number(timeoutMs) || 120000);
+  const hardTotalMs = stream ? Math.max(idleMs * 3, 420000) : idleMs;
+
+  let idleTimer = null;
+  let totalTimer = null;
+  const resetIdleTimer = () => {
+    if (!stream) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOutKind = 'idle';
+      try { ctrl.abort('idle_timeout'); } catch (_) {}
+    }, idleMs);
+  };
+  totalTimer = setTimeout(() => {
+    timedOutKind = 'total';
     try { ctrl.abort('timeout'); } catch (_) {}
-  }, timeoutMs);
+  }, hardTotalMs);
+  if (stream) resetIdleTimer();
+
   const onAbort = () => { try { ctrl.abort('user_cancel'); } catch (_) {} };
   signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -120,15 +225,26 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
       if (signal?.aborted) {
         const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
       }
-      if (timedOut) {
-        throw new Error(`直连请求超时（>${Math.round(timeoutMs / 1000)} 秒），可调大超时秒数或开启流式输出`);
+      if (timedOutKind) {
+        throw new Error(`直连首包响应超时（>${Math.round(idleMs / 1000)} 秒），可调大超时秒数或换用 -low 模型`);
       }
       throw new Error(`无法连接到接口地址（直连 · 可能不支持浏览器跨域 CORS）：${err?.message || err}`);
     }
 
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      throw new Error(`接口返回错误 (${parseHttpErrorBody(resp.status, txt)})`);
+      const parsedMsg = parseHttpErrorBody(resp.status, txt);
+      const e = new Error(`接口返回错误 (${parsedMsg})`);
+      e.status = resp.status;
+      if (isFatalClientError(resp.status, parsedMsg)) e.fatal = true;
+      throw e;
+    }
+
+    const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+    // 兼容部分中转站：即使请求了 stream: true，仍返回 HTTP 200 的普通 application/json 响应或错误体
+    if (stream && ct.includes('application/json') && !ct.includes('text/event-stream')) {
+      const json = await resp.json();
+      return parseNonStreamJsonPayload(json, model);
     }
 
     if (stream) {
@@ -136,72 +252,116 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
+      let rawCapture = '';
+      let sawDataLine = false;
       let content = '';
       let reasoning = '';
+      let finishReason = '';
+      let streamError = null;
+
       const flushBlock = (blk) => {
-        const dataLine = blk
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice(5).replace(/^ /, ''))
-          .join('\n')
-          .trim();
+        const lines = blk.split(/\r?\n/).filter((l) => l.startsWith('data:'));
+        if (!lines.length) return;
+        sawDataLine = true;
+        const dataLine = lines.map((l) => l.slice(5).replace(/^ /, '')).join('\n').trim();
         if (!dataLine || dataLine === '[DONE]') return;
         try {
           const j = JSON.parse(dataLine);
-          const delta = j?.choices?.[0]?.delta || {};
-          if (typeof delta.content === 'string') content += delta.content;
-          if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+          if (j?.error) {
+            const em = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+            const code = Number(j.error?.code);
+            streamError = new Error(`流式返回错误：${String(em).slice(0, 320)}${detectPolicyHint(em)}`);
+            if (isFatalClientError(Number.isFinite(code) ? code : undefined, em)) streamError.fatal = true;
+            return;
+          }
+          const ch0 = j?.choices?.[0];
+          if (!ch0) return;
+          if (ch0.finish_reason) finishReason = String(ch0.finish_reason);
+          const delta = ch0.delta || {};
+          const dc = extractPartText(delta.content) || (typeof delta.text === 'string' ? delta.text : '');
+          if (dc) content += dc;
+          else if (!content && ch0.message) {
+            const mc = extractMessageContent(ch0);
+            if (mc) content += mc;
+          }
+          const dr = extractReasoningText(delta) || (!reasoning && ch0.message ? extractReasoningText(ch0.message) : '');
+          if (dr) reasoning += dr;
         } catch (_) {}
       };
+
       try {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          buf += decoder.decode(value, { stream: true });
+          resetIdleTimer();
+          const chunk = decoder.decode(value, { stream: true });
+          if (rawCapture.length < 24000) rawCapture += chunk;
+          buf += chunk;
           let sep = buf.search(/\r?\n\r?\n/);
           while (sep >= 0) {
             flushBlock(buf.slice(0, sep));
+            if (streamError) break;
             buf = buf.slice(sep).replace(/^\r?\n\r?\n/, '');
             sep = buf.search(/\r?\n\r?\n/);
           }
+          if (streamError) {
+            try { await reader.cancel(); } catch (_) {}
+            break;
+          }
         }
-        buf += decoder.decode();
-        if (buf.trim()) flushBlock(buf);
+        if (!streamError) {
+          const tail = decoder.decode();
+          if (tail && rawCapture.length < 24000) rawCapture += tail;
+          buf += tail;
+          if (buf.trim()) flushBlock(buf);
+        }
       } catch (err) {
         if (signal?.aborted) {
           const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
         }
-        if (timedOut) throw new Error(`流式读取超时（>${Math.round(timeoutMs / 1000)} 秒）`);
+        if (timedOutKind === 'idle') {
+          const e = new Error(`流式空闲超时（连续 >${Math.round(idleMs / 1000)} 秒未收到新数据；已收思考链 ${reasoning.length} 字 / 正文 ${content.length} 字）`);
+          if (reasoning.length > 0) e.reasoning = reasoning;
+          throw e;
+        }
+        if (timedOutKind === 'total') {
+          const e = new Error(`流式总时长超时（>${Math.round(hardTotalMs / 1000)} 秒；已收思考链 ${reasoning.length} 字 / 正文 ${content.length} 字）`);
+          if (reasoning.length > 0) e.reasoning = reasoning;
+          throw e;
+        }
+        if (reasoning.length > 0 && err && typeof err === 'object') err.reasoning = reasoning;
         throw err;
       }
+
+      if (streamError) {
+        if (reasoning.length > 0) streamError.reasoning = reasoning;
+        throw streamError;
+      }
+
+      // 兜底：部分中转站 Content-Type 写 text/plain 却返回整段普通 JSON
+      if (!content && !sawDataLine && rawCapture.trim().startsWith('{')) {
+        try {
+          const fallbackJson = JSON.parse(rawCapture.trim());
+          return parseNonStreamJsonPayload(fallbackJson, model);
+        } catch (_) {}
+      }
+
       if (!content) {
-        throw new Error(
-          reasoning.length > 0
-            ? `响应中没有有效正文：模型只返回了推理内容（${reasoning.length} 字），通常是「Max Tokens」被思考链占满，请调大 Max Tokens（建议 16000~60000）`
-            : `流式响应正文为空（模型=${model}），请检查模型名或参数`
-        );
+        const rescued = tryRescueJsonFromReasoning(reasoning, finishReason);
+        if (rescued) {
+          recordConsoleLine('warn', `[星辉典籍] 流式正文为空，已从思考链兜底抢救出合法 JSON（${reasoning.length} 字）`);
+          return rescued;
+        }
+        throw buildEmptyContentError({ model, reasoning, finishReason, isStream: true });
       }
       return content;
     }
 
     const json = await resp.json();
-    if (json?.error) {
-      const m = typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error));
-      throw new Error(`接口返回错误：${String(m).slice(0, 320)}${detectPolicyHint(m)}`);
-    }
-    const choice = json?.choices?.[0];
-    const content = extractMessageContent(choice);
-    if (!content) {
-      const rLen = String(choice?.message?.reasoning_content || '').length;
-      const fr = choice?.finish_reason ?? 'unknown';
-      if (rLen > 0) {
-        throw new Error(`响应中没有有效正文：模型只返回了推理内容（${rLen} 字，finish_reason=${fr}），请调大 Max Tokens（建议 16000~60000）`);
-      }
-      throw new Error(`响应正文为空（choices=${Array.isArray(json?.choices) ? json.choices.length : 0}, finish_reason=${fr}），请检查模型名`);
-    }
-    return content;
+    return parseNonStreamJsonPayload(json, model);
   } finally {
-    clearTimeout(timer);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (totalTimer) clearTimeout(totalTimer);
     signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -411,9 +571,18 @@ export async function requestAndValidateJson({
     } catch (err) {
       if (err?.isUserCancel || signal?.aborted) throw err;
       lastErr = err instanceof Error ? err : new Error(String(err));
-      attempts.push({ attempt: i, raw: null, error: `接口调用失败：${lastErr.message}` });
+      const reasoningDump = (err && typeof err.reasoning === 'string' && err.reasoning.length > 0)
+        ? `[仅收到思考链 ${err.reasoning.length} 字，无正文 content · finish_reason=${err.finishReason || 'unknown'}]\n${err.reasoning}`
+        : null;
+      const isFatal = !!err?.fatal || isFatalClientError(err?.status, lastErr.message);
+      attempts.push({
+        attempt: i,
+        raw: reasoningDump,
+        error: `接口调用失败${isFatal ? '（不可恢复，已跳过重试）' : ''}：${lastErr.message}`,
+      });
       onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
-      recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次接口失败：${lastErr.message}`);
+      recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次接口失败${isFatal ? '（确定性错误，停止重试）' : ''}：${lastErr.message}`);
+      if (isFatal) break;
       if (i < maxAttempts) await sleep(2000 * i);
       continue;
     }
@@ -476,7 +645,7 @@ export async function probeSubApiConnection(subApi, { onDegrade } = {}) {
         { role: 'system', content: '你是一个连通性探针，只输出合法 JSON：{"ok":true}' },
         { role: 'user', content: 'ping' },
       ],
-      { maxTokens: 128, temperature: 0, stream: false, timeoutMs: 35000, onDegrade }
+      { maxTokens: 1024, temperature: 0, stream: false, timeoutMs: 45000, onDegrade }
     );
     const ms = Date.now() - t0;
     const parsed = rescueParseJsonDetailed(res.text, { preferGrimoire: false });
