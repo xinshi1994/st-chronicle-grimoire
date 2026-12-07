@@ -1,7 +1,5 @@
-// tier-c-helpers.js — 星辉典籍 v2.2.0（C 档玩法引擎）
-// 包含：衣橱套装预设 / 本轮变动 Diff 追踪 / 角色别名与在场归档分类 / 羁绊演变时间线 / 日记 Markdown 导出 / 《烟火》只读时钟联动
-
-import { getHostWindows, getSTContext, getTavernHelper } from './host.js';
+// tier-c-helpers.js — 星辉典籍 v2.2.1（C 档玩法引擎）
+// 包含：衣橱套装预设 / 本轮变动 Diff 追踪 / 角色别名与在场归档分类 / 羁绊演变时间线 / 日记 Markdown 导出
 
 const MAX_OUTFIT_PRESETS = 12;
 const MAX_BOND_MILESTONES = 24;
@@ -267,7 +265,7 @@ export function linkIntimateMilestones(prevChar, nextChar, { worldTime = '', now
 }
 
 // =========================================================================
-// 4. 本轮变动「新 / 变」Diff 追踪（参考《烟火》diffStore）
+// 4. 本轮变动「新 / 变」Diff 追踪
 // =========================================================================
 
 function itemDiffKey(it) {
@@ -430,68 +428,4 @@ export function formatDiariesToMarkdown(characters, { onlyCharId = null, moodPre
     }
   }
   return lines.join('\n').trim() + '\n';
-}
-
-// =========================================================================
-// 6. 跨插件只读联动（默认关闭）：读取《烟火》当前世界时间与主角所在
-// =========================================================================
-
-function extractClockFromYanhuoObj(yh, floor = -1) {
-  if (!yh || typeof yh !== 'object') return null;
-  const world = (yh.世界 && typeof yh.世界 === 'object') ? yh.世界 : null;
-  const time = String(world?.时间 || yh.时间 || yh.worldTime || '').trim();
-  const location = String(world?.主角所在 || yh.主角所在 || world?.当前地点 || '').trim();
-  const atmosphere = String(world?.氛围 || yh.氛围 || '').trim();
-  if (!time && !location) return null;
-  return { time, location, atmosphere, floor, source: '烟火' };
-}
-
-/** 严格只读：绝不修改或写入《烟火》任何变量 */
-export function readYanhuoWorldClockSync(ctx = getSTContext()) {
-  if (!ctx) return null;
-  try {
-    const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-    for (let i = chat.length - 1; i >= 0; i--) {
-      const m = chat[i];
-      if (!m || m.is_system) continue;
-      const sid = m.swipe_id ?? 0;
-      const mv = m.variables?.[sid] ?? m.variables?.[0];
-      const hit = extractClockFromYanhuoObj(mv?.['烟火'] || mv?.stat_data?.['烟火'], i);
-      if (hit) return hit;
-    }
-  } catch (_) {}
-
-  try {
-    const cv = ctx.chatMetadata?.variables;
-    const hit = extractClockFromYanhuoObj(cv?.['烟火'] || cv?.stat_data?.['烟火'], -1);
-    if (hit) return hit;
-  } catch (_) {}
-
-  return null;
-}
-
-export async function readYanhuoWorldClock(ctx = getSTContext()) {
-  const fast = readYanhuoWorldClockSync(ctx);
-  if (fast) return fast;
-  try {
-    const th = getTavernHelper();
-    if (th && typeof th.getVariables === 'function') {
-      const mv = await Promise.resolve(th.getVariables({ type: 'message', message_id: 'latest' })).catch(() => null);
-      const h1 = extractClockFromYanhuoObj(mv?.['烟火'] || mv?.stat_data?.['烟火'], -1);
-      if (h1) return h1;
-      const cv = await Promise.resolve(th.getVariables({ type: 'chat' })).catch(() => null);
-      const h2 = extractClockFromYanhuoObj(cv?.['烟火'] || cv?.stat_data?.['烟火'], -1);
-      if (h2) return h2;
-    }
-  } catch (_) {}
-  for (const w of getHostWindows()) {
-    try {
-      if (typeof w.getVariables === 'function') {
-        const gv = await Promise.resolve(w.getVariables({ type: 'chat' })).catch(() => null);
-        const h3 = extractClockFromYanhuoObj(gv?.['烟火'] || gv?.stat_data?.['烟火'], -1);
-        if (h3) return h3;
-      }
-    } catch (_) {}
-  }
-  return null;
 }

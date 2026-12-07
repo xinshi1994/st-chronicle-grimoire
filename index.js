@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.2.0（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.2.1（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -145,7 +145,6 @@ import {
   normalizeAliasesString,
   normalizeBondMilestones,
   normalizeOutfitPresets,
-  readYanhuoWorldClockSync,
 } from './data-engine.js';
 
 const FONT_MAP = {
@@ -601,7 +600,7 @@ class ChronicleGrimoireApp {
         this._updateHeaderMeta();
         this._syncSTDrawerLabels();
         if (source === 'widget') {
-          showToast('已贴边收纳（点书签打开，向内拖出恢复）', false, 2200);
+          showToast('已贴边收纳（轻点直接呼出，向内拖出恢复）', false, 2200);
         } else if (source === 'pullout') {
           showToast('已恢复悬浮书', false, 1500);
         }
@@ -679,7 +678,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.2.0</b>
+        <b>星辉典籍 · MVU通用记录册 v2.2.1</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -1392,9 +1391,8 @@ class ChronicleGrimoireApp {
           return;
         }
         const prevBeforeMain = this.data;
-        const yhTimeMain = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(startCtx)?.time || '') : '';
         if (stats.added > 0 || stats.updated > 0) {
-          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, startCtx, { worldTime: yhTimeMain });
+          pushChatSnapshot(this.data, `主API同步前(第${chatLen}层)`, startCtx);
           data._snapshots = this.data._snapshots;
           if (this.data._archivePool) data._archivePool = this.data._archivePool;
         }
@@ -1463,8 +1461,7 @@ class ChronicleGrimoireApp {
           if (res.added > 0 || res.updated > 0 || res.discardedHeroName) {
             const curCtx = getSTContext();
             const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-            const yhTimeMvu = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(curCtx)?.time || '') : '';
-            pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx, { worldTime: yhTimeMvu });
+            pushChatSnapshot(this.data, `MVU同步前(第${chatLen}层)`, curCtx);
             res.data._snapshots = this.data._snapshots;
             if (this.data._archivePool) res.data._archivePool = this.data._archivePool;
           }
@@ -1587,9 +1584,8 @@ class ChronicleGrimoireApp {
           return;
         }
         const prevBeforeSub = this.data;
-        const yhTimeSub = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(subCtx)?.time || '') : '';
         if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0) {
-          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx, { worldTime: yhTimeSub });
+          pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx);
           data._snapshots = this.data._snapshots;
           if (this.data._archivePool) data._archivePool = this.data._archivePool;
         }
@@ -1792,8 +1788,7 @@ class ChronicleGrimoireApp {
     if (this.archiveIndex >= chars.length) this.archiveIndex = 0;
     const isIdle = this.deckIdleFloat.archive;
     const diffCount = this.lastSyncDiff?.totalChanges || 0;
-    const yhClock = this.settings?.integrations?.yanhuoClock ? readYanhuoWorldClockSync(getSTContext()) : null;
-    const showFilterBar = counts.total >= 2 || counts.archived > 0 || !!this.archiveSearch || diffCount > 0 || !!yhClock;
+    const showFilterBar = counts.total >= 2 || counts.archived > 0 || !!this.archiveSearch || diffCount > 0;
 
     container.innerHTML = `
       ${showFilterBar ? `
@@ -1804,7 +1799,6 @@ class ChronicleGrimoireApp {
             <button type="button" class="cg-filter-chip${this.archiveFilter === 'away' ? ' is-active' : ''}" data-af="away">暂离 (${counts.away})</button>
             ${counts.archived > 0 ? `<button type="button" class="cg-filter-chip${this.archiveFilter === 'archived' ? ' is-active' : ''}" data-af="archived">归档 (${counts.archived})</button>` : ''}
             ${counts.archived > 0 ? `<button type="button" class="cg-filter-chip${this.archiveFilter === 'all' ? ' is-active' : ''}" data-af="all">全部 (${counts.total})</button>` : ''}
-            ${yhClock?.time ? `<span class="cg-yh-clock-chip" title="只读联动《烟火》${yhClock.location ? ` · 主角所在：${esc(yhClock.location)}` : ''}">🕰 ${esc(yhClock.time)}${yhClock.location ? ` · ${esc(yhClock.location)}` : ''}</span>` : ''}
           </div>
           <div class="cg-roster-right">
             ${diffCount > 0 ? `<button type="button" class="cg-diff-clear-btn" id="cg-clear-diff" title="清除本轮同步的「新/变」变动徽标">✦ 本轮 ${diffCount} 人变动 · 标为已阅</button>` : ''}
@@ -3278,14 +3272,8 @@ class ChronicleGrimoireApp {
               <textarea class="cg-textarea" id="cg-diary-dir" rows="2" placeholder="留空则结合最近剧情自由发挥...">${esc(this.diaryDirection)}</textarea>
             </div>
             <div class="cg-field">
-              ${(() => {
-                const yh = this.settings?.integrations?.yanhuoClock ? readYanhuoWorldClockSync(getSTContext()) : null;
-                const ph = yh ? `留空自动带入：${[yh.time, yh.location].filter(Boolean).join(' · ')}` : '留空自动推断';
-                return `
-                  <label><span>日期 / 天气落款（选填）${yh?.time ? ' <span class="cg-yh-clock-chip" style="font-size:0.86em;">🕰 烟火时钟</span>' : ''}</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-date"', !!String(this.diaryDateLabel || '').trim(), '恢复自动推断（清空）')}</span></label>
-                  <input class="cg-input" id="cg-diary-date" value="${esc(this.diaryDateLabel)}" placeholder="${esc(ph)}"/>
-                `;
-              })()}
+              <label><span>日期 / 天气落款（选填）</span><span class="cg-val-group">${resetMiniBtnHtml('id="rst-diary-date"', !!String(this.diaryDateLabel || '').trim(), '恢复自动推断（清空）')}</span></label>
+              <input class="cg-input" id="cg-diary-date" value="${esc(this.diaryDateLabel)}" placeholder="留空自动推断"/>
             </div>
             <div class="cg-field">
               <label><span>目标字数</span><span class="cg-val-group"><span class="cg-val-chip" id="cg-diary-wc-val">约 ${this.diaryWordCount} 字</span>${resetMiniBtnHtml('id="rst-diary-wc"', Number(this.diaryWordCount) !== DEFAULT_WORD_LIMITS.diary, `恢复默认（${DEFAULT_WORD_LIMITS.diary} 字）`)}</span></label>
@@ -4939,7 +4927,7 @@ class ChronicleGrimoireApp {
                       </label>
                       <label class="cg-check" title="兼容 ST-UniPhone / 标准 MVU 的 <UpdateVariable><JSONPatch>[...]</JSONPatch>（RFC 6902），仅解析显式标签，绝不扫裸正文">
                         <input type="checkbox" id="ds-readJsonPatch" ${s.dataSources?.readJsonPatch !== false ? 'checked' : ''}/>
-                        <span><b>③ 兼容解析 <code>&lt;UpdateVariable&gt;&lt;JSONPatch&gt;</code></b>（RFC 6902 增量补丁）</span>
+                        <span><b>③ 兼容解析 <code>&lt;UpdateVariable&gt;</code> <code>&lt;JSONPatch&gt;</code></b>（RFC 6902 增量补丁）</span>
                       </label>
                       <label class="cg-check" title="默认关闭以防纯文字卡被误抓；开启后副 API / 主 API 可写入物品/道具/技能，且仍强制经过严苛分类过滤">
                         <input type="checkbox" id="ds-allowSubApiInventory" ${s.dataSources?.allowSubApiInventory === true ? 'checked' : ''}/>
@@ -4948,14 +4936,10 @@ class ChronicleGrimoireApp {
                     </div>
                   </div>
                 </div>
-                <div class="cg-field is-full" style="padding-top:6px;border-top:1px dashed var(--cg-border);display:flex;flex-direction:column;gap:7px;">
+                <div class="cg-field is-full" style="padding-top:6px;border-top:1px dashed var(--cg-border);">
                   <label class="cg-check">
                     <input type="checkbox" id="set-showImmoralMark" ${s.showImmoralMark !== false ? 'checked' : ''}/>
                     <span>私密档案：非主角复数对象显示紫色<b style="color:#d896ff;font-style:italic;letter-spacing:0.08em;margin:0 2px;">「背德」</b>艺术字（主角档案自动豁免）</span>
-                  </label>
-                  <label class="cg-check" title="严格只读，绝不修改《烟火》任何变量；未安装《烟火》时自动无感跳过">
-                    <input type="checkbox" id="set-yanhuoClock" ${s.integrations?.yanhuoClock === true ? 'checked' : ''}/>
-                    <span>🕰 <b>跨插件只读联动《烟火》时钟</b>（默认关；读取当前楼层 <code>世界.时间</code> 与 <code>主角所在</code>，用于日记落款、羁绊时间线与快照）</span>
                   </label>
                 </div>
               </div>
@@ -5168,7 +5152,7 @@ class ChronicleGrimoireApp {
                         </div>
                         <details class="cg-details" style="margin-top:2px;">
                           <summary>🛡 世界书读取防自反馈 &amp; 排除名单（所有通道通用）</summary>
-                          <div class="cg-hint-line" style="margin:6px 0 4px;">副 API 采集世界书时已自动跳过：<b>星辉典籍</b>、<b>烟火</b>、<b>彼方</b>、<b>剧情导演</b>的自写条目。如需额外排除规则/状态栏/模板条目，请每行填一个关键词（标题/备注包含即跳过，不按逗号切分）：</div>
+                          <div class="cg-hint-line" style="margin:6px 0 4px;">副 API 采集世界书时已自动跳过<b>星辉典籍</b>自身生成的蓝/绿灯条目。如需额外排除其他插件或规则/状态栏/模板条目，请每行填一个关键词（标题/备注包含即跳过，不按逗号切分）：</div>
                           <textarea class="cg-textarea" id="wb-excludeNames" rows="3" placeholder="例如：&#10;MVU变量更新&#10;文风规范&#10;状态栏模板">${esc(wb.excludeNames || '')}</textarea>
                           <label class="cg-check" style="margin-top:6px;">
                             <input type="checkbox" id="wb-useEjs" ${wb.useEjsEval !== false ? 'checked' : ''}/>
@@ -5527,7 +5511,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.2.0</span>
+                <span class="cg-fold-summary">v2.2.1</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -5699,7 +5683,6 @@ class ChronicleGrimoireApp {
       this.settings.showImmoralMark = DEFAULT_SETTINGS.showImmoralMark;
       this.settings.sources = { ...DEFAULT_SETTINGS.sources };
       this.settings.dataSources = { ...DEFAULT_SETTINGS.dataSources };
-      this.settings.integrations = { ...DEFAULT_SETTINGS.integrations };
       this.settings.mainApi = { ...DEFAULT_SETTINGS.mainApi };
       persist();
       this._scheduleChatTagHide(40, true);
@@ -5720,19 +5703,6 @@ class ChronicleGrimoireApp {
     });
     bind('#ds-readJsonPatch', 'change', (e) => { ensureDs().readJsonPatch = e.target.checked; persist(); });
     bind('#ds-allowSubApiInventory', 'change', (e) => { ensureDs().allowSubApiInventory = e.target.checked; persist(); });
-    bind('#set-yanhuoClock', 'change', (e) => {
-      if (!this.settings.integrations || typeof this.settings.integrations !== 'object') {
-        this.settings.integrations = { ...DEFAULT_SETTINGS.integrations };
-      }
-      this.settings.integrations.yanhuoClock = e.target.checked;
-      persist();
-      if (e.target.checked) {
-        const hit = readYanhuoWorldClockSync(getSTContext());
-        showToast(hit?.time ? `已联动《烟火》时钟：${hit.time}${hit.location ? ` · ${hit.location}` : ''}` : '已开启《烟火》只读联动（当前楼层暂未读到烟火快照，存在时自动生效）', false, 3000);
-      } else {
-        showToast('已关闭《烟火》时钟只读联动');
-      }
-    });
     bind('#set-showImmoralMark', 'change', (e) => {
       this.settings.showImmoralMark = e.target.checked;
       persist();
@@ -6695,8 +6665,7 @@ class ChronicleGrimoireApp {
     bind('#snap-create', 'click', () => {
       const curCtx = getSTContext();
       const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
-      const _yhT = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(curCtx)?.time || '') : '';
-      pushChatSnapshot(this.data, `手动备份${chatLen ? `(第${chatLen}层)` : ''}`, curCtx, { force: true, worldTime: _yhT });
+      pushChatSnapshot(this.data, `手动备份${chatLen ? `(第${chatLen}层)` : ''}`, curCtx, { force: true });
       saveChatData(this.data);
       this.render({ preserveScroll: true });
       showToast('📸 已创建当前记录快照');
@@ -7009,11 +6978,7 @@ class ChronicleGrimoireApp {
             penis: v('pb_penis'), scrotum: v('pb_scrotum'),
           },
         };
-        linkIntimateMilestones(
-          { privateProfile: _prevPrivSnap },
-          target,
-          { worldTime: this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(getSTContext())?.time || '') : '' }
-        );
+        linkIntimateMilestones({ privateProfile: _prevPrivSnap }, target);
         target.updatedAt = Date.now();
         if (isNew) {
           if (this.data.ignoredNames?.[target.name]) delete this.data.ignoredNames[target.name];
@@ -7385,16 +7350,15 @@ class ChronicleGrimoireApp {
         const liveChar = this.data.characters.find(x => x.id === charObj.id);
         if (!liveChar) { showToast(`角色「${charObj.name}」已被移除，未能保存关系`, true); return; }
         liveChar.bonds = Array.isArray(liveChar.bonds) ? liveChar.bonds : [];
-        const _yhBondTime = this.settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(getSTContext())?.time || '') : '';
         if (isEdit) {
           let idx = liveChar.bonds.findIndex(x => (b.targetId && x.targetId === b.targetId) || (b.targetName && x.targetName === b.targetName));
           if (idx === -1 && editIdx >= 0 && editIdx < liveChar.bonds.length) idx = editIdx;
           const prevB = idx >= 0 ? liveChar.bonds[idx] : b;
-          nb.milestones = evolveBondMilestones(prevB, nb, { worldTime: _yhBondTime });
+          nb.milestones = evolveBondMilestones(prevB, nb);
           if (idx >= 0) liveChar.bonds[idx] = nb;
           else liveChar.bonds.push(nb);
         } else {
-          nb.milestones = evolveBondMilestones(null, nb, { worldTime: _yhBondTime });
+          nb.milestones = evolveBondMilestones(null, nb);
           liveChar.bonds.push(nb);
         }
         if (emo.enabled && emo.enforceMathGuard) {

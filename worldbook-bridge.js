@@ -1,4 +1,4 @@
-// worldbook-bridge.js — 星辉典籍 v2.2.0 标准世界书双灯投影 & 防自反馈读取引擎
+// worldbook-bridge.js — 星辉典籍 v2.2.1 标准世界书双灯投影 & 防自反馈读取引擎
 
 import { getRequestHeadersSafe, getSTContext, getTavernHelper, withWorldbookLock } from './host.js';
 
@@ -10,12 +10,9 @@ const SENSITIVE_NAME_WORDS = [
 ];
 export const MANAGED_BOOK_PREFIX = 'CG_Grimoire_';
 
-/** 自身及常见兄弟插件自写条目标识：读取世界书时自动排除，杜绝自反馈污染循环 */
+/** 自身写入的世界书条目标识：读取世界书时自动排除，杜绝自反馈污染循环 */
 const PLUGIN_ENTRY_SIGNATURES = [
   { flag: 'grimoire', prefixes: ['【星辉典籍】', '【星辉】档案·', '【星辉】私密·', '【星辉】回忆·'], heads: ['[星辉典籍'] },
-  { flag: 'yanhuo',   prefixes: ['【烟火】世界动向', '【烟火】组织·', '【烟火】地区·', '【烟火】事态·', '【烟火】往事·'], heads: ['[烟火 ·'] },
-  { flag: 'bifang',   prefixes: ['【彼方】NPC幕后生活', '【彼方】NPC明细·', '【彼方】角色信息明细·'], heads: ['[彼方 ·'] },
-  { flag: 'daoyan',   prefixes: ['【剧情导演】'], heads: ['[剧情导演 ·'] },
 ];
 
 let _lastWbStatus = {

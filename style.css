@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.2.0
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.2.1
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -4879,17 +4879,6 @@ grimoire_update {
   flex-wrap: wrap;
   gap: 8px;
 }
-.cg-yh-clock-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(242, 204, 128, 0.45);
-  background: rgba(242, 204, 128, 0.12);
-  color: #ffe2a8;
-  font-size: 0.73em;
-}
 .cg-badge-archived {
   display: inline-flex;
   align-items: center;
@@ -5110,7 +5099,10 @@ grimoire_update {
   font-size: 0.88em !important;
   line-height: 1.35 !important;
   box-shadow: none !important;
-  word-break: break-all;
+  display: inline-block;
+  max-width: 100%;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 .cg-deck-card code {
   background: rgba(120, 88, 36, 0.11) !important;
@@ -5200,4 +5192,91 @@ grimoire_update {
   border-color: rgba(255, 100, 120, 0.85) !important;
   background: rgba(48, 12, 22, 0.95) !important;
   color: #ffd4da !important;
+}
+
+
+/* ==========================================================================
+   v2.2.1 悬浮书防点击穿透 + 贴边收纳透明化 & 大热区易点直出
+   ========================================================================== */
+
+/* 3D 展开动画期间，仅在原书位置保留透明防穿透护盾，拦截延迟合成 click */
+.cg-book-flip-stage > .cg-flip-hit-shield {
+  position: fixed;
+  pointer-events: auto !important;
+  background: transparent;
+  z-index: 12;
+  touch-action: none;
+}
+
+/* 贴边收纳容器：外层为 48x96px 透明大触控热区（避开手机边缘返回手势死区，轻松点中） */
+.cg-floating-book.is-stowed {
+  width: 48px !important;
+  height: 96px !important;
+  opacity: 1 !important;
+  background: transparent !important;
+  display: flex !important;
+  align-items: center !important;
+  z-index: 9986 !important;
+  touch-action: none !important;
+  pointer-events: auto !important;
+  transition: transform 0.18s ease !important;
+}
+.cg-floating-book.is-stowed.stow-right {
+  justify-content: flex-end !important;
+}
+.cg-floating-book.is-stowed.stow-left {
+  justify-content: flex-start !important;
+}
+.cg-floating-book.is-stowed.is-hidden-for-modal {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.cg-floating-book.is-stowed:hover:not(.is-dragging) {
+  width: 48px !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+/* 内层可见书签条：纤细、轻透半透明，不打扰酒馆整体视觉；悬停/按下/拖动时浮现 */
+.cg-floating-book.is-stowed .cg-stow-tab {
+  width: 20px !important;
+  height: 70px !important;
+  opacity: 0.28 !important;
+  background: linear-gradient(180deg, rgba(64, 32, 24, 0.56) 0%, rgba(40, 18, 13, 0.52) 55%, rgba(28, 12, 9, 0.56) 100%) !important;
+  border: 1px solid rgba(226, 196, 136, 0.36) !important;
+  color: rgba(244, 220, 168, 0.88) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 236, 196, 0.12) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: opacity 0.2s ease, width 0.18s ease, background 0.2s ease, border-color 0.2s ease !important;
+  pointer-events: none !important;
+}
+.cg-floating-book.is-stowed.stow-right .cg-stow-tab {
+  border-right: none !important;
+  border-radius: 10px 0 0 10px !important;
+}
+.cg-floating-book.is-stowed.stow-left .cg-stow-tab {
+  border-left: none !important;
+  border-radius: 0 10px 10px 0 !important;
+}
+.cg-floating-book.is-stowed:hover .cg-stow-tab,
+.cg-floating-book.is-stowed:active .cg-stow-tab,
+.cg-floating-book.is-stowed.is-dragging .cg-stow-tab {
+  width: 26px !important;
+  opacity: 0.88 !important;
+  background: linear-gradient(180deg, rgba(75, 35, 25, 0.88) 0%, rgba(50, 21, 15, 0.86) 55%, rgba(36, 14, 10, 0.90) 100%) !important;
+  border-color: rgba(232, 200, 136, 0.72) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 236, 196, 0.22) !important;
+}
+.cg-floating-book.is-stowed[data-status="syncing"] .cg-stow-tab,
+.cg-floating-book.is-stowed[data-status="updated"] .cg-stow-tab,
+.cg-floating-book.is-stowed[data-status="error"] .cg-stow-tab {
+  opacity: 0.56 !important;
+}
+.cg-floating-book.is-stowed .cg-stow-tab-star {
+  text-shadow: none !important;
+  font-size: 10px !important;
+}
+.cg-floating-book.is-stowed .cg-stow-tab-arrow {
+  font-size: 11px !important;
 }

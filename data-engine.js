@@ -1,4 +1,4 @@
-// data-engine.js — v2.2.0 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全）（A+B+C：套装预设 + Diff追踪 + 归档/别名 + 羁绊时间线 + 日记绿灯回忆/MD导出 + 烟火只读时钟）
+// data-engine.js — v2.2.1 引擎（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -68,8 +68,6 @@ import {
   normalizeAliasesString,
   normalizeBondMilestones,
   normalizeOutfitPresets,
-  readYanhuoWorldClock,
-  readYanhuoWorldClockSync,
   splitAliases,
 } from './tier-c-helpers.js';
 import {
@@ -153,8 +151,6 @@ export {
   normalizeAliasesString,
   normalizeBondMilestones,
   normalizeOutfitPresets,
-  readYanhuoWorldClock,
-  readYanhuoWorldClockSync,
   splitAliases,
 };
 
@@ -351,10 +347,6 @@ export const DEFAULT_SETTINGS = {
   },
   // 命名接口预设（可保存/切换多套 Base URL + Key + 模型 + 参数）
   apiPresets: {},
-  // v2.0.0 跨插件只读联动（默认关闭，绝不写入其他插件变量）
-  integrations: {
-    yanhuoClock: false, // 只读读取《烟火》当前楼层 世界.时间 与 主角所在，用于日记落款、羁绊里程碑与楼层快照
-  },
   // 外观与字体
   theme: 'sapphire',      // 'sapphire' | 'parchment' | 'crimson' | 'moonlight'
   fontFamily: 'default',  // 'default' | 'serif' | 'kai' | 'sans' | 'system' | 'custom'
@@ -3057,12 +3049,7 @@ export function loadSettings() {
     allowSubApiInventory: ds.allowSubApiInventory === true,
   };
 
-  // 规范化跨插件只读联动（默认关闭）
-  const integ = (merged.integrations && typeof merged.integrations === 'object') ? merged.integrations : {};
-  merged.integrations = {
-    yanhuoClock: integ.yanhuoClock === true,
-  };
-
+  delete merged.integrations;
   // 规范化命名接口预设
   merged.apiPresets = (merged.apiPresets && typeof merged.apiPresets === 'object' && !Array.isArray(merged.apiPresets))
     ? stripDangerousKeys(merged.apiPresets)
@@ -3149,6 +3136,7 @@ export function saveSettings(settings) {
   delete clean.autoSubApiInterval;
   delete clean.flipInterval;
   delete clean.bookAutoFlip;
+  delete clean.integrations;
 
   const diff = _settingsBaseline ? computeSettingsDiff(_settingsBaseline, clean) : null;
   const ctx = getSTContext();
@@ -4655,7 +4643,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       accData,
       { characters: statPatchChars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true, worldTime: settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(ctx)?.time || '') : '' }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
     );
     accData = rStat.data;
     totalAdded += rStat.added;
@@ -4669,7 +4657,7 @@ export async function extractMVUUpdateFromST(settings, currentData, { forceRepro
       accData,
       { characters: batch.chars },
       settings.inventoryScope,
-      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true, worldTime: settings?.integrations?.yanhuoClock ? (readYanhuoWorldClockSync(ctx)?.time || '') : '' }
+      { ctx, preserveUserPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: true }
     );
     accData = rBat.data;
     totalAdded += rBat.added;
@@ -5181,7 +5169,7 @@ function selectCharsForInjection(data, inj, ctx) {
     } else if (idx < maxN) {
       score += 500 - idx * 10;
     }
-    // 上次注入粘性 +8（借鉴《烟火》）：平手或临界边缘防闪烁掉出
+    // 上次注入粘性 +8：平手或临界边缘防闪烁掉出
     if (stickyIds.has(c.id)) score += 8;
     return { c, idx, score };
   });
@@ -7060,7 +7048,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.2.0',
+    version: '2.2.1',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7868,7 +7856,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     working,
     { characters: filtered },
     settings.inventoryScope,
-    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: allowSubInv, worldTime: settings?.integrations?.yanhuoClock ? ((await readYanhuoWorldClock(ctx).catch(() => null))?.time || '') : '' }
+    { ctx, preserveUserPersona: true, overwriteRawPersona: true, emotionSettings: settings?.emotion, allowBodyInventory: allowSubInv }
   );
 
   // 副 API 模式下：若开启「未特别标注自动生成穿戴服饰」，对仍完全缺失穿戴服饰的角色自动补全一次（最多 4 人，跳过明确全裸）
@@ -7968,12 +7956,7 @@ export async function runMainApiExtraction(settings, currentData, callbacks = {}
 // =========================================================================
 
 export async function generateCharacterDiary({ character, allCharacters = [], moods, direction, wordCount, dateLabel, settings }) {
-  let yhClock = null;
-  if (settings?.integrations?.yanhuoClock === true) {
-    yhClock = await readYanhuoWorldClock(getSTContext()).catch(() => null);
-  }
-  const autoClockLabel = yhClock ? [yhClock.time, yhClock.location].filter(Boolean).join(' · ') : '';
-  const effDateLabel = String(dateLabel || '').trim() || autoClockLabel;
+  const effDateLabel = String(dateLabel || '').trim();
   const { userName, digest } = await collectFullContext(settings, [character.name]);
   const targetWc = Math.max(100, Math.min(3000, Math.round(Number(wordCount || settings.wordLimits?.diary || 500))));
   const commenters = pickRandomCommenters(character, allCharacters);
@@ -8001,7 +7984,6 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
         id: `diary_${Date.now().toString(36)}`,
         title: `关于「${topic.slice(0, 10)}」的手记`,
         dateLabel: effDateLabel || '星历402年 · 深夜',
-        worldTime: yhClock?.time || '',
         wbRecall: false,
         wbKeywords: '',
         createdAt: formatDateTime(new Date()),
@@ -8034,7 +8016,6 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
     id: `diary_${Date.now().toString(36)}`,
     title: parsed?.title?.trim() || `${character.name}的私密手记`,
     dateLabel: effDateLabel || parsed?.dateLabel?.trim() || formatDateTime(new Date()),
-    worldTime: yhClock?.time || '',
     wbRecall: false,
     wbKeywords: '',
     createdAt: formatDateTime(new Date()),

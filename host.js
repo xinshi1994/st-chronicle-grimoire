@@ -1,6 +1,6 @@
 // host.js — 星辉典籍 v1.5.0 统一宿主抽象层、五维归属锁 & 跨 iframe 世界书串行锁
 
-export const CG_VERSION = '2.2.0';
+export const CG_VERSION = '2.2.1';
 const WB_LOCK_KEY = '__tavernHelperWorldbookWriteLocks_v1__';
 
 export function getHostWin() {
@@ -221,7 +221,7 @@ export function getRequestHeadersSafe() {
   return { 'Content-Type': 'application/json' };
 }
 
-/** 跨 iframe 串行世界书写入锁（与烟火 / 彼方共用同一全局锁表，避免并发写互相覆盖） */
+/** 跨 iframe 串行世界书写入锁（避免并发写入互相覆盖） */
 export async function withWorldbookLock(bookName, task) {
   const key = String(bookName ?? '').trim();
   if (!key) return task();
