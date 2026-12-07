@@ -1,4 +1,4 @@
-// prompts.js — v2.3.0 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.3.1 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.0]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.1]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -171,7 +171,7 @@ export const DEFAULT_DISCOVER_SYSTEM_PROMPT = `你是「星辉典籍」角色甄
   ]
 }`;
 
-export const DEFAULT_SUB_API_SYSTEM_PROMPT = \`你是「星辉典籍」高精度档案分类检索官（阶段 2：按字段精确拆分与增量更新）。
+export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度档案分类检索官（阶段 2：按字段精确拆分与增量更新）。
 请将【{{user}}人设】、【角色卡参考】、【相关世界书】、【实时状态栏变量】、【聊天正文】与【思维链 CoT】中的信息，严格分类填入指定角色的对应字段。
 
 核心规则：

@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v2.3.0
+# 星辉典籍 · MVU 通用记录册 v2.3.1（热修加载报错）
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，**100% 兼容旧版存档**。本版新增 **通用 MVU 字段投影引擎（典籍 → 原卡）**、彻底修复 **正文新角色漏登记**，并上线 **☰ 角色名册（未登场后台行动 + 死亡置灰）**。
 
@@ -6,6 +6,12 @@
 
 1. 解压压缩包，将 `st-chronicle-grimoire/` **里面的 16 个文件**（新增 `mvu-projector.js`，勿多套一层文件夹）覆盖上传至仓库根目录（或本地扩展目录 `public/scripts/extensions/third-party/st-chronicle-grimoire`）。
 2. 在 SillyTavern / TauriTavern 中更新扩展并 **重启或强刷页面（`Ctrl+F5`）**。
+
+## v2.3.1 热修说明
+
+- **修复 `SyntaxError: Invalid or unexpected token` 加载失败**：修复 `prompts.js` 第 174 行 `DEFAULT_SUB_API_SYSTEM_PROMPT` 模板字符串**开头反引号被误转义为 `\``** 的语法错误。
+- **微调 `mvu-projector.js` 卸载逻辑**：`eventSource` 解绑改为显式分支判断，避免 `removeListener` 返回 `undefined` 时重复调用 `off`。
+- 校验脚本已同步升级，显式拦截字符串/模板/正则之外的任何裸反斜杠 `\`、非法非 ASCII 标点、严格模式八进制字面量/转义与畸形 `\x`/`\u` 转义。
 
 ## v2.3.0 更新日志
 
