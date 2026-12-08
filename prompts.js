@@ -1,4 +1,4 @@
-// prompts.js — v2.3.4 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.4.0 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.4]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.4.0]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -178,7 +178,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
 请将【{{user}}人设】、【角色卡参考】、【相关世界书】、【实时状态栏变量】、【聊天正文】与【思维链 CoT】中的信息，严格分类填入指定角色的对应字段。
 
 核心规则：
-1. **只输出纯 JSON**，绝不输出多余解释、注释或尾逗号。
+1. **只输出纯 JSON**，绝不输出多余解释、注释或尾逗号。若用户指令启用【纯增量输出模式】，对已建档老角色仅输出 \`id\`、\`name\` 及本轮发生变动或仍空缺的字段（无需重抄未变静态资料）；对本轮新登场角色则必须输出全量完整字段。
 2. **新角色必录铁律（绝不漏记！）**：**除已登记角色外，凡在【最近聊天正文】或【实时状态栏变量】中出现、并与主角或队伍产生实质交集（对话、同行、交易、战斗、救助、冲突、通信、互动提及等）的具名真实人物，一律必须新增建档写入 characters 数组！** 若未曾登记且当场死亡的一次性龙套可跳过；若已登记角色在剧情中明确死亡，**必须保留档案并标记 \`"isDead": true\`、\`"deathCause": "死因"\`、\`"deathTime": "时间或场景"\`**。仍严禁录入角色卡标题、版本号、面板名、小队名、载具名、无名泛称路人或从未出场的纯简介背景人物。
 3. **人设主角唯一优先（严禁双主角冲突 / 严禁写 "User" 或 "未知"）**：id: "user" 永远以【{{user}} 人设预设】的真实姓名为唯一主角。**严禁把「酒馆人设预设」与「角色卡自带默认主角」当成两个人同时写入，也严禁在 name / bonds[].targetName / fatefulEncounters[].targetName 中写 "User"、"user"、"你" 或 "未知"！** 若角色卡/状态栏自带另一位不同名默认主角，直接舍弃剔除；所有 NPC 对其好感、关系与初遇邂逅统一合并改记为指向【唯一主角】的真实姓名。
 4. **性别严禁瞎猜**：未明确提及性别时必须填 ""，严禁默认填“女”。
@@ -188,7 +188,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
    - powerSystem：有超凡力量填 mode: "supernatural"（含 systemName、currentLevel、summary 及关键突破节点 milestones: [{time, stage, note}]）；无超凡力量世界观填 mode: "wealth"（记录财富概况与资产关键节点）。
    - appearance：整体外形，同时包含五官模样与**穿着状态下的身材体格**。
    - **死亡与幕后动态字段**：若角色死亡填 \`"isDead": true, "deathCause": "死因", "deathTime": "时间/场景"\`（存活勿设 true）；若存活角色**本轮未在场/暂离**，请顺带填写 \`"offscreen": { "location": "当前所在", "activity": "后台正在进行的合理行动(15~45字)", "goal": "近期打算/去向" }\`。
-   - fatefulEncounters：精简记录与其他真实角色初次认识的情景（scene）及第一人称吐槽（roast）。**同一对象（尤其主角）严格只保留 1 条初遇记录，targetName 必须为真实姓名，严禁输出 targetName 为「未知 / User」或同一场初遇重复写两条！**
+   - **新角色初遇必填铁律（\`fatefulEncounters\`）**：凡新建档且已与主角产生交集的非主角角色（或已登记但 \`fatefulEncounters\` 仍为空 \`[]\` 且与主角有过交集的角色），**必须填写 1 条与主角的初遇记录**（\`targetName\` 填主角真实姓名，\`scene\` 写明初次相遇/交集的具体地点与情景，\`roast\` 写角色第一人称初印象心声或吐槽）！同一对象严格只保留 1 条，严禁写「未知 / User」或同一场初遇重复写两条！
 7. **背面私密档案（privateProfile · 私密档案全量NSFW补全铁律）**：
    - **唯一例外 \`partners\`（私密对象与行房记录）**：**必须实际发生过性关系才收录**；若无则填 \`[]\`，严禁编造虚假性经历。**未具名配偶占位铁律**：若设定/背景/正文明确写明角色已婚或有丈夫/老公（或妻子/配偶），且未明确说明“无性婚姻/从未同房/守身如玉”，**即使该丈夫尚未在正文登场、未给出姓名，也必须直接以 \`"name": "丈夫"\`（男角色未具名妻子填 \`"妻子"\`）登记在 partners 中**（relationType 填 \`"夫妻"\`，按婚龄定死明确正整数 count）；待该丈夫后续在正文出场并透露真名后，直接输出其真实姓名（relationType 仍为 \`"夫妻"\`），系统将自动把原 \`"丈夫"\` 占位条目无损替换为真名，绝不重复登记！婚前发生过关系的前任一并登记。relationType 仅限 \`夫妻 | 情侣 | 炮友 | 强迫\`。每条含：name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast。**行房次数 \`count\` 必须为明确阿拉伯数字正整数（如 \`"1次"\`、\`"6次"\`、\`"14次"\`），严禁模糊词**。
    - **⚠️ 其余全部栏位强制自动补全且必须为 NSFW 成人向描写（绝不留空！）**：除 \`partners\` 外，\`preferences\`、\`weaknesses\`、\`scent\` 以及对应性别的全部 \`body\` 部位**必须全部输出在 \`privateProfile\` 对象内（勿塞进顶层旧 \`body\`）**。设定/正文已有描述的**照设定扩展细化**；设定未提及的**必须由 AI 结合角色身份、年龄、体型、性格与职业自主合理原创补全**！**严禁留空，严禁填「未公开 / 保密 / 暂无 / 未知 / 略 / 发育良好 / 正常」等敷衍占位词，严禁拿“喜欢安静 / 无菌环境 / 晕血 / SAN值暴跌”等非性向 SFW 日常设定凑数！**
@@ -476,7 +476,7 @@ export function buildCompactGrimoireRulePrompt({
     `铁律：`,
     `1. ${deltaHint}严禁录卡名/版本号/旁白/载具/组织/无名路人；id:"user"固定为「${userName}」，未知性别填""勿猜。`,
     `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持；items/props/skills 严禁从正文随口抓取，skills 仅录明确技能/功法/专业技艺/天赋（体能/性格/习惯/弱点分别归入外形、性格、背景或私密弱点）。`,
-    `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
+    `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；首次建档且与主角有交集的角色须补1条 fatefulEncounters:[{targetName:"${userName}",scene:"初遇场景",roast:"第一人称初印象吐槽"}]；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
     includePrivate
       ? `4. privateProfile.partners 仅录实际发生过性关系者（count 须精确正整数如"6次"；明确已婚有丈夫但未出场/未具名者，先以 name:"丈夫",relationType:"夫妻" 占位登记，待出场揭晓真名后再用真名替换）；其余 preferences/weaknesses/scent 及对应性别 body 全部位须为 NSFW 成人向描写，严禁留空/未公开。`
       : `4. 若发生实质亲密关系或角色已婚（未出场丈夫先用 name:"丈夫",relationType:"夫妻" 占位），补写 privateProfile.partners（count 须精确正整数）；新建档请同时补全 NSFW 私密特质与身体部位。`,

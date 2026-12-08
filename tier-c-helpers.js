@@ -1,4 +1,4 @@
-// tier-c-helpers.js — 星辉典籍 v2.3.4（C 档玩法引擎）
+// tier-c-helpers.js — 星辉典籍 v2.4.0（C 档玩法引擎）
 // 包含：衣橱套装预设 / 本轮变动 Diff 追踪 / 角色别名与在场归档分类 / 羁绊演变时间线 / 日记 Markdown 导出
 
 const MAX_OUTFIT_PRESETS = 12;
@@ -370,8 +370,23 @@ export function computeSyncDiff(prevData, nextData) {
     if (!changed && String(pc.powerSystem?.currentLevel || '') !== String(nc.powerSystem?.currentLevel || '')) {
       changed = true;
     }
-    if (!changed && (pc.privateProfile?.partners?.length || 0) !== (nc.privateProfile?.partners?.length || 0)) {
+    if (!changed && (Boolean(pc.isDead) !== Boolean(nc.isDead) || String(pc.deathCause || '').trim() !== String(nc.deathCause || '').trim())) {
       changed = true;
+    }
+    if (!changed && (String(pc.offscreen?.activity || '').trim() !== String(nc.offscreen?.activity || '').trim() || String(pc.offscreen?.location || '').trim() !== String(nc.offscreen?.location || '').trim())) {
+      changed = true;
+    }
+    if (!changed && (pc.fatefulEncounters?.length || 0) !== (nc.fatefulEncounters?.length || 0)) {
+      changed = true;
+    }
+    if (!changed) {
+      const pSig = (Array.isArray(pc.privateProfile?.partners) ? pc.privateProfile.partners : [])
+        .map((p) => `${p?.name || ''}|${p?.relationType || ''}|${p?.count || ''}|${p?.lastDesc || ''}`)
+        .join(';;');
+      const nSig = (Array.isArray(nc.privateProfile?.partners) ? nc.privateProfile.partners : [])
+        .map((p) => `${p?.name || ''}|${p?.relationType || ''}|${p?.count || ''}|${p?.lastDesc || ''}`)
+        .join(';;');
+      if (pSig !== nSig) changed = true;
     }
 
     const addedItems = {};

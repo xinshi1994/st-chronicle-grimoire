@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.3.4 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.4.0 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -416,7 +416,8 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
   }
 }
 
-async function callViaTavernProxy({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal }) {
+async function callViaTavernProxy({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal, _maxTokAdjusted = false }) {
+  const effectiveMaxTokens = (!_maxTokAdjusted && isVolcengineArkUrl(base) && maxTokens > 32768) ? 32768 : maxTokens;
   const th = getTavernHelper();
   if (!th || typeof th.generateRaw !== 'function') {
     throw new Error('当前环境未检测到酒馆助手 generateRaw 转发接口，无法走酒馆转发');
@@ -459,7 +460,7 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
         should_silence: true,
         should_stream: !!stream,
         max_chat_history: 0,
-        custom_api: { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: (isVolcengineArkUrl(base) && maxTokens > 32768) ? 32768 : maxTokens },
+        custom_api: { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: effectiveMaxTokens },
         ordered_prompts: ordered,
       }),
       abortPromise,
@@ -475,6 +476,14 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
       const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
     }
     const msg = err instanceof Error ? err.message : String(err);
+    const allowedMax = !_maxTokAdjusted ? extractAllowedMaxTokensFromError(msg) : null;
+    if (allowedMax && allowedMax < effectiveMaxTokens) {
+      recordConsoleLine('warn', `[星辉典籍] 酒馆转发接口限制 max_tokens <= ${allowedMax}（当前 ${effectiveMaxTokens}），已自动降配并重试`);
+      return callViaTavernProxy({
+        base, apiKey, model, messages, temperature,
+        maxTokens: allowedMax, stream, timeoutMs, signal, _maxTokAdjusted: true,
+      });
+    }
     if (/酒馆转发|超时|正文为空/.test(msg)) throw err;
     throw new Error(`通过酒馆转发请求失败：${msg}${detectPolicyHint(msg)}`);
   } finally {

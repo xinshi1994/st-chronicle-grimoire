@@ -1,4 +1,4 @@
-// data-engine.js — v2.3.4 引擎（火山方舟适配 + NPC↔NPC首轮羁绊网 + 未出场丈夫占位自动替换）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.4.0 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -373,6 +373,10 @@ export const DEFAULT_SETTINGS = {
     maxTokens: 16000,                  // 抬高默认上限，避免思考模型推理链耗尽正文
     timeoutSec: 120,
     twoStageDiscover: true,
+    deltaSync: true,                   // v2.4.0 智能瘦身与纯增量输出（老角色仅输出变动项，自动折叠已故/归档，提速省 Token）
+    creativeModel: '',                 // v2.4.0 选填：文案/日记/私密精修专属模型（留空则共用上方 model）
+    creativeBaseUrl: '',               // v2.4.0 选填：精修模型独立 Base URL（留空则共用上方 baseUrl）
+    creativeApiKey: '',                // v2.4.0 选填：精修模型独立 API Key（留空则共用上方 apiKey）
     autoGenOutfit: true,               // 填入 API 且未特别标注服饰时自动生成合理穿戴服饰
     autoGenPrivateNsfw: true,          // 填入 API 时自动补全背面私密档案 NSFW 栏位（除 partners 外不留空）
     autoOffscreenUpdate: true,         // 同步时顺带为未登场存活角色推演 1 句后台行动（0 额外请求）
@@ -920,10 +924,22 @@ export function normalizeSpousePlaceholderName(rawName) {
   return String(rawName ?? '').trim();
 }
 
-function isCurrentSpouseRelationText(rel) {
+function isCurrentSpouseRelationText(rel, otherCharNames = null) {
   const s = String(rel ?? '').trim();
   if (!s) return false;
-  if (/(?:前夫|前妻|前任|离异|离婚|未婚|假夫妻|名义|非夫妻|并非夫妻|小叔|大伯|姐夫|妹夫|岳父|公公|婆婆|母亲|父亲)/.test(s)) return false;
+  // 1. 严格排除第三方人物称谓 + 配偶（如“闺蜜的丈夫”“姐姐的老公”“队长之妻”“别人的老公”“小姐的夫君”）
+  if (/(?:朋友|闺蜜|好友|挚友|姐姐|妹妹|哥哥|弟弟|表姐|表妹|堂姐|堂妹|师姐|师妹|师兄|师弟|学姐|学妹|师父|师傅|老师|队长|团长|首领|老板|上司|领导|前辈|邻居|同事|同僚|他人|别人|旁人|外人|同伴|队友|搭档|主子|主人|小姐|夫人|太太|少爷|公子|老爷|母亲|妈妈|父亲|爸爸|阿姨|姑姑|小姨|女儿|儿子|下属|手下).{0,3}(?:的|之)?\s*(?:丈夫|老公|夫君|妻子|老婆|夫人|配偶|爱人|伴侣)/.test(s)) {
+    return false;
+  }
+  // 2. 若包含「某人 + 的/之 + 丈夫/妻子」，且前缀命中了其他已登记角色姓名（如“林薇的丈夫”），直接排除
+  const mPoss = s.match(/([\u4e00-\u9fa5A-Za-z]{2,10})(?:的|之)\s*(?:丈夫|老公|夫君|妻子|老婆|夫人|配偶)/);
+  if (mPoss && otherCharNames instanceof Set && otherCharNames.has(mPoss[1])) {
+    return false;
+  }
+  // 3. 排除前任、未婚、名义假夫妻、已故配偶及姻亲称谓（保留“冷战中的丈夫 / 失踪的丈夫 / 结发妻子”等真实配偶修饰语）
+  if (/(?:前夫|前妻|前任|离异|离婚|未婚|假夫妻|名义|非夫妻|并非夫妻|亡夫|亡妻|先夫|先妻|小叔|大伯|姐夫|妹夫|姑父|姨夫|舅妈|婶婶|伯母|舅母|嫂子|弟妹|弟媳|岳父|岳母|公公|婆婆|母亲|父亲|义父|义母)/.test(s)) {
+    return false;
+  }
   return /(?:丈夫|老公|夫君|妻子|老婆|夫人|结发|正妻|原配|配偶|夫妻)/.test(s);
 }
 
@@ -978,19 +994,33 @@ export function reconcileSpousePartnerPlaceholders(data) {
   if (!chars.length) return false;
   let anyChanged = false;
 
-  const findRealSpouseNameFor = (ch) => {
+  const isGenderCompatibleWithSpouseKind = (candName, phKind) => {
+    if (!phKind || phKind === 'spouse') return true;
+    const cand = chars.find(x => x && x.name === candName);
+    const cg = normalizeGender(cand?.gender || '');
+    if (!cg) return true;
+    if (phKind === 'husband' && cg === '女') return false;
+    if (phKind === 'wife' && cg === '男') return false;
+    return true;
+  };
+
+  const findRealSpouseNameFor = (ch, phKind = '') => {
+    const otherNames = new Set(chars.filter(x => x && x !== ch && x.name).map(x => x.name));
     for (const b of (ch.bonds || [])) {
       if (!b || !b.targetName) continue;
       const tn = String(b.targetName).trim();
       if (!tn || tn === ch.name || isSpousePlaceholderName(tn) || isGenericUserPlaceholder(tn)) continue;
-      if (isCurrentSpouseRelationText(b.relation)) return tn;
+      const thirdPartyNames = new Set([...otherNames].filter(n => n !== tn));
+      if (isCurrentSpouseRelationText(b.relation, thirdPartyNames) && isGenderCompatibleWithSpouseKind(tn, phKind)) return tn;
     }
     for (const other of chars) {
       if (!other || other === ch || !other.name || isSpousePlaceholderName(other.name) || isGenericUserPlaceholder(other.name)) continue;
+      if (!isGenderCompatibleWithSpouseKind(other.name, phKind)) continue;
+      const thirdPartyNames = new Set([...otherNames].filter(n => n !== other.name));
       for (const b of (other.bonds || [])) {
         if (!b) continue;
         const hitsCh = (b.targetId && b.targetId === ch.id) || (b.targetName && b.targetName === ch.name);
-        if (hitsCh && isCurrentSpouseRelationText(b.relation)) return other.name;
+        if (hitsCh && isCurrentSpouseRelationText(b.relation, thirdPartyNames)) return other.name;
       }
     }
     return '';
@@ -1015,7 +1045,8 @@ export function reconcileSpousePartnerPlaceholders(data) {
     });
     if (!phIndices.length) continue;
 
-    const resolvedName = realSpousePartner?.name || findRealSpouseNameFor(ch);
+    const primaryKind = getSpousePlaceholderKind(partners[phIndices[0]]?.name || '');
+    const resolvedName = realSpousePartner?.name || findRealSpouseNameFor(ch, primaryKind);
     if (!resolvedName) continue;
 
     if (realSpousePartner) {
@@ -3125,7 +3156,7 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律') || !s.includes('未具名配偶占位铁律') || !s.includes('全员羁绊网必录铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律') || !s.includes('未具名配偶占位铁律') || !s.includes('全员羁绊网必录铁律') || !s.includes('新角色初遇必填铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
@@ -3137,7 +3168,8 @@ function isUnmodifiedLegacySubApiPrompt(text) {
     && s.includes('输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。');
   const isV210Default = s.includes('2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色') && s.includes('私密档案全量NSFW补全铁律');
   const isV230Default = s.includes('新角色必录铁律') && s.includes('10. **羁绊星图与初始好感防误判**：');
-  return isV1Old || isV135To200Default || isV210Default || isV230Default;
+  const isV234Default = s.includes('全员羁绊网必录铁律') && s.includes('- fatefulEncounters：精简记录与其他真实角色初次认识的情景');
+  return isV1Old || isV135To200Default || isV210Default || isV230Default || isV234Default;
 }
 
 export function loadSettings() {
@@ -3303,6 +3335,10 @@ export function loadSettings() {
   merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
   merged.subApi.autoGenPrivateNsfw = merged.subApi.autoGenPrivateNsfw !== false;
   merged.subApi.autoOffscreenUpdate = merged.subApi.autoOffscreenUpdate !== false;
+  merged.subApi.deltaSync = merged.subApi.deltaSync !== false;
+  merged.subApi.creativeModel = String(merged.subApi.creativeModel || '').trim();
+  merged.subApi.creativeBaseUrl = String(merged.subApi.creativeBaseUrl || '').trim();
+  merged.subApi.creativeApiKey = String(merged.subApi.creativeApiKey || '').trim();
   merged.autoRollbackOnSwipe = merged.autoRollbackOnSwipe !== false;
 
   if (typeof merged.subApi.customSystemPrompt === 'string' && isUnmodifiedLegacySubApiPrompt(merged.subApi.customSystemPrompt)) {
@@ -7344,7 +7380,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.3.4',
+    version: '2.4.0',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7563,6 +7599,30 @@ export function isSubApiReady(settings) {
   const model = String(sub.model || '').trim();
   if (!base || !model) return false;
   if (String(sub.apiKey || '').trim()) return true;
+  return /localhost|127\.0\.0\.1|192\.168\.|10\.\d+\./i.test(base);
+}
+
+/** 获取文案/日记/私密精修专属副 API 配置（未单独填写时自动继承常规副 API） */
+export function getCreativeSubApi(settings) {
+  const sub = settings?.subApi || {};
+  const cBase = String(sub.creativeBaseUrl || '').trim();
+  const cKey = String(sub.creativeApiKey || '').trim();
+  const cMod = String(sub.creativeModel || '').trim();
+  return {
+    ...sub,
+    baseUrl: cBase || String(sub.baseUrl || '').trim(),
+    apiKey: cKey || String(sub.apiKey || '').trim(),
+    model: cMod || String(sub.model || '').trim(),
+    _isDedicatedCreative: Boolean(cMod || cBase),
+  };
+}
+
+export function isCreativeSubApiReady(settings) {
+  const eff = getCreativeSubApi(settings);
+  const base = String(eff.baseUrl || '').trim();
+  const model = String(eff.model || '').trim();
+  if (!base || !model) return false;
+  if (String(eff.apiKey || '').trim()) return true;
   return /localhost|127\.0\.0\.1|192\.168\.|10\.\d+\./i.test(base);
 }
 
@@ -7861,7 +7921,8 @@ export async function autoCompletePrivateProfileViaApi({
   if (!forceAll && chk.isComplete) return { ok: true, filledCount: 0, reason: '已完整' };
 
   const ctx = getSTContext();
-  const subReady = isSubApiReady(settings);
+  const creativeSub = getCreativeSubApi(settings);
+  const subReady = isCreativeSubApiReady(settings);
   const mainReady = allowMainApi && isMainApiUnlocked(settings, ctx);
   if (!subReady && !mainReady) {
     throw new Error('未配置副 API 且未解锁酒馆主 API（可在「编辑私密」中使用本地一键补全模板）');
@@ -7875,7 +7936,7 @@ export async function autoCompletePrivateProfileViaApi({
   });
 
   const raw = subReady
-    ? await callOpenAICompatible(settings.subApi, [
+    ? await callOpenAICompatible(creativeSub, [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ], { temperature: 0.72, maxTokens: 2800, signal })
@@ -7912,7 +7973,7 @@ export async function autoCompletePrivateProfileViaApi({
     }
   }
   if (filledCount > 0) character.updatedAt = Date.now();
-  return { ok: filledCount > 0, filledCount, engine: subReady ? `副API (${settings.subApi.model})` : '酒馆主API' };
+  return { ok: filledCount > 0, filledCount, engine: subReady ? `${creativeSub._isDedicatedCreative ? '精修API' : '副API'} (${creativeSub.model})` : '酒馆主API' };
 }
 
 
@@ -8068,7 +8129,26 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     discardedHeroes.forEach(h => redirectBondsToUser(working, h, userName));
   }
 
-  const targetNames = Array.from(new Set([...working.characters.filter(c => !c.isUser).map(c => c.name), ...discoveredNames]));
+  const useDeltaSync = settings.subApi?.deltaSync !== false;
+  const recentEvidence = `${baseCtx.bodyOnlyDigest || ''}\n${baseCtx.mvuDigest || ''}`;
+  const isMentionedRecently = (ch) => {
+    if (!ch || ch.isUser || ch.id === 'user') return true;
+    if (discoveredNames.includes(ch.name)) return true;
+    const keys = [ch.name, ...splitAliases(ch.aliases || '')].filter(Boolean);
+    return keys.some((k) => k.length >= 2 && recentEvidence.includes(k));
+  };
+
+  // 智能折叠未在近期出现的已故/已归档角色（不塞入重型 JSON，仅传单行封存名单防重复建档，working 原数据 100% 保留）
+  const foldedInactiveChars = useDeltaSync
+    ? working.characters.filter(c => c && !c.isUser && (isCharacterDead(c) || isCharacterArchived(c)) && !isMentionedRecently(c))
+    : [];
+  const foldedIdSet = new Set(foldedInactiveChars.map(c => c.id));
+  const activeWorkingChars = working.characters.filter(c => !foldedIdSet.has(c.id));
+
+  const targetNames = Array.from(new Set([
+    ...activeWorkingChars.filter(c => !c.isUser).map(c => c.name),
+    ...discoveredNames,
+  ]));
 
   let loreDigest = baseCtx.loreDigest;
   let wiCount = baseCtx.stats.worldInfo;
@@ -8078,25 +8158,83 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     wiCount = lore.count;
   }
 
+  const missingEncounterNames = [];
+  const slimBondForPrompt = (b) => ({
+    targetId: b.targetId || undefined,
+    targetName: b.targetName,
+    relation: b.relation,
+    category: b.category,
+    affinity: b.affinity,
+    hostility: b.hostility,
+    hostilityLocked: b.hostilityLocked || undefined,
+    icebreakProgress: b.icebreakProgress || undefined,
+    brokenAffinityLocks: Array.isArray(b.brokenAffinityLocks) && b.brokenAffinityLocks.length ? b.brokenAffinityLocks : undefined,
+    comment: b.comment,
+    isAutoMirror: b.isAutoMirror || undefined,
+  });
+
   const slimExisting = {
-    characters: working.characters.map(c => ({
-      id: c.id, isUser: c.isUser, name: c.name, title: c.title, isDead: !!c.isDead, deathCause: c.deathCause || undefined, offscreen: (c.offscreen?.activity || c.offscreen?.location) ? { location: c.offscreen.location, activity: c.offscreen.activity, goal: c.offscreen.goal } : undefined,
-      gender: c.gender, age: c.age, height: c.height, race: c.race,
-      personality: c.personality, innerThoughts: c.innerThoughts, mentalState: c.mentalState,
-      powerSystem: c.powerSystem, appearance: c.appearance,
-      outfit: c.outfit, outfitComment: c.outfitComment, background: c.background, relationsSummary: c.relationsSummary,
-      fatefulEncounters: c.fatefulEncounters,
-      privateProfile: c.privateProfile,
-      inventory: settings.inventoryScope === 'user_only' && !c.isUser ? undefined : c.inventory,
-      bonds: c.bonds,
-    })),
+    characters: activeWorkingChars.map((c) => {
+      const inRecent = isMentionedRecently(c);
+      const pChk = inspectCharMissingPrivate(c);
+      const hasCore = Boolean(c.personality && c.appearance && c.background);
+      if (!c.isUser && !isCharacterDead(c) && (!Array.isArray(c.fatefulEncounters) || c.fatefulEncounters.length === 0)) {
+        missingEncounterNames.push(c.name);
+      }
+      const compactBonds = Array.isArray(c.bonds) ? c.bonds.map(slimBondForPrompt) : [];
+      const compactPriv = (useDeltaSync && pChk.isComplete)
+        ? { _complete: true, partners: c.privateProfile?.partners || [] }
+        : c.privateProfile;
+      const foldAwayStatic = useDeltaSync && !c.isUser && !inRecent && hasCore;
+      const compactInv = (settings.inventoryScope === 'user_only' && !c.isUser)
+        ? undefined
+        : (foldAwayStatic
+            ? {
+                wearing: (c.inventory?.clothing || []).filter(isItemEquipped).map(x => x.name),
+                equipped: (c.inventory?.equipment || []).filter(isItemEquipped).map(x => x.name),
+              }
+            : c.inventory);
+      return {
+        id: c.id,
+        isUser: c.isUser,
+        name: c.name,
+        aliases: c.aliases || undefined,
+        title: c.title,
+        isDead: !!c.isDead,
+        deathCause: c.deathCause || undefined,
+        offscreen: (c.offscreen?.activity || c.offscreen?.location)
+          ? { location: c.offscreen.location, activity: c.offscreen.activity, goal: c.offscreen.goal }
+          : undefined,
+        gender: c.gender,
+        age: c.age,
+        height: c.height,
+        race: c.race,
+        personality: foldAwayStatic ? `${String(c.personality).slice(0, 56)}…` : c.personality,
+        innerThoughts: c.innerThoughts,
+        mentalState: c.mentalState,
+        powerSystem: (c.powerSystem?.systemName || c.powerSystem?.currentLevel || c.powerSystem?.summary) ? c.powerSystem : undefined,
+        appearance: foldAwayStatic ? undefined : c.appearance,
+        outfit: c.outfit,
+        outfitComment: foldAwayStatic ? undefined : c.outfitComment,
+        background: foldAwayStatic ? `${String(c.background).slice(0, 68)}…(已建档)` : c.background,
+        relationsSummary: foldAwayStatic ? undefined : c.relationsSummary,
+        fatefulEncounters: c.fatefulEncounters?.length ? c.fatefulEncounters : [],
+        privateProfile: compactPriv,
+        inventory: compactInv,
+        bonds: compactBonds,
+      };
+    }),
   };
+
+  const foldedInactiveLine = foldedInactiveChars.length
+    ? `【⚰️已封存的已故/归档角色（未在近期出场，本轮无需输出，亦严禁重复新建档）】：${foldedInactiveChars.map(c => `${c.name}（${isCharacterDead(c) ? '已故' : '已归档'}）`).join('、')}`
+    : '';
 
   const rosterLines = [
     `- ${userName}（id: "user", isUser: true，唯一主角）`,
     ...targetNames.map(nm => {
-      const ex = working.characters.find(c => c.name === nm);
-      return `- ${nm}（${ex ? `id: "${ex.id}"` : '新角色'}）`;
+      const ex = activeWorkingChars.find(c => c.name === nm);
+      return `- ${nm}（${ex ? `id: "${ex.id}" · 已建档` : '🆕本轮新登场 · 须输出全量完整字段'}）`;
     }),
   ].join('\n');
 
@@ -8126,7 +8264,11 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     `【💍已婚未具名配偶占位规则】：凡明确写明已婚/有丈夫（且非无性婚姻），即使丈夫尚未出场或未透露真名，也必须直接以 {"name":"丈夫","relationType":"夫妻","count":"明确正整数次",...} 记入该角色的 privateProfile.partners；待丈夫后续出场具名后直接改写其真实姓名即可自动无损替换。`,
     `【📌初始好感防漏记与名分原则】：(1) 若某角色在上一楼/更早楼层已出场但之前漏记、本楼首次建档，禁机械归0，须回溯前文互动累计推算并标 "lateRegistered":true；(2) 若本就是亲人/朋友/挚友等既有关系，按真实感情深浅给基础好感并标 "isBaseline":true；(3) ⚠️夫妻/未婚/恋人等名分绝不等于必然高好感，联姻/契约/强迫/冷战/破裂/利用可为0~20好感甚至伴随高恶感，须严格结合背景判定。`,
     emotionBlock ? `【⚠️强制情感与好恶感结算规则（结算 bonds[].affinity 与 bonds[].hostility 时必须严格遵守并覆写旧规则）】：\n${emotionBlock}` : '',
-    `【🆕新角色必录 & 死亡判定（最高优先级，覆盖一切旧名单限制）】：请仔细核对下方【最近聊天正文】与【实时状态栏变量】，**只要有与主角/队伍产生实质交集（对话/同行/交易/战斗/救助/冲突/互动提及）的具名新人物尚未在下方名单中，必须一并新建档输出进 characters 数组，绝不可遗漏！** 未登记且当场死亡的一次性龙套无需录入；已登记角色若在正文明确死亡，保留档案并加 "isDead":true,"deathCause":"死因","deathTime":"时间/场景"。`,
+    `【🆕新角色必录 & 初遇必填 & 死亡判定（最高优先级）】：请仔细核对下方【最近聊天正文】与【实时状态栏变量】，**只要有与主角/队伍产生实质交集（对话/同行/交易/战斗/救助/冲突/互动提及）的具名新人物尚未在已登记名单中，必须一并新建档输出进 characters 数组，绝不可遗漏！** 且凡新登场与「${userName}」有交集的角色${missingEncounterNames.length ? `（以及尚未补填初遇的已登记角色：${missingEncounterNames.slice(0, 8).join('、')}）` : ''}，**必须在 fatefulEncounters 填写 1 条与「${userName}」的初遇情景（scene）和第一人称心声吐槽（roast）**！未登记且当场死亡的一次性龙套无需录入；已登记角色若在正文明确死亡，保留档案并加 "isDead":true,"deathCause":"死因","deathTime":"时间/场景"。`,
+    useDeltaSync
+      ? `【⚡纯增量输出模式（大幅提速防截断）】：(1) 对【当前已有档案 JSON】中**已建档的老角色**：仅需输出 id、name 及**本轮实际发生变动或仍为空缺的字段**（如更新后的 innerThoughts / mentalState、换装后的 outfit 与变动衣物、新增或数值/评价变化的 bonds、新增或次数变化的 privateProfile.partners、暂离角色的 offscreen、死亡 isDead 等）；**未发生变化的 personality / background / appearance / 标有 "_complete":true 的 privateProfile.body / 未变动旧衣物请直接省略不输出，系统会自动 100% 无损保留！** 若某暂离老角色本轮毫无变化，可直接省略该角色。(2) 对**本轮新登场建档的角色**：必须输出**全量完整字段**（基础资料、fatefulEncounters 初遇记录、全套逐件穿戴服饰、完整 NSFW privateProfile 及全员 bonds）。`
+      : '',
+    foldedInactiveLine,
     settings.subApi?.autoOffscreenUpdate !== false
       ? `【🎭未登场角色后台动态】：对名单中**存活且最近 2 楼未在现场出现**的暂离角色，请顺带输出 "offscreen":{"location":"所在地点","activity":"此刻后台正在做的具象行动(16~45字)","goal":"短期打算"}（0 额外开销）。`
       : '',
@@ -8305,6 +8447,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       autoPrivChars,
       stage1Ok,
       discoveredCount: discoveredNames.length,
+      deltaSync: useDeltaSync,
+      foldedInactiveCount: foldedInactiveChars.length,
       requestText,
       rawResponse: rawOut,
       attempts,
@@ -8347,9 +8491,10 @@ export async function generateCharacterDiary({ character, allCharacters = [], mo
 
   let rawText = '';
   let engine = '';
-  if (isSubApiReady(settings)) {
-    engine = `副API · ${settings.subApi.model}`;
-    rawText = await callOpenAICompatible(settings.subApi, [
+  const creativeSub = getCreativeSubApi(settings);
+  if (isCreativeSubApiReady(settings)) {
+    engine = `${creativeSub._isDedicatedCreative ? '精修API' : '副API'} · ${creativeSub.model}`;
+    rawText = await callOpenAICompatible(creativeSub, [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ], { temperature: 0.85, maxTokens: Math.min(12000, Math.max(1500, Math.round(targetWc * 3.0 + commenters.length * 140))) });
@@ -8412,9 +8557,10 @@ export async function generateDiaryComments({ diary, character, allCharacters = 
   const commenters = pickRandomCommenters(character, allCharacters);
   if (!commenters.length) return [];
 
-  if (isSubApiReady(settings)) {
+  const creativeSub = getCreativeSubApi(settings);
+  if (isCreativeSubApiReady(settings)) {
     const { systemPrompt, userPrompt } = buildDiaryCommentsPrompt({ diary, character, commenters });
-    const raw = await callOpenAICompatible(settings.subApi, [
+    const raw = await callOpenAICompatible(creativeSub, [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ], { temperature: 0.9, maxTokens: 900 });
@@ -8487,8 +8633,9 @@ export async function generateOutfitCommentAI({ character, allCharacters = [], s
     return null;
   };
 
-  if (isSubApiReady(settings)) {
-    const raw = await callOpenAICompatible(settings.subApi, [
+  const creativeSub = getCreativeSubApi(settings);
+  if (isCreativeSubApiReady(settings)) {
+    const raw = await callOpenAICompatible(creativeSub, [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ], { temperature: 0.88, maxTokens: 520 });
@@ -8648,10 +8795,11 @@ export function mergePatchIntoData(
       }
     }
 
-    // 力量体系 / 财富
+    // 力量体系 / 财富（防止模型输出全空默认 supernatural 骨架把用户手设的 wealth 模式冲掉）
     if (inc.powerSystem && typeof inc.powerSystem === 'object') {
       const ps = inc.powerSystem;
-      if (ps.mode === 'wealth' || ps.mode === 'supernatural') {
+      const hasPsContent = isValidVal(ps.systemName) || isValidVal(ps.currentLevel) || isValidVal(ps.summary) || (Array.isArray(ps.milestones) && ps.milestones.length > 0);
+      if ((ps.mode === 'wealth' || ps.mode === 'supernatural') && (isNew || ps.mode === 'wealth' || hasPsContent)) {
         if (target.powerSystem.mode !== ps.mode) { target.powerSystem.mode = ps.mode; changed = true; }
       }
       for (const pk of ['systemName', 'currentLevel', 'summary']) {
@@ -8868,6 +9016,7 @@ export function mergePatchIntoData(
     !!a.pathologicalLock === !!b.pathologicalLock &&
     !!a.pathologicalBroken === !!b.pathologicalBroken &&
     (a.pathologicalBreakerName || '') === (b.pathologicalBreakerName || '') &&
+    !!a.isAutoMirror === !!b.isAutoMirror &&
     (a.comment || '') === (b.comment || '') &&
     JSON.stringify(normalizeBrokenLocks(a.brokenAffinityLocks)) === JSON.stringify(normalizeBrokenLocks(b.brokenAffinityLocks))
   );
@@ -8939,6 +9088,7 @@ export function mergePatchIntoData(
         pathologicalBroken: checked.pathologicalBroken,
         pathologicalBreakerName: checked.pathologicalBreakerName,
         comment: isValidVal(b.comment) ? String(b.comment).trim() : (exist?.comment || ''),
+        isAutoMirror: false,
       };
       cleanBond.milestones = evolveBondMilestones(exist || null, cleanBond, { worldTime });
       if (exist) {

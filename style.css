@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.3.4
+   星辉典籍 · MVU 通用记录册 (Chronicle Grimoire) v2.4.0
    精简重构版：合上悬浮书(点击3D展开) / 高色差堆叠纸卡(未点浮动·点击停止·抽出切页) / 极简滑块与折叠设置
    ========================================================================== */
 
@@ -6202,5 +6202,58 @@ grimoire_update {
 .cg-proj-grp.is-g-custom { background: rgba(196, 181, 253, 0.20); color: #ddd6fe; }
 .cg-proj-diff {
   font-size: 0.94em;
+  word-break: break-word;
+}
+
+
+/* ==========================================================================
+   v2.4.0 羁绊星图「双向视角同屏对比」卡片栏
+   ========================================================================== */
+.cg-bond-recip {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px dashed rgba(214, 186, 129, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.cg-bond-recip:hover {
+  border-color: var(--cg-border-strong);
+  background: rgba(255, 255, 255, 0.07);
+}
+.cg-bond-recip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.74em;
+}
+.cg-bond-recip-who {
+  color: var(--cg-gold);
+  font-weight: 600;
+}
+.cg-bond-recip-who > em {
+  font-style: normal;
+  color: var(--cg-text-muted);
+  font-weight: 500;
+}
+.cg-bond-recip-nums {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.cg-bond-recip-nums .is-aff { color: var(--cg-love-bright); }
+.cg-bond-recip-nums .is-hos { color: var(--cg-enemy-bright); }
+.cg-bond-recip-cmt {
+  font-size: 0.77em;
+  line-height: 1.48;
+  color: var(--cg-text-muted);
   word-break: break-word;
 }

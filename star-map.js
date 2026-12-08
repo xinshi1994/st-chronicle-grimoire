@@ -1,4 +1,4 @@
-// star-map.js — 交互式 3D 羁绊星图 v2.3.4
+// star-map.js — 交互式 3D 羁绊星图 v2.4.0
 // 支持：长按空白平移移动整个星图 / 长按星核拖动调整节点位置 / 短拖3D旋转 / 滚轮与双指缩放 / 点击聚焦 / 点击空白复位
 
 const CATEGORY_COLORS = {
@@ -213,14 +213,20 @@ export class BondStarMap {
       const x = saved && Number.isFinite(saved.x) ? saved.x : def.x;
       const y = saved && Number.isFinite(saved.y) ? saved.y : def.y;
       const z = saved && Number.isFinite(saved.z) ? saved.z : def.z;
-      const color = ch.accentColor || (ch.isUser ? '#f6d89c' : NODE_PALETTE[idx % NODE_PALETTE.length]);
+      const isDead = !ch.isUser && (ch.isDead === true || ch.status === 'dead');
+      const isArchived = !ch.isUser && ch.archived === true && !isDead;
+      const color = isDead
+        ? '#7b8396'
+        : (ch.accentColor || (ch.isUser ? '#f6d89c' : NODE_PALETTE[idx % NODE_PALETTE.length]));
       return {
         id: ch.id,
         name: ch.name || '未命名',
         title: ch.title || '',
         isUser: !!ch.isUser,
+        isDead,
+        isArchived,
         x, y, z,
-        baseRadius: ch.isUser ? 8.0 : 6.0,
+        baseRadius: ch.isUser ? 8.0 : (isDead ? 4.9 : (isArchived ? 5.3 : 6.0)),
         color,
         phase: (h % 628) / 100,
       };
@@ -854,7 +860,8 @@ export class BondStarMap {
       ctx.save();
       const avgDepth = (pf.depth + pt.depth) * 0.5;
       const depthAlpha = Math.max(0.28, Math.min(1, 1 - avgDepth / 540));
-      ctx.globalAlpha = isActive ? (this.selectedId ? 0.92 : 0.64) * depthAlpha : 0.16 * depthAlpha;
+      const edgeDim = (pf.isDead || pt.isDead) ? 0.48 : ((pf.isArchived || pt.isArchived) ? 0.68 : 1);
+      ctx.globalAlpha = (isActive ? (this.selectedId ? 0.92 : 0.64 * edgeDim) : 0.16 * edgeDim) * depthAlpha;
 
       const grad = ctx.createLinearGradient(pf.sx, pf.sy, pt.sx, pt.sy);
       grad.addColorStop(0, style.line);
@@ -892,25 +899,26 @@ export class BondStarMap {
       const isMoving = p.id === this.movingNodeId && this.interactionMode === 'move-node';
       const isHovered = p.id === this.hoveredId;
       const isConnected = !this.selectedId || connectedIds.has(p.id);
-      const pulse = 0.9 + 0.1 * Math.sin(this.time * 2.1 + p.phase);
+      const pulse = p.isDead ? 1 : (0.9 + 0.1 * Math.sin(this.time * 2.1 + p.phase));
       const depthAlpha = Math.max(0.35, Math.min(1, 1.05 - p.depth / 480));
-      const baseAlpha = isMoving ? 1 : (isConnected ? depthAlpha : depthAlpha * 0.36);
+      const stateMul = isSelected || isMoving ? 1 : (p.isDead ? 0.56 : (p.isArchived ? 0.70 : 1));
+      const baseAlpha = isMoving ? 1 : (isConnected ? depthAlpha * stateMul : depthAlpha * 0.36 * stateMul);
 
       ctx.save();
       ctx.globalAlpha = baseAlpha;
 
-      const haloR = p.radius * (isMoving ? 6.0 : isSelected ? 5.2 : isHovered ? 4.4 : 3.4) * pulse;
+      const haloR = p.radius * (isMoving ? 6.0 : isSelected ? 5.2 : isHovered ? 4.4 : (p.isDead ? 2.4 : 3.4)) * pulse;
       const halo = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, haloR);
-      halo.addColorStop(0, '#ffffff');
+      halo.addColorStop(0, p.isDead ? '#cfd5e2' : '#ffffff');
       halo.addColorStop(0.22, p.color);
-      halo.addColorStop(0.55, this._hexToRgba(p.color, 0.25));
+      halo.addColorStop(0.55, this._hexToRgba(p.color, p.isDead ? 0.16 : 0.25));
       halo.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = halo;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
       ctx.fill();
 
-      if (isMoving || isSelected || isHovered || p.isUser || p.radius > 5.2) {
+      if (isMoving || isSelected || isHovered || p.isUser || (!p.isDead && p.radius > 5.2)) {
         const spikeLen = p.radius * (isMoving ? 4.8 : isSelected ? 4.2 : 2.6) * pulse;
         ctx.strokeStyle = this._hexToRgba(p.color, isMoving || isSelected ? 0.78 : 0.42);
         ctx.lineWidth = isMoving || isSelected ? 1.2 : 0.75;
@@ -967,7 +975,7 @@ export class BondStarMap {
         ctx.stroke();
       }
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = p.isDead ? '#b8c0d0' : '#ffffff';
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, p.radius * 0.62, 0, Math.PI * 2);
       ctx.fill();
@@ -980,8 +988,19 @@ export class BondStarMap {
       const labelY = p.sy - (isMoving || isSelected ? p.radius * 3.0 + 13 : p.radius + 9);
       ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
       ctx.shadowBlur = 7;
-      ctx.fillStyle = isMoving ? '#fff3c4' : isSelected ? '#ffe7b3' : isHovered ? '#ffffff' : isConnected ? '#f0f4ff' : '#9aa6bf';
-      ctx.fillText(p.isUser ? `✦ ${p.name}` : p.name, p.sx, labelY);
+      ctx.fillStyle = isMoving
+        ? '#fff3c4'
+        : isSelected
+          ? (p.isDead ? '#cfd6e6' : '#ffe7b3')
+          : p.isDead
+            ? '#949db0'
+            : isHovered
+              ? '#ffffff'
+              : isConnected
+                ? '#f0f4ff'
+                : '#9aa6bf';
+      const dispName = p.isUser ? `✦ ${p.name}` : (p.isDead ? `⚰ ${p.name}` : (p.isArchived && !isSelected ? `📦 ${p.name}` : p.name));
+      ctx.fillText(dispName, p.sx, labelY);
 
       ctx.restore();
     }

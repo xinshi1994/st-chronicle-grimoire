@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.3.4（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.4.0（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -19,8 +19,11 @@ import {
   EXT_KEY,
   ARK_AGENT_PLAN_MODELS,
   KNOWN_MODELS,
+  getCreativeSubApi,
+  isCreativeSubApiReady,
   isSpousePlaceholderName,
   isVolcengineArkUrl,
+  reconcileSpousePartnerPlaceholders,
   createEmptyCharacter,
   CLOTHING_SLOT_OPTIONS,
   EQUIPMENT_SLOT_OPTIONS,
@@ -403,6 +406,9 @@ class ChronicleGrimoireApp {
     this.rosterFilter = 'all';
     this.rosterSearch = '';
     this.isOffscreenLoading = false;
+    this.starHideInactive = false;
+    this._pendingAutoSyncReason = null;
+    this._queuedSyncTimer = null;
     this._mvuHookUnbind = null;
     this.lastSyncDiff = null;
     this.isAnimatingDeck = false;
@@ -481,6 +487,8 @@ class ChronicleGrimoireApp {
     this._destroyed = true;
     try { this._consoleRestore?.(); } catch (_) {}
     clearTimeout(this._autoTimer);
+    clearTimeout(this._queuedSyncTimer);
+    this._pendingAutoSyncReason = null;
     try {
       const ctx = getSTContext();
       const ev = ctx?.eventSource;
@@ -710,7 +718,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.3.4</b>
+        <b>星辉典籍 · MVU通用记录册 v2.4.0</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -812,6 +820,8 @@ class ChronicleGrimoireApp {
     const et = ctx.event_types;
 
     const reloadForChat = () => {
+      clearTimeout(this._queuedSyncTimer);
+      this._pendingAutoSyncReason = null;
       this.data = loadChatData();
       this.archiveIndex = 0;
       this.inventoryIndex = 0;
@@ -1375,8 +1385,32 @@ class ChronicleGrimoireApp {
     }
   }
 
+  _drainPendingAutoSync() {
+    if (this._destroyed || this.isSyncing || !this._pendingAutoSyncReason) return;
+    const nextReason = this._pendingAutoSyncReason;
+    this._pendingAutoSyncReason = null;
+    clearTimeout(this._queuedSyncTimer);
+    this._queuedSyncTimer = setTimeout(() => {
+      if (!this._destroyed && !this.isSyncing && isInActiveChat(getSTContext())) {
+        this.triggerSync(nextReason);
+      }
+    }, 650);
+  }
+
   async triggerSync(reason = 'manual', { forceMode = null } = {}) {
-    if (this.isSyncing) return;
+    if (this.isSyncing) {
+      if (reason === 'auto' || reason === 'mvu_silent') {
+        if (this._pendingAutoSyncReason !== 'auto') {
+          this._pendingAutoSyncReason = reason;
+        }
+        recordConsoleLine('info', `[星辉典籍] 当前同步进行中，已将新楼层（${reason}）加入待补同步队列`);
+      } else if (reason === 'manual') {
+        showToast('同步正在进行中，可点击顶部按钮取消当前请求');
+      }
+      return;
+    }
+    this._pendingAutoSyncReason = null;
+    clearTimeout(this._queuedSyncTimer);
     const mode = forceMode || this.settings.recordMode;
     const startCtx = getSTContext();
     if (!isPreviewMode() && !isInActiveChat(startCtx)) {
@@ -1488,6 +1522,7 @@ class ChronicleGrimoireApp {
         this.isSyncing = false;
         this.syncProgressText = '';
         this._updateHeaderMeta();
+        this._drainPendingAutoSync();
       }
       return;
     }
@@ -1630,7 +1665,7 @@ class ChronicleGrimoireApp {
           return;
         }
         const prevBeforeSub = this.data;
-        if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0) {
+        if (stats.added > 0 || stats.updated > 0 || stats.autoClothChars > 0 || stats.autoPrivChars > 0) {
           pushChatSnapshot(this.data, `副API同步前(第${chatLen}层)`, subCtx);
           data._snapshots = this.data._snapshots;
           if (this.data._archivePool) data._archivePool = this.data._archivePool;
@@ -1649,7 +1684,7 @@ class ChronicleGrimoireApp {
         const acNote = (stats.autoClothChars ? ` · 补全服饰 ${stats.autoClothChars} 人` : '') + (stats.autoPrivChars ? ` · 补全私密 ${stats.autoPrivChars} 人` : '');
         const notes = [
           `上下文：正文 ${stats.messages} 条 · 思维链 ${stats.cotCount} 条 · 世界书 ${stats.worldInfo} 条`,
-          `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`,
+          `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'} ｜ 增量瘦身：${stats.deltaSync ? `已开启${stats.foldedInactiveCount ? `（折叠封存 ${stats.foldedInactiveCount} 人）` : ''}` : '全量'}`,
         ];
         if (stats.recovered) notes.unshift(`前序尝试未通过校验，原样重试后成功（共 ${stats.attempts?.length || 1} 次，本轮已正常落盘，非失败）`);
         if (ovRes?.count) notes.push(`反向覆写宿主变量 ${ovRes.count} 项`);
@@ -1693,6 +1728,7 @@ class ChronicleGrimoireApp {
         this.isSyncing = false;
         this.syncProgressText = '';
         this._updateHeaderMeta();
+        this._drainPendingAutoSync();
       }
     }
   }
@@ -3750,8 +3786,15 @@ class ChronicleGrimoireApp {
         if (rst) rst.style.display = this.starMap?.hasCustomLayout() ? '' : 'none';
       },
     });
-    this.starMap.setData(this.data.characters, this.starSelectedId);
+    this.starMap.setData(this._getStarMapChars(), this.starSelectedId);
     this._renderBondDetail(container.querySelector('#cg-bond-detail'));
+  }
+
+  _getStarMapChars() {
+    const all = Array.isArray(this.data?.characters) ? this.data.characters : [];
+    if (!this.starHideInactive) return all;
+    const filtered = all.filter(c => c && (c.isUser || c.id === 'user' || (!isCharacterDead(c) && !isCharacterArchived(c))));
+    return filtered.length ? filtered : all;
   }
 
   _renderBondDetail(panelEl) {
@@ -3776,8 +3819,9 @@ class ChronicleGrimoireApp {
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select class="cg-select" id="cg-star-char-select" style="width:auto;padding:4px 9px;font-size:0.82em;">
-            ${chars.map(c => `<option value="${esc(c.id)}" ${c.id === active.id ? 'selected' : ''}>${c.isUser ? '✦ ' : ''}${esc(c.name)}</option>`).join('')}
+            ${chars.map(c => `<option value="${esc(c.id)}" ${c.id === active.id ? 'selected' : ''}>${c.isUser ? '✦ ' : (isCharacterDead(c) ? '⚰ ' : (isCharacterArchived(c) ? '📦 ' : ''))}${esc(c.name)}</option>`).join('')}
           </select>
+          ${chars.some(c => isCharacterDead(c) || isCharacterArchived(c)) ? `<button class="cg-btn cg-btn-sm${this.starHideInactive ? ' cg-btn-primary' : ''}" id="cg-toggle-star-inactive" title="在 3D 星图中隐藏或显示已故与已归档角色">${this.starHideInactive ? '👁 显全部' : '◌ 隐退场'}</button>` : ''}
           <button class="cg-btn cg-btn-sm" id="cg-reset-star-layout" style="${this.starMap?.hasCustomLayout() ? '' : 'display:none;'}" title="恢复星辰默认排布与视角">↺ 复位星位</button>
           <button class="cg-btn cg-btn-sm" id="cg-sync-card-bonds" title="立即将星辉典籍中的所有好恶感数值覆写到角色卡自带变量（以典籍为准）">⇄ 校正卡内好感</button>
           <button class="cg-btn cg-btn-primary" id="cg-add-bond">＋ 添加关系</button>
@@ -3828,7 +3872,29 @@ class ChronicleGrimoireApp {
                 if (!chips.length) return '';
                 return `<div class="cg-bond-chips-row">${chips.map(cp => `<div class="cg-bond-lock-chip ${cp.cls || ''}" title="${esc(cp.title || '')}">${esc(cp.text)}</div>`).join('')}</div>`;
               })()}
-              <div class="cg-bond-comment">${b.comment ? `「${esc(b.comment)}」` : '<span class="cg-empty-text">暂无心理评价</span>'}</div>
+              <div class="cg-bond-comment">${b.comment ? `「${esc(b.comment)}」` : (b.isAutoMirror ? '<span class="cg-empty-text">（首轮对称自动补建，待下轮同步角色原声评价）</span>' : '<span class="cg-empty-text">暂无心理评价</span>')}</div>
+              ${(() => {
+                const tChar = this.data.characters.find(x => (b.targetId && x.id === b.targetId) || (b.targetName && x.name === b.targetName)) || null;
+                if (!tChar || !Array.isArray(tChar.bonds)) return '';
+                const rev = tChar.bonds.find(rb => rb && ((rb.targetId && rb.targetId === active.id) || (rb.targetName && rb.targetName === active.name))) || null;
+                if (!rev) return '';
+                const rAff = rev.affinity ?? 0;
+                const rHos = rev.hostility ?? 0;
+                const rRel = rev.relation || REL_LABELS[rev.category] || '相识';
+                const rCmt = rev.comment ? `「${esc(rev.comment)}」` : (rev.isAutoMirror ? '<span class="cg-empty-text">待同步原声评价</span>' : '<span class="cg-empty-text">暂无评价</span>');
+                return `
+                  <div class="cg-bond-recip" data-fly-id="${esc(tChar.id)}" data-fly-name="${esc(tChar.name)}" title="点击切换到「${esc(tChar.name)}」视角">
+                    <div class="cg-bond-recip-head">
+                      <span class="cg-bond-recip-who">⇄ ${esc(tChar.name)} 视角 · <em>${esc(rRel)}</em></span>
+                      <span class="cg-bond-recip-nums">
+                        <span class="is-aff">好 ${rAff}</span>
+                        <span class="is-hos">恶 ${rHos}</span>
+                      </span>
+                    </div>
+                    <div class="cg-bond-recip-cmt">${rCmt}</div>
+                  </div>
+                `;
+              })()}
               ${(() => {
                 const ms = normalizeBondMilestones(b.milestones);
                 if (!ms.length) return '';
@@ -3857,6 +3923,15 @@ class ChronicleGrimoireApp {
       this.starMap?.focusNode(this.starSelectedId, true);
       this._renderBondDetail(panelEl);
     });
+    panelEl.querySelector('#cg-toggle-star-inactive')?.addEventListener('click', () => {
+      this.starHideInactive = !this.starHideInactive;
+      const vis = this._getStarMapChars();
+      if (this.starSelectedId && !vis.some(c => c.id === this.starSelectedId)) {
+        this.starSelectedId = vis[0]?.id || null;
+      }
+      this.starMap?.setData(vis, this.starSelectedId);
+      this._renderBondDetail(panelEl);
+    });
     panelEl.querySelector('#cg-reset-star-layout')?.addEventListener('click', () => {
       this.starMap?.resetLayout();
       showToast('已复位星图排布与视角');
@@ -3865,7 +3940,7 @@ class ChronicleGrimoireApp {
       this._openMvuProjectionModal();
     });
     panelEl.querySelector('#cg-add-bond')?.addEventListener('click', () => {
-      this._openBondEditor(active, null, () => { this.starMap?.setData(this.data.characters, active.id); this._renderBondDetail(panelEl); });
+      this._openBondEditor(active, null, () => { this.starMap?.setData(this._getStarMapChars(), active.id); this._renderBondDetail(panelEl); });
     });
     panelEl.querySelectorAll('[data-fly-name]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -3876,14 +3951,14 @@ class ChronicleGrimoireApp {
     });
     panelEl.querySelectorAll('[data-edit-bond]').forEach(btn => {
       btn.addEventListener('click', () => {
-        this._openBondEditor(active, Number(btn.dataset.editBond), () => { this.starMap?.setData(this.data.characters, active.id); this._renderBondDetail(panelEl); });
+        this._openBondEditor(active, Number(btn.dataset.editBond), () => { this.starMap?.setData(this._getStarMapChars(), active.id); this._renderBondDetail(panelEl); });
       });
     });
     panelEl.querySelectorAll('[data-del-bond]').forEach(btn => {
       btn.addEventListener('click', () => {
         active.bonds.splice(Number(btn.dataset.delBond), 1);
         saveChatData(this.data);
-        this.starMap?.setData(this.data.characters, active.id);
+        this.starMap?.setData(this._getStarMapChars(), active.id);
         this._renderBondDetail(panelEl);
       });
     });
@@ -3899,8 +3974,9 @@ class ChronicleGrimoireApp {
     let active = chars.find(c => c.id === this.diaryCharId) || chars[1] || chars[0];
     this.diaryCharId = active?.id || 'user';
 
-    const engineHint = isSubApiReady(this.settings)
-      ? `副API · ${this.settings.subApi.model}`
+    const _cSub = getCreativeSubApi(this.settings);
+    const engineHint = isCreativeSubApiReady(this.settings)
+      ? `${_cSub._isDedicatedCreative ? '精修API' : '副API'} · ${_cSub.model}`
       : isPreviewMode()
         ? '预览演示'
         : (isMainApiUnlocked(this.settings) ? '主API（已授权）' : '主API（未解锁）');
@@ -5493,7 +5569,7 @@ class ChronicleGrimoireApp {
     ];
     const arkTop = isVolcengineArkUrl(s.subApi?.baseUrl) ? ARK_AGENT_PLAN_MODELS : [];
     const allModels = Array.from(new Set([...arkTop, ...(this.savedModels || []), ...KNOWN_MODELS])).filter(Boolean);
-    const subSummary = isSubApiReady(s) ? s.subApi.model : '未配置';
+    const subSummary = isSubApiReady(s) ? `${s.subApi.model}${s.subApi.creativeModel ? ` + 精修:${s.subApi.creativeModel}` : ''}` : '未配置';
     const fwLabel = FONT_WEIGHT_OPTIONS.find(x => x.id === String(s.fontWeight || 'default'))?.label || '默认';
     const lookSummary = `${THEME_NAMES[s.theme] || '星辉典籍'} · ${FONT_NAMES[s.fontFamily] || '默认'} · ${s.fontSize}px · ${fwLabel}`;
     const wlSummary = `背景 ${wl.background || '不限'} / 私密 ${wl.privatePart || '不限'} / 日记 ${wl.diary}`;
@@ -6058,6 +6134,10 @@ class ChronicleGrimoireApp {
                       <span>JSON 起手预填充 <code>{</code>（引导模型直接吐 JSON，部分供应商不支持可关闭）</span>
                     </label>
                     <label class="cg-check">
+                      <input type="checkbox" id="sub-deltaSync" ${s.subApi.deltaSync !== false ? 'checked' : ''}/>
+                      <span>⚡ <strong>智能请求瘦身 &amp; 纯增量输出</strong>（推荐开启：自动折叠未出场已故/归档与已完备私密档案，老角色仅输出变动项，速度与省 Token 翻倍）</span>
+                    </label>
+                    <label class="cg-check">
                       <input type="checkbox" id="sub-twoStage" ${s.subApi.twoStageDiscover !== false ? 'checked' : ''}/>
                       <span>两阶段防污染检索（先仅从正文与状态栏甄别真实登场角色，再分类提取）</span>
                     </label>
@@ -6076,6 +6156,32 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field is-full">
+                  <details class="cg-details" ${s.subApi.creativeModel || s.subApi.creativeBaseUrl ? 'open' : ''}>
+                    <summary>✒ 快慢双模型分工：日记 / 私密精修专属模型（选填 · 留空则共用上方模型）</summary>
+                    <div class="cg-hint-line" style="margin:6px 0 8px;">日常每轮自动同步用上方的<b>高速轻量模型</b>（如 <code>doubao-seed-2.0-lite</code> / <code>flash-low</code>），而主动撰写<b>人物日记、亲友批注、一键精修 NSFW 私密档案与着装评价</b>时自动切换到下方文笔更细腻的大模型：</div>
+                    <div class="cg-form-grid">
+                      <div class="cg-field is-full">
+                        <label>精修模型名称（留空=共用常规模型）</label>
+                        <div class="cg-inline-row">
+                          <input class="cg-input" id="sub-creativeModel" list="cg-creative-models-dl" value="${esc(s.subApi.creativeModel || '')}" placeholder="例如：doubao-seed-2.0-pro / gemini-2.5-pro / deepseek-chat"/>
+                          <datalist id="cg-creative-models-dl">
+                            ${allModels.map(m => `<option value="${esc(m)}"></option>`).join('')}
+                          </datalist>
+                          <button class="cg-btn cg-btn-sm" id="sub-clear-creative" type="button" title="清空精修独立配置，恢复共用上方常规模型">清空</button>
+                        </div>
+                      </div>
+                      <div class="cg-field">
+                        <label>独立 Base URL（选填，留空共用上方）</label>
+                        <input class="cg-input" id="sub-creativeBaseUrl" value="${esc(s.subApi.creativeBaseUrl || '')}" placeholder="跨平台分工时填写"/>
+                      </div>
+                      <div class="cg-field">
+                        <label>独立 API Key（选填，留空共用上方）</label>
+                        <input class="cg-input" type="password" id="sub-creativeApiKey" value="${esc(s.subApi.creativeApiKey || '')}" placeholder="留空共用上方 Key"/>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+                <div class="cg-field is-full">
                   <div class="cg-inline-row" style="flex-wrap:wrap;">
                     <button class="cg-btn cg-btn-primary" id="sub-run-now" type="button">↻ 立即检索</button>
                     <button class="cg-btn" id="sub-test-conn" type="button">⚡ 对话探针测试</button>
@@ -6091,7 +6197,7 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
                     <div class="cg-legacy-prompt-tip">
-                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「NPC↔NPC首轮羁绊必录 / 未具名丈夫占位替换 / 新角色必录 / 私密NSFW全量补全」铁律）。</span>
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「新角色初遇必录 / 纯增量极速同步 / NPC↔NPC首轮羁绊 / 未具名丈夫占位替换」铁律）。</span>
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
@@ -6205,7 +6311,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.3.4</span>
+                <span class="cg-fold-summary">v2.4.0</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -6775,6 +6881,7 @@ class ChronicleGrimoireApp {
 
     bind('#inj-reset', 'click', () => {
       this.settings.inject = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.inject));
+      this.settings.mvuProjector = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.mvuProjector));
       saveSettings(this.settings);
       syncMVUPromptInjection(this.settings, this.data);
       this.render({ preserveScroll: true });
@@ -7102,6 +7209,7 @@ class ChronicleGrimoireApp {
       this.settings.subApi.maxTokens = d.maxTokens;
       this.settings.subApi.timeoutSec = d.timeoutSec;
       this.settings.subApi.twoStageDiscover = d.twoStageDiscover;
+      this.settings.subApi.deltaSync = d.deltaSync;
       this.settings.subApi.autoGenOutfit = d.autoGenOutfit;
       this.settings.subApi.autoGenPrivateNsfw = d.autoGenPrivateNsfw;
       this.settings.subApi.autoOffscreenUpdate = d.autoOffscreenUpdate;
@@ -7111,7 +7219,19 @@ class ChronicleGrimoireApp {
       this.render({ preserveScroll: true });
       showToast('已恢复副 API 参数默认（保留 URL / Key / 模型）');
     });
+    bind('#sub-deltaSync', 'change', (e) => { this.settings.subApi.deltaSync = e.target.checked; persist(); });
     bind('#sub-twoStage', 'change', (e) => { this.settings.subApi.twoStageDiscover = e.target.checked; persist(); });
+    bind('#sub-creativeModel', 'input', (e) => { this.settings.subApi.creativeModel = e.target.value.trim(); persist(); });
+    bind('#sub-creativeBaseUrl', 'input', (e) => { this.settings.subApi.creativeBaseUrl = e.target.value.trim(); persist(); });
+    bind('#sub-creativeApiKey', 'input', (e) => { this.settings.subApi.creativeApiKey = e.target.value.trim(); persist(); });
+    bind('#sub-clear-creative', 'click', () => {
+      this.settings.subApi.creativeModel = '';
+      this.settings.subApi.creativeBaseUrl = '';
+      this.settings.subApi.creativeApiKey = '';
+      persist();
+      this.render({ preserveScroll: true });
+      showToast('已清空独立精修模型配置，恢复共用常规模型');
+    });
     bind('#sub-autoGenOutfit', 'change', (e) => { this.settings.subApi.autoGenOutfit = e.target.checked; persist(); });
     bind('#sub-autoGenPrivateNsfw', 'change', (e) => { this.settings.subApi.autoGenPrivateNsfw = e.target.checked; persist(); });
     bind('#sub-autoOffscreen', 'change', (e) => { this.settings.subApi.autoOffscreenUpdate = e.target.checked; persist(); });
@@ -7372,6 +7492,7 @@ class ChronicleGrimoireApp {
             this.archiveIndex = 0;
             this.inventoryIndex = 0;
             this.starSelectedId = this.data.characters[0]?.id || null;
+            this._runBackgroundMediaMigration();
             showToast(`导入成功（${this.data.characters.length} 位角色，原档已存入快照）`);
             this.render();
             this._runBackgroundMediaMigration();
@@ -7723,12 +7844,21 @@ class ChronicleGrimoireApp {
         if (isNew) {
           if (this.data.ignoredNames?.[target.name]) delete this.data.ignoredNames[target.name];
           this.data.characters.push(target);
-          this.archiveFilter = 'active_all';
+          this.archiveFilter = isCharacterDead(target) ? 'dead' : 'active_all';
           this.archiveSearch = '';
           this.archiveIndex = Math.max(0, this._getArchiveChars().findIndex(x => x.id === target.id));
           this.archiveFlipped = false;
+        } else {
+          const nextArchList = this._getArchiveChars();
+          if (this.archiveIndex >= nextArchList.length) {
+            this.archiveIndex = Math.max(0, nextArchList.length - 1);
+          }
         }
+        reconcileSpousePartnerPlaceholders(this.data);
         saveChatData(this.data);
+        syncGrimoireToHostVars(this.data, this.settings).catch(() => {});
+        projectGrimoireToNativeMvu(this.data, this.settings).catch(() => {});
+        syncMVUPromptInjection(this.settings, this.data);
         this.render({ preserveScroll: !isNew });
         showToast(isNew ? `已新建「${target.name}」` : `已保存「${target.name}」`);
       },
@@ -7765,7 +7895,7 @@ class ChronicleGrimoireApp {
     bd.querySelector('#ed-autofill-nsfw')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
       const origTxt = btn.textContent;
-      const hasApi = isSubApiReady(this.settings) || isMainApiUnlocked(this.settings);
+      const hasApi = isCreativeSubApiReady(this.settings) || isSubApiReady(this.settings) || isMainApiUnlocked(this.settings);
       if (!hasApi) {
         fillNsfwFallbackInModal();
         bd.querySelector('[data-edtab="private"]')?.click();

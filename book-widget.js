@@ -1,7 +1,7 @@
 import { getFloatingDockEntry, prefersReducedMotion } from './host.js';
 import { getCachedMediaUrl, hydrateMediaElements, isMediaRef } from './media-store.js';
 
-// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v2.3.4
+// book-widget.js — 悬浮复古哑光做旧皮质精装记录册 v2.4.0
 // 哑光做旧暗褐红旧革封面（无反光亮面、无封面文字）、氧化古铜铆钉护角、压花三角齿纹边框、双皮带搭扣、茶染泛黄书页与布质书签。
 // 点击动画严格保持 1:2 等比例（展开宽 = 2 × 单页封面宽）：解扣 → 原地直立打开 → 沿底边向后倒下 → 低视角快速连续翻页。
 
