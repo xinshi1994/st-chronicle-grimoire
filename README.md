@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v2.4.1
+# 星辉典籍 · MVU 通用记录册 v2.4.4
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，**100% 兼容旧版存档**。本版新增 **通用 MVU 字段投影引擎（典籍 → 原卡）**、彻底修复 **正文新角色漏登记**，并上线 **☰ 角色名册（未登场后台行动 + 死亡置灰）**。
 
@@ -6,6 +6,30 @@
 
 1. 解压压缩包，将 `st-chronicle-grimoire/` **里面的 16 个文件**（新增 `mvu-projector.js`，勿多套一层文件夹）覆盖上传至仓库根目录（或本地扩展目录 `public/scripts/extensions/third-party/st-chronicle-grimoire`）。
 2. 在 SillyTavern / TauriTavern 中更新扩展并 **重启或强刷页面（`Ctrl+F5`）**。
+
+## v2.4.4 热修与接口兼容更新
+
+- **修复 TauriTavern 酒馆转发 `max_tokens` 与 `max_completion_tokens` 冲突报错**：当宿主酒馆转发在请求体中已自动注入 `max_completion_tokens` 导致火山方舟等严格接口返回 `max_tokens and max_completion_tokens cannot be set at the same time` 时，自动剥离 `custom_api.max_tokens` 立即重试并记忆该域名，直连与转发双通路均 100% 畅通。
+- **火山方舟裸域名智能识别套餐模型 & Key 净化**：填裸域名 `https://ark.cn-beijing.volces.com` 且模型为 `doubao-seed-2.1-pro` / `deepseek-v4.1-flash` / `glm-5.3` 等套餐模型时，自动路由至 `/api/plan/v3`（避免落入普通按量 `/api/v3` 触发套餐 Key 401）；同时自动剔除 API Key 误粘的 `Bearer ` 前缀与零宽空白字符。
+
+## v2.4.3 重点修复更新
+
+### 1. 彻底修复主 AI 正文「爆思维链 / 裸露 `CG_EMOTION_RULE_V1` JSON」
+- **默认关闭并一次性迁移关闭两处 `cotPrefillAnchor`（思考预填轻校准）**：不再向预设末尾的 `assistant` 思考预填追加任何文本，避免破坏带骰子/破限/防外审注入预设的 `<thinking>` 标签闭合结构。
+- **保护预设后置 CoT + Prefill 三明治区间**：升级 `insertAnchorMessage()`，插入 `depth / tail` 系统锚点时自动避开预设末尾的「后置 `system` 指令 + `assistant` 预填」连续块，绝不拆散预设原有指令链。
+- **三套情感规则模板全面改为「静默心算」**：彻底移除 `<cg_emo_think>`、`[情感校验]` 等要求主 AI 输出额外思考块或校验文本的指令（旧默认模板加载时自动平滑升级），并将注入头协议标记隐藏进 HTML 注释 `<!-- CG_EMOTION_RULE_V1 -->`，杜绝模型把内部标记抄进预设原有的 JSON `"source"` 字段；同时在 CSS 与正文清洗器中兜底隐藏/剥离历史楼层残留块。
+
+### 2. 彻底修复副 API「直连首包响应超时 (>60s) / 请求体积暴涨」
+- **副 API 请求体积瘦身约 60%（开局从 ~3.2 万字压降至 ~1.2 万字）**：副 API 提取改用 ~380 字高密度数值结算摘要替代 5,300+ 字角色扮演长协议（返回后仍由 `applyEmotionMathGuard` 100% 数学硬校验），消除世界书重复扫描并自动过滤 `InitVar / 状态栏 / 骰子 / 文风 / CoT` 等机制噪音条目。
+- **SSE 流式保活默认开启 & 非流式超时自愈**：默认开启 `subApi.stream = true` 并自动将旧版 `≤60s` 超时迁移至 `150s`；即使手动关闭流式，非流式保底等待窗口也提升至 `150s`（取消按钮仍 0ms 瞬停），且**第 1 次非流式一旦超时，第 2 次重试自动切换 SSE 流式模式**破除第三方中转站 60 秒网关缓冲死锁（若流式仍 0 字节无响应则第 2 次后快速止损，不再空耗第 3 轮）。
+
+### 3. 彻底修复「设置中心 / 情感规则」填完其他条目直接跳回顶页
+- **全折叠栏状态 + 分页滚动位置持久记忆**：为「设置中心」（14 处父/子折叠栏）与「情感规则」（6 处折叠栏）全部绑定 `data-fold-id` 状态记忆与实时 `scrollTop` 记忆，切换标签页或触发局部刷新后均保持原展开状态与精确滚动高度。
+- **后台同步零打断保护 & 原地局部更新**：当用户停留在「设置中心 / 情感规则」或任意输入框处于焦点时，后台自动同步完成仅更新顶栏与标签红点，**绝不重绘内容区抢焦点**；同时将「直连接口 / 清空精修模型 / 一键升级提示词」改为原地 DOM 更新，并在必须重绘的操作后无损还原输入框焦点与光标位置。
+
+## v2.4.2 更新说明
+
+- **同步火山方舟 Agent Plan 最新套餐模型目录**：更新内置预设目录为当前有效套餐 ID（`doubao-seed-2.1-pro`、`deepseek-v4.1-flash`、`deepseek-v4-pro`、`deepseek-v4-flash`、`glm-5.3`、`kimi-k3`、`kimi-k2.7-code`、`minimax-m3`、`ark-code-latest`），移除已从套餐下线的旧版 `doubao-seed-2.0-pro/code`，并对 `does not support the agent plan feature` 返回精确替换提示。
 
 ## v2.4.1 热修更新
 

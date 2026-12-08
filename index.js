@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.4.1（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.4.4（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -399,6 +399,8 @@ class ChronicleGrimoireApp {
     this.subProbeResult = null;
     this.selectedApiPreset = '';
     this.logCollapsed = { request: true, response: true, attempts: true, error: false };
+    this.foldStates = {};
+    this.tabScrollMemory = {};
     this._consoleRestore = null;
     this.mediaStats = null;
     this.archiveFilter = 'active_all'; // 'active_all'（不含归档）| 'active'（在场）| 'away'（暂离）| 'archived'（归档）| 'all'（全部含归档）
@@ -718,7 +720,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.4.1</b>
+        <b>星辉典籍 · MVU通用记录册 v2.4.4</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -993,8 +995,8 @@ class ChronicleGrimoireApp {
           continue;
         }
 
-        // 1. 隐藏保留的自定义标签 <grimoire_update>
-        mesTextEl.querySelectorAll('grimoire_update').forEach(node => {
+        // 1. 隐藏保留的自定义标签 <grimoire_update> / <cg_emo_think>
+        mesTextEl.querySelectorAll('grimoire_update, cg_emo_think').forEach(node => {
           node.style.display = 'none';
           node.classList.add('cg-raw-gu-hid');
         });
@@ -1332,6 +1334,7 @@ class ChronicleGrimoireApp {
       if (bar) centerActiveInScrollBar(bar, '.cg-tab-btn.is-active', { smooth: true });
       return;
     }
+    this._captureFoldAndScrollState(true);
     this._flushPendingEmotionSave();
     this._destroyStarMap();
     this.activeTab = tabId;
@@ -1339,7 +1342,7 @@ class ChronicleGrimoireApp {
       this.deckIdleFloat[tabId] = true;
     }
     this._smoothCenterNextTab = true;
-    this.render();
+    this.render({ restoreTabScroll: true });
   }
 
   _stopDeckFloat(type) {
@@ -1499,8 +1502,7 @@ class ChronicleGrimoireApp {
           summary: `新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`,
           notes: [`物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`],
         });
-        if (this.isOpen) this.render({ preserveScroll: true });
-        else this.floatingBook?.setStatus('updated');
+        this._refreshAfterSyncIfOpen();
         showToast(`主 API 手动同步完成：新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`);
       } catch (err) {
         if (err?.isUserCancel) {
@@ -1570,8 +1572,7 @@ class ChronicleGrimoireApp {
               ...(ovRes?.count ? [`反向覆写宿主变量 ${ovRes.count} 项`] : []),
             ],
           });
-          if (this.isOpen) this.render({ preserveScroll: true });
-          else this.floatingBook?.setStatus('updated');
+          this._refreshAfterSyncIfOpen();
           if (reason === 'manual') {
             const note = res.discardedHeroName ? `（已舍弃冲突主角「${res.discardedHeroName}」）` : '';
             const gNote = res.guardIntercepts ? ` · 拦截好感 ${res.guardIntercepts} 次` : '';
@@ -1703,8 +1704,7 @@ class ChronicleGrimoireApp {
           attempts: stats.attempts || [],
           summary: `新增 ${stats.added} / 更新 ${stats.updated}${acNote}${gNote}${ovNote}`,
         });
-        if (this.isOpen) this.render({ preserveScroll: true });
-        else this.floatingBook?.setStatus('updated');
+        this._refreshAfterSyncIfOpen();
         showToast(`同步完成：新增 ${stats.added} / 更新 ${stats.updated}${acNote}${gNote}${ovNote}`);
       } catch (err) {
         if (err?.isUserCancel) {
@@ -1733,14 +1733,86 @@ class ChronicleGrimoireApp {
     }
   }
 
+  _shouldProtectEditingView() {
+    if (!this.isOpen || !this.overlay) return false;
+    if (this.activeTab === 'settings' || this.activeTab === 'emotion') return true;
+    const ae = getHostDoc()?.activeElement;
+    if (ae && this.overlay.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+      return true;
+    }
+    return false;
+  }
+
+  _refreshAfterSyncIfOpen() {
+    if (!this.isOpen) {
+      this.floatingBook?.setStatus('updated');
+      return;
+    }
+    if (this._shouldProtectEditingView()) {
+      this._renderTabs({ smooth: false });
+      this._updateHeaderMeta();
+      return;
+    }
+    this.render({ preserveScroll: true });
+  }
+
+  _isFoldOpen(foldId, defaultOpen = false) {
+    if (Object.prototype.hasOwnProperty.call(this.foldStates, foldId)) {
+      return !!this.foldStates[foldId];
+    }
+    return !!defaultOpen;
+  }
+
+  _foldAttr(foldId, defaultOpen = false) {
+    return `data-fold-id="${foldId}"${this._isFoldOpen(foldId, defaultOpen) ? ' open' : ''}`;
+  }
+
+  _captureFoldAndScrollState(saveTabScroll = true) {
+    if (!this.overlay) return;
+    this.overlay.querySelectorAll('details[data-fold-id]').forEach((el) => {
+      const fid = el.dataset.foldId;
+      if (fid) this.foldStates[fid] = !!el.open;
+    });
+    if (saveTabScroll && this.activeTab) {
+      const sc = this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane');
+      if (sc) this.tabScrollMemory[this.activeTab] = sc.scrollTop;
+    }
+  }
+
+  _bindFoldMemory(container) {
+    if (!container) return;
+    container.querySelectorAll('details[data-fold-id]').forEach((el) => {
+      const fid = el.dataset.foldId;
+      if (!fid) return;
+      this.foldStates[fid] = !!el.open;
+      el.addEventListener('toggle', () => {
+        this.foldStates[fid] = !!el.open;
+      });
+    });
+  }
+
   render(opts = {}) {
     if (!this.overlay) return;
-    const scroller = opts.preserveScroll
-      ? this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane')
-      : null;
-    const prevTop = scroller ? scroller.scrollTop : 0;
+    this._captureFoldAndScrollState(false);
+
+    const content = this.overlay.querySelector('#cg-content');
+    const scroller = this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane');
+    const liveTop = scroller ? scroller.scrollTop : 0;
+    const rememberedTop = Number(this.tabScrollMemory[this.activeTab]) || 0;
+    const wantRestoreTab = !!opts.restoreTabScroll && (this.activeTab === 'settings' || this.activeTab === 'emotion' || this.activeTab === 'logs' || this.activeTab === 'roster');
+    const prevTop = opts.preserveScroll ? (scroller ? liveTop : rememberedTop) : (wantRestoreTab ? rememberedTop : 0);
     const prevStripLeft = this.overlay.querySelector('.cg-char-strip')?.scrollLeft ?? null;
     const prevCatLeft = this.overlay.querySelector('.cg-cat-pills')?.scrollLeft ?? null;
+
+    let focusSnap = null;
+    if (opts.preserveScroll && content) {
+      const ae = getHostDoc()?.activeElement;
+      if (ae && content.contains(ae) && ae.id && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) {
+        let selStart = null, selEnd = null;
+        try { selStart = ae.selectionStart; selEnd = ae.selectionEnd; } catch (_) {}
+        focusSnap = { id: ae.id, selStart, selEnd };
+      }
+    }
 
     ensureUserFirstAndNormalized(this.data);
     const smoothTab = !!this._smoothCenterNextTab;
@@ -1748,7 +1820,6 @@ class ChronicleGrimoireApp {
     this._renderTabs({ smooth: smoothTab });
     this._updateHeaderMeta();
 
-    const content = this.overlay.querySelector('#cg-content');
     this._destroyStarMap();
 
     switch (this.activeTab) {
@@ -1763,8 +1834,10 @@ class ChronicleGrimoireApp {
       default:          this._renderArchiveTab(content);
     }
 
+    this._bindFoldMemory(content);
     syncAllRangeFills(content);
     hydrateMediaElements(content);
+
     const nextStrip = content.querySelector('.cg-char-strip');
     if (nextStrip) {
       centerActiveInScrollBar(nextStrip, '.cg-char-pill.is-active', {
@@ -1780,11 +1853,28 @@ class ChronicleGrimoireApp {
       });
     }
 
-    if (opts.preserveScroll && prevTop > 0) {
-      const nextScroller = this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane');
-      if (nextScroller) {
+    const nextScroller = this.overlay.querySelector('.cg-card-scroll, .cg-scroll-pane, .cg-starmap-pane');
+    if (nextScroller) {
+      const tabAtBind = this.activeTab;
+      nextScroller.addEventListener('scroll', () => {
+        if (this.activeTab === tabAtBind) this.tabScrollMemory[tabAtBind] = nextScroller.scrollTop;
+      }, { passive: true });
+      if ((opts.preserveScroll || wantRestoreTab) && prevTop > 0) {
         nextScroller.scrollTop = prevTop;
-        getHostWin().requestAnimationFrame?.(() => { if (nextScroller) nextScroller.scrollTop = prevTop; });
+        getHostWin().requestAnimationFrame?.(() => {
+          if (nextScroller.isConnected) nextScroller.scrollTop = prevTop;
+        });
+      }
+    }
+
+    if (focusSnap?.id && content) {
+      const safeEsc = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(focusSnap.id) : focusSnap.id;
+      const nextFocusEl = content.querySelector(`#${safeEsc}`);
+      if (nextFocusEl) {
+        try { nextFocusEl.focus({ preventScroll: true }); } catch (_) { try { nextFocusEl.focus(); } catch (__) {} }
+        if (typeof focusSnap.selStart === 'number' && typeof focusSnap.selEnd === 'number') {
+          try { nextFocusEl.setSelectionRange(focusSnap.selStart, focusSnap.selEnd); } catch (_) {}
+        }
       }
     }
   }
@@ -4490,7 +4580,7 @@ class ChronicleGrimoireApp {
         <div class="cg-settings-grid${isOn ? '' : ' cg-emo-off-dim'}">
 
           <!-- A. 三套内置严格模板 -->
-          <details class="cg-fold" open>
+          <details class="cg-fold" ${this._foldAttr('emo-tpl', true)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">✦ 内置严格情感模板（三选一 · 可自由编辑）</span></span>
               <span class="cg-fold-right">
@@ -4538,7 +4628,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- B. 独立注入设置 -->
-          <details class="cg-fold" open>
+          <details class="cg-fold" ${this._foldAttr('emo-inj', true)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">⚡ 独立注入通道（与上方典籍注入完全分开）</span></span>
               <span class="cg-fold-right">
@@ -4579,7 +4669,7 @@ class ChronicleGrimoireApp {
                     <input class="cg-range" type="range" id="emo-mainDepth" min="0" max="12" step="1" value="${emo.mainDepth}"/>
                   </div>
                   <div class="cg-check-row" style="gap:7px 12px;">
-                    <label class="cg-check"><input type="checkbox" id="emo-cotPrefillAnchor" ${emo.cotPrefillAnchor ? 'checked' : ''}/><span>思维链预填轻校准</span></label>
+                    <label class="cg-check" title="默认关闭以防与带破限/骰子/后置 CoT 的预设冲突导致爆思维链"><input type="checkbox" id="emo-cotPrefillAnchor" ${emo.cotPrefillAnchor ? 'checked' : ''}/><span>思维链预填轻校准（默认关·防爆CoT）</span></label>
                     <label class="cg-check"><input type="checkbox" id="emo-includeBondState" ${emo.includeBondState ? 'checked' : ''}/><span>附带好恶锁位条（含关键群像）</span></label>
                     <label class="cg-check"><input type="checkbox" id="emo-onDemandLock" ${emo.onDemandLockHint !== false ? 'checked' : ''}/><span>极简版按需仅注待破锁契机</span></label>
                     <label class="cg-check"><input type="checkbox" id="emo-observerCompat" ${emo.observerCompat ? 'checked' : ''}/><span>观测者防误清洗保护</span></label>
@@ -4608,7 +4698,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- C. 覆盖角色卡变量与双向封锁阈值 -->
-          <details class="cg-fold" open>
+          <details class="cg-fold" ${this._foldAttr('emo-guard', true)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">⚖ 覆写角色卡变量与数学硬校验</span></span>
               <span class="cg-fold-right">
@@ -4659,7 +4749,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- D. 六道好感锁与高阶情感动力学 -->
-          <details class="cg-fold" open>
+          <details class="cg-fold" ${this._foldAttr('emo-locks', true)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">🔑 好感锁与高阶情感机制（50~100 契机）</span></span>
               <span class="cg-fold-right">
@@ -4741,7 +4831,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- E. 自定义规则正文 -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('emo-rule', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">✒ 自定义情感规则正文（支持 XML 写法）</span></span>
               <span class="cg-fold-right">
@@ -4768,7 +4858,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- F. 🧮 情感结算模拟器（默认折叠） -->
-          <details class="cg-fold" id="fold-emo-sim">
+          <details class="cg-fold" id="fold-emo-sim" ${this._foldAttr('emo-sim', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">🧮 情感结算模拟器（离线试算验证）</span></span>
               <span class="cg-fold-right">
@@ -5579,7 +5669,7 @@ class ChronicleGrimoireApp {
         <div class="cg-settings-grid">
 
           <!-- 1. 基础记录设置（默认展开） -->
-          <details class="cg-fold" open>
+          <details class="cg-fold" ${this._foldAttr('set-basic', true)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">◈ 基础记录设置</span></span>
               <span class="cg-fold-right">
@@ -5710,7 +5800,7 @@ class ChronicleGrimoireApp {
               ['diary', '最新日记'],
             ];
             return `
-          <details class="cg-fold" id="fold-inject">
+          <details class="cg-fold" id="fold-inject" ${this._foldAttr('set-inject', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">⚡ 典籍注入与省 Token</span></span>
               <span class="cg-fold-right">
@@ -5883,7 +5973,7 @@ class ChronicleGrimoireApp {
                             <button class="cg-btn cg-btn-sm" id="wb-clean-orphans" type="button" title="清理已删除角色卡残留的独立 CG_Grimoire_* 世界书">🗑 清理孤儿世界书</button>
                           </div>
                         </div>
-                        <details class="cg-details" style="margin-top:2px;">
+                        <details class="cg-details" style="margin-top:2px;" ${this._foldAttr('set-inj-wb-excl', false)}>
                           <summary>🛡 世界书读取防自反馈 &amp; 排除名单（所有通道通用）</summary>
                           <div class="cg-hint-line" style="margin:6px 0 4px;">副 API 采集世界书时已自动跳过<b>星辉典籍</b>自身生成的蓝/绿灯条目。如需额外排除其他插件或规则/状态栏/模板条目，请每行填一个关键词（标题/备注包含即跳过，不按逗号切分）：</div>
                           <textarea class="cg-textarea" id="wb-excludeNames" rows="3" placeholder="例如：&#10;MVU变量更新&#10;文风规范&#10;状态栏模板">${esc(wb.excludeNames || '')}</textarea>
@@ -5897,7 +5987,7 @@ class ChronicleGrimoireApp {
                   })()}
                 </div>
                 <div class="cg-field is-full">
-                  <details class="cg-details">
+                  <details class="cg-details" ${this._foldAttr('set-inj-note', false)}>
                     <summary>附加自定义状态栏注入提示（可选）</summary>
                     <textarea class="cg-textarea" id="inj-customNote" rows="2" style="margin-top:6px;" placeholder="例如：角色更换衣物或受伤后务必第一时间更新；货币统一用金币记录...">${esc(inj.customNote || '')}</textarea>
                     <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="rst-inj-note" type="button">↺ 清空自定义提示</button></div>
@@ -5925,7 +6015,7 @@ class ChronicleGrimoireApp {
                           <label class="cg-check"><input type="checkbox" id="proj-syncOutfit" ${mp.syncOutfitText === true ? 'checked' : ''}/><span>同步<b>纯文本着装字段</b>（复杂多槽装备对象自动保护跳过）</span></label>
                           <label class="cg-check"><input type="checkbox" id="proj-syncDeath" ${mp.syncDeathStatus === true ? 'checked' : ''}/><span>同步<b>已故角色存活 / 状态键</b>（默认关；仅在原卡已有 <code>存活/状态/isDead</code> 键时生效）</span></label>
                         </div>
-                        <details class="cg-details" style="margin-top:6px;">
+                        <details class="cg-details" style="margin-top:6px;" ${this._foldAttr('set-inj-proj-adv', false)}>
                           <summary>⚙ 进阶：自定义字段映射 &amp; 排除路径（冷门卡专用）</summary>
                           <div class="cg-hint-line" style="margin:6px 0 4px;">自定义映射（每行一条 <code>源 -&gt; 目标路径</code>，支持 <code>user.*</code> 与 <code>npc.*</code> + <code>{name}</code>，仅改已存在键）：</div>
                           <textarea class="cg-textarea" id="proj-customMappings" rows="2" placeholder="user.name -&gt; 队伍.队长&#10;npc.affinity -&gt; 羁绊.{name}.好感">${esc(mp.customMappings || '')}</textarea>
@@ -5952,7 +6042,7 @@ class ChronicleGrimoireApp {
           })()}
 
           <!-- 2. 外观与字体显示（默认折叠隐藏，需要才点开） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-look', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">✧ 外观与字体显示</span></span>
               <span class="cg-fold-right">
@@ -6019,7 +6109,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- 3. 记录字数要求（默认折叠隐藏） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-wl', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">✒ 记录字数要求</span></span>
               <span class="cg-fold-right">
@@ -6056,7 +6146,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- 4. 副 API 配置（默认折叠隐藏） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-sub', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">✦ 副 API 配置</span></span>
               <span class="cg-fold-right">
@@ -6123,7 +6213,7 @@ class ChronicleGrimoireApp {
                   <div class="cg-check-row" style="flex-direction:column;align-items:flex-start;gap:8px;">
                     <label class="cg-check">
                       <input type="checkbox" id="sub-direct" ${s.subApi.direct !== false ? 'checked' : ''}/>
-                      <span>直连接口（浏览器直接请求；遇跨域 CORS 不通时<strong>自动降级酒馆转发</strong>）${s.subApi.direct !== false && isDirectDegraded() ? ' <span class="cg-badge" style="color:#ffd58a;">当前已降级转发</span>' : ''}</span>
+                      <span>直连接口（浏览器直接请求；遇跨域 CORS 不通时<strong>自动降级酒馆转发</strong>）${s.subApi.direct !== false && isDirectDegraded() ? ' <span class="cg-badge" id="sub-degraded-badge" style="color:#ffd58a;">当前已降级转发</span>' : ''}</span>
                     </label>
                     <label class="cg-check">
                       <input type="checkbox" id="sub-stream" ${s.subApi.stream ? 'checked' : ''}/>
@@ -6156,14 +6246,14 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field is-full">
-                  <details class="cg-details" ${s.subApi.creativeModel || s.subApi.creativeBaseUrl ? 'open' : ''}>
+                  <details class="cg-details" ${this._foldAttr('set-sub-creative', Boolean(s.subApi.creativeModel || s.subApi.creativeBaseUrl))}>
                     <summary>✒ 快慢双模型分工：日记 / 私密精修专属模型（选填 · 留空则共用上方模型）</summary>
-                    <div class="cg-hint-line" style="margin:6px 0 8px;">日常每轮自动同步用上方的<b>高速轻量模型</b>（如 <code>doubao-seed-2.0-lite</code> / <code>flash-low</code>），而主动撰写<b>人物日记、亲友批注、一键精修 NSFW 私密档案与着装评价</b>时自动切换到下方文笔更细腻的大模型：</div>
+                    <div class="cg-hint-line" style="margin:6px 0 8px;">日常每轮自动同步用上方的<b>高速轻量模型</b>（如 <code>deepseek-v4.1-flash</code> / <code>flash-low</code>），而主动撰写<b>人物日记、亲友批注、一键精修 NSFW 私密档案与着装评价</b>时自动切换到下方文笔更细腻的大模型：</div>
                     <div class="cg-form-grid">
                       <div class="cg-field is-full">
                         <label>精修模型名称（留空=共用常规模型）</label>
                         <div class="cg-inline-row">
-                          <input class="cg-input" id="sub-creativeModel" list="cg-creative-models-dl" value="${esc(s.subApi.creativeModel || '')}" placeholder="例如：doubao-seed-2.0-pro / gemini-2.5-pro / deepseek-chat"/>
+                          <input class="cg-input" id="sub-creativeModel" list="cg-creative-models-dl" value="${esc(s.subApi.creativeModel || '')}" placeholder="例如：doubao-seed-2.1-pro / deepseek-v4-pro / glm-5.3"/>
                           <datalist id="cg-creative-models-dl">
                             ${allModels.map(m => `<option value="${esc(m)}"></option>`).join('')}
                           </datalist>
@@ -6201,7 +6291,7 @@ class ChronicleGrimoireApp {
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
-                  <details class="cg-details">
+                  <details class="cg-details" ${this._foldAttr('set-sub-prompt', false)}>
                     <summary>自定义提取提示词</summary>
                     <textarea class="cg-textarea" id="sub-sysPrompt" rows="6" style="margin-top:6px;">${esc(s.subApi.customSystemPrompt)}</textarea>
                     <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="sub-reset-prompt" type="button">↺ 恢复默认提示词</button></div>
@@ -6216,7 +6306,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- 5. MVU 变量规则（默认折叠隐藏） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-mvu', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">❖ MVU 变量规则</span></span>
               <span class="cg-fold-right">
@@ -6241,7 +6331,7 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field is-full">
-                  <details class="cg-details">
+                  <details class="cg-details" ${this._foldAttr('set-mvu-prompt', false)}>
                     <summary>编辑 MVU 规范模板</summary>
                     <textarea class="cg-textarea" id="mvu-rulePrompt" rows="6" style="margin-top:6px;">${esc(s.mvuRulePrompt)}</textarea>
                     <div style="margin-top:6px;"><button class="cg-btn cg-btn-sm" id="mvu-reset-rule" type="button">↺ 恢复默认规范</button></div>
@@ -6256,7 +6346,7 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- 6. 悬浮书设置（默认折叠隐藏） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-book', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📖 悬浮书设置</span></span>
               <span class="cg-fold-right">
@@ -6307,11 +6397,11 @@ class ChronicleGrimoireApp {
           </details>
 
           <!-- 7. 数据备份（默认折叠隐藏） -->
-          <details class="cg-fold">
+          <details class="cg-fold" ${this._foldAttr('set-data', false)}>
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.4.1</span>
+                <span class="cg-fold-summary">v2.4.4</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -7169,10 +7259,12 @@ class ChronicleGrimoireApp {
       persist();
       showToast(`请求超时已恢复默认（${defV} 秒）`);
     });
-    bind('#sub-upgrade-prompt', 'click', () => {
+    bind('#sub-upgrade-prompt', 'click', (e) => {
       this.settings.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
+      const spEl = container.querySelector('#sub-sysPrompt');
+      if (spEl) spEl.value = DEFAULT_SUB_API_SYSTEM_PROMPT;
+      e.currentTarget?.closest?.('.cg-legacy-prompt-tip')?.remove();
       persist();
-      this.render({ preserveScroll: true });
       showToast('✨ 已升级为新版副 API 提取提示词');
     });
     bind('#sub-retryCount', 'change', (e) => {
@@ -7194,8 +7286,8 @@ class ChronicleGrimoireApp {
     bind('#sub-direct', 'change', (e) => {
       this.settings.subApi.direct = e.target.checked;
       resetDirectDegraded();
+      container.querySelector('#sub-degraded-badge')?.remove();
       persist();
-      this.render({ preserveScroll: true });
     });
     bind('#sub-stream', 'change', (e) => { this.settings.subApi.stream = e.target.checked; persist(); });
     bind('#sub-prefill', 'change', (e) => { this.settings.subApi.prefill = e.target.checked; persist(); });
@@ -7228,8 +7320,13 @@ class ChronicleGrimoireApp {
       this.settings.subApi.creativeModel = '';
       this.settings.subApi.creativeBaseUrl = '';
       this.settings.subApi.creativeApiKey = '';
+      const mEl = container.querySelector('#sub-creativeModel');
+      const uEl = container.querySelector('#sub-creativeBaseUrl');
+      const kEl = container.querySelector('#sub-creativeApiKey');
+      if (mEl) mEl.value = '';
+      if (uEl) uEl.value = '';
+      if (kEl) kEl.value = '';
       persist();
-      this.render({ preserveScroll: true });
       showToast('已清空独立精修模型配置，恢复共用常规模型');
     });
     bind('#sub-autoGenOutfit', 'change', (e) => { this.settings.subApi.autoGenOutfit = e.target.checked; persist(); });

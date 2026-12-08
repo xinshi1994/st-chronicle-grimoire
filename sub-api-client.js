@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.4.1 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.4.4 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -9,11 +9,12 @@ const MAX_CHAT_LOGS = 8;
 const MAX_CONSOLE_LINES = 150;
 
 let _directDegraded = false;
+const _proxyOmitMaxTokensHosts = new Set();
 let _latestDebugLog = null;
 const _consoleLines = [];
 
 export function isDirectDegraded() { return _directDegraded; }
-export function resetDirectDegraded() { _directDegraded = false; }
+export function resetDirectDegraded() { _directDegraded = false; _proxyOmitMaxTokensHosts.clear(); }
 
 export function recordConsoleLine(level, text) {
   _consoleLines.push({
@@ -35,13 +36,15 @@ export function clearConsoleLines() {
 }
 
 export const ARK_AGENT_PLAN_MODELS = [
-  'doubao-seed-2.0-pro',
-  'doubao-seed-2.0-lite',
-  'doubao-seed-2.0-code',
-  'doubao-seed-2.1-turbo',
-  'doubao-seed-evolving',
+  'doubao-seed-2.1-pro',
+  'deepseek-v4.1-flash',
+  'deepseek-v4-pro',
+  'deepseek-v4-flash',
+  'glm-5.3',
   'kimi-k3',
-  'deepseek-v3',
+  'kimi-k2.7-code',
+  'minimax-m3',
+  'ark-code-latest',
 ];
 
 export function isVolcengineArkUrl(rawUrl) {
@@ -49,8 +52,29 @@ export function isVolcengineArkUrl(rawUrl) {
   return /volces\.com|volcengine\.com/.test(s);
 }
 
+const ARK_PLAN_MODEL_SET = new Set(ARK_AGENT_PLAN_MODELS.map((m) => m.toLowerCase()));
+
+function isLikelyArkPlanModel(modelHint = '') {
+  const m = String(modelHint || '').trim().toLowerCase();
+  if (!m || m.startsWith('ep-')) return false;
+  if (ARK_PLAN_MODEL_SET.has(m)) return true;
+  // Agent Plan 模型名带小数点（如 doubao-seed-2.1-pro / deepseek-v4.1-flash / glm-5.3），而普通按量 Endpoint 模型通常为 ep-xxxx 或带6位日期后缀如 -260915
+  if (!/-\d{6}$/.test(m) && /^(?:doubao-seed-\d+\.\d+|deepseek-v\d+|glm-\d+|kimi-k\d+|minimax-m\d+|ark-code-latest)/i.test(m)) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeApiKey(rawKey) {
+  return String(rawKey ?? '')
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/[\u200b-\u200d\ufeff\r\n\t]+/g, '')
+    .trim();
+}
+
 /** 规范化 Base URL：自动补 `/v1`；兼容火山方舟 `/api/plan/v3`、`/api/v3`；末尾带 `#` 时跳过补全 */
-export function normalizeBaseUrl(raw) {
+export function normalizeBaseUrl(raw, modelHint = '') {
   const s = String(raw ?? '').trim();
   if (!s) return '';
   if (s.endsWith('#')) return s.slice(0, -1).trim().replace(/\/+$/, '');
@@ -58,13 +82,11 @@ export function normalizeBaseUrl(raw) {
     .replace(/\/(?:chat\/completions|models|responses)\/?$/i, '')
     .replace(/\/+$/, '');
   if (!trimmed) return '';
-  // 火山方舟（volces.com）绝不使用 /v1：
-  // - 误填成 /api/plan 或 /api/coding → 自动补 /v3
-  // - 仅填裸域名 https://ark.cn-beijing.volces.com 或 .../api → 自动补 /api/v3（防止误拼成必 404 的 /v1）
   if (isVolcengineArkUrl(trimmed)) {
     if (/\/api\/(?:plan|coding)$/i.test(trimmed)) return `${trimmed}/v3`;
-    if (/^https?:\/\/[^/]+$/i.test(trimmed)) return `${trimmed}/api/v3`;
-    if (/\/api$/i.test(trimmed)) return `${trimmed}/v3`;
+    const subPath = isLikelyArkPlanModel(modelHint) ? '/api/plan/v3' : '/api/v3';
+    if (/^https?:\/\/[^/]+$/i.test(trimmed)) return `${trimmed}${subPath}`;
+    if (/\/api$/i.test(trimmed)) return `${trimmed}${isLikelyArkPlanModel(modelHint) ? '/plan/v3' : '/v3'}`;
     return /\/v\d+(?:[a-z]+\d*)?(?:\/|$)/i.test(trimmed) ? trimmed : `${trimmed}/v3`;
   }
   return /\/v\d+(?:[a-z]+\d*)?(?:\/|$)/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
@@ -79,15 +101,25 @@ function isNetworkOrCorsError(err) {
   return /Failed to fetch|NetworkError|Load failed|CORS|跨域|ERR_NETWORK|无法连接/i.test(text);
 }
 
-function detectArk404Hint(base, model, status) {
-  if (status !== 404 || !isVolcengineArkUrl(base)) return '';
+function detectArk404Hint(base, model, status, errMsg = '') {
+  if (!isVolcengineArkUrl(base)) return '';
+  if (status === 401) {
+    if (/\/api\/v3$/i.test(base)) {
+      return '\n（💡火山方舟 401 提示：当前请求发往了普通按量端点 /api/v3 ；若您使用的是「Agent Plan 套餐专属 Key」，它仅在套餐端点有效，请将 Base URL 填为 https://ark.cn-beijing.volces.com/api/plan/v3 ，并核对 API Key 未漏填或夹带空格）';
+    }
+    return '\n（💡火山方舟 401 提示：请检查副 API Key 是否已正确粘贴、未过期，且与当前端点类型〔套餐 /api/plan/v3 vs 普通按量 /api/v3〕匹配）';
+  }
+  if (status !== 404) return '';
+  if (/does not support the agent plan feature/i.test(String(errMsg || ''))) {
+    return `\n（💡模型「${model}」不在当前火山方舟 Agent Plan 支持目录中——旧版 Seed 2.0 / GLM 5.2 已下线，请改选 doubao-seed-2.1-pro、deepseek-v4.1-flash、glm-5.3、kimi-k3、minimax-m3 或到方舟控制台「订阅 → Agent Plan → 使用配置」核对当前套餐可用模型 ID）`;
+  }
   if (/\/api\/v3$/i.test(base) && !/^ep-/i.test(String(model || '').trim())) {
-    return '\n（💡火山方舟 404 提示：若您使用的是「方舟 Agent Plan 套餐」，请将 Base URL 填为 https://ark.cn-beijing.volces.com/api/plan/v3 ；若为普通按量 API，模型栏通常需填推理接入点 ep-xxxx 或已在控制台开通的精确模型 ID）';
+    return '\n（💡火山方舟 404 提示：若您使用的是「方舟 Agent Plan 套餐」，请将 Base URL 填为 https://ark.cn-beijing.volces.com/api/plan/v3 并选 doubao-seed-2.1-pro；若为普通按量 API，模型栏需填推理接入点 ep-xxxx 或按量模型 ID 如 doubao-seed-2-1-pro-260915）';
   }
   if (/\/api\/plan\/v3$/i.test(base)) {
-    return '\n（💡火山方舟 404 提示：请确认该 API Key 已开通 Agent Plan 套餐且模型名在套餐支持列表内；若为旧版 Coding Plan 套餐请试 /api/coding/v3 ，普通按量 Key 请改用 /api/v3 ）';
+    return '\n（💡火山方舟 404 提示：请确认使用的是 Agent Plan 套餐专属 Key（非普通按量 Key），模型优先试 doubao-seed-2.1-pro / deepseek-v4.1-flash / glm-5.3 / kimi-k3；若为旧版 Coding Plan 套餐请将地址改为 /api/coding/v3）';
   }
-  return '\n（💡火山方舟 404 提示：套餐地址为 https://ark.cn-beijing.volces.com/api/plan/v3 ，普通按量地址为 https://ark.cn-beijing.volces.com/api/v3 ）';
+  return '\n（💡火山方舟 404 提示：Agent Plan 地址为 https://ark.cn-beijing.volces.com/api/plan/v3 ，普通按量地址为 https://ark.cn-beijing.volces.com/api/v3 ）';
 }
 
 /** 识别 TauriTavern / 酒馆助手 generateRaw 在后端请求失败时不 reject、而是直接返回 `[API 错误] ...` 文本的情况 */
@@ -119,9 +151,14 @@ function parseHttpErrorBody(status, bodyText) {
   return `${status}: ${detail || '未知错误'}${detectPolicyHint(detail)}`;
 }
 
+function isDualMaxTokensConflictError(msg = '') {
+  return /max_tokens\s+and\s+max_completion_tokens\s+cannot\s+be\s+set\s+at\s+the\s+same\s+time|cannot\s+set\s+both\s+max_tokens\s+and\s+max_completion_tokens/i.test(String(msg || ''));
+}
+
 function extractAllowedMaxTokensFromError(msg = '') {
   const s = String(msg || '');
   if (!/max_tokens|max_completion_tokens/i.test(s)) return null;
+  if (isDualMaxTokensConflictError(s)) return null;
   const patterns = [
     /(?:<=|less than or equal to|at most|maximum(?: allowed)?(?: is| of)?|must not exceed|exceeds(?: the)? limit(?: of)?|should be no greater than|不能超过|不超过|最大为?)\s*[:：]?\s*(\d{3,6})/i,
     /\[\s*1\s*,\s*(\d{3,6})\s*\]/,
@@ -251,8 +288,9 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
   }
   const ctrl = new AbortController();
   let timedOutKind = ''; // '' | 'idle' | 'total'
-  const idleMs = Math.max(15000, Number(timeoutMs) || 120000);
-  const hardTotalMs = stream ? Math.max(idleMs * 3, 420000) : idleMs;
+  const idleMs = Math.max(15000, Number(timeoutMs) || 150000);
+  // 非流式模式下中转站会等模型整段生成完毕才返回响应头，保底给足 150s 防 60s 误掐断（点取消按钮仍 0ms 瞬停）
+  const hardTotalMs = stream ? Math.max(idleMs * 3, 420000) : Math.max(idleMs, 150000);
 
   let idleTimer = null;
   let totalTimer = null;
@@ -296,7 +334,11 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
         const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
       }
       if (timedOutKind) {
-        throw new Error(`直连首包响应超时（>${Math.round(idleMs / 1000)} 秒），可调大超时秒数或换用 -low 模型`);
+        const waitedSec = Math.round((stream ? idleMs : hardTotalMs) / 1000);
+        const te = new Error(`直连首包响应超时（>${waitedSec} 秒未收到响应头），可能是上游通道拥堵或非流式网关缓冲超时`);
+        te.isTimeout = true;
+        te.zeroByteTimeout = true;
+        throw te;
       }
       throw new Error(`无法连接到接口地址（直连 · 可能不支持浏览器跨域 CORS）：${err?.message || err}`);
     }
@@ -313,7 +355,7 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
           maxTokens: allowedMax, stream, timeoutMs, signal, _maxTokAdjusted: true,
         });
       }
-      const e = new Error(`接口返回错误 (${parsedMsg})${detectArk404Hint(base, model, resp.status)}`);
+      const e = new Error(`接口返回错误 (${parsedMsg})${detectArk404Hint(base, model, resp.status, parsedMsg)}`);
       e.status = resp.status;
       if (isFatalClientError(resp.status, parsedMsg)) e.fatal = true;
       throw e;
@@ -400,11 +442,14 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
         }
         if (timedOutKind === 'idle') {
           const e = new Error(`流式空闲超时（连续 >${Math.round(idleMs / 1000)} 秒未收到新数据；已收思考链 ${reasoning.length} 字 / 正文 ${content.length} 字）`);
+          e.isTimeout = true;
+          if (reasoning.length === 0 && content.length === 0) e.zeroByteTimeout = true;
           if (reasoning.length > 0) e.reasoning = reasoning;
           throw e;
         }
         if (timedOutKind === 'total') {
           const e = new Error(`流式总时长超时（>${Math.round(hardTotalMs / 1000)} 秒；已收思考链 ${reasoning.length} 字 / 正文 ${content.length} 字）`);
+          e.isTimeout = true;
           if (reasoning.length > 0) e.reasoning = reasoning;
           throw e;
         }
@@ -445,7 +490,8 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
   }
 }
 
-async function callViaTavernProxy({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal, _maxTokAdjusted = false }) {
+async function callViaTavernProxy({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal, _maxTokAdjusted = false, _omitMaxTok = false }) {
+  const shouldOmitMaxTok = _omitMaxTok || _proxyOmitMaxTokensHosts.has(base);
   const effectiveMaxTokens = (!_maxTokAdjusted && isVolcengineArkUrl(base) && maxTokens > 32768) ? 32768 : maxTokens;
   const th = getTavernHelper();
   if (!th || typeof th.generateRaw !== 'function') {
@@ -489,7 +535,9 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
         should_silence: true,
         should_stream: !!stream,
         max_chat_history: 0,
-        custom_api: { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: effectiveMaxTokens },
+        custom_api: shouldOmitMaxTok
+          ? { apiurl: base, key: apiKey, model, source: 'openai', temperature }
+          : { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: effectiveMaxTokens },
         ordered_prompts: ordered,
       }),
       abortPromise,
@@ -501,7 +549,7 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
     }
     const inlineErr = parseTavernProxyInlineError(text);
     if (inlineErr) {
-      const pe = new Error(`酒馆转发接口返回错误${inlineErr.status ? ` (${inlineErr.status})` : ''}：${inlineErr.message}${detectPolicyHint(inlineErr.message)}${detectArk404Hint(base, model, inlineErr.status)}`);
+      const pe = new Error(`酒馆转发接口返回错误${inlineErr.status ? ` (${inlineErr.status})` : ''}：${inlineErr.message}${detectPolicyHint(inlineErr.message)}${detectArk404Hint(base, model, inlineErr.status, inlineErr.message)}`);
       if (inlineErr.status) pe.status = inlineErr.status;
       if (isFatalClientError(inlineErr.status, inlineErr.message)) pe.fatal = true;
       throw pe;
@@ -512,7 +560,15 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
       const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    const allowedMax = !_maxTokAdjusted ? extractAllowedMaxTokensFromError(msg) : null;
+    if (!shouldOmitMaxTok && isDualMaxTokensConflictError(msg)) {
+      _proxyOmitMaxTokensHosts.add(base);
+      recordConsoleLine('info', '[星辉典籍] 检测到宿主酒馆转发已自带 max_completion_tokens，已自动移除重复的 max_tokens 参数并重试');
+      return callViaTavernProxy({
+        base, apiKey, model, messages, temperature,
+        maxTokens: effectiveMaxTokens, stream, timeoutMs, signal, _maxTokAdjusted, _omitMaxTok: true,
+      });
+    }
+    const allowedMax = (!_maxTokAdjusted && !shouldOmitMaxTok) ? extractAllowedMaxTokensFromError(msg) : null;
     if (allowedMax && allowedMax < effectiveMaxTokens) {
       recordConsoleLine('warn', `[星辉典籍] 酒馆转发接口限制 max_tokens <= ${allowedMax}（当前 ${effectiveMaxTokens}），已自动降配并重试`);
       return callViaTavernProxy({
@@ -521,7 +577,7 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
       });
     }
     if (/酒馆转发|超时|正文为空/.test(msg)) throw err;
-    const wrapped = new Error(`通过酒馆转发请求失败：${msg}${detectPolicyHint(msg)}${detectArk404Hint(base, model, err?.status)}`);
+    const wrapped = new Error(`通过酒馆转发请求失败：${msg}${detectPolicyHint(msg)}${detectArk404Hint(base, model, err?.status, msg)}`);
     if (err?.status) wrapped.status = err.status;
     if (err?.fatal || isFatalClientError(err?.status, msg)) wrapped.fatal = true;
     throw wrapped;
@@ -533,9 +589,9 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
 
 /** 统一请求：直连优先 → CORS/网络异常自动降级酒馆转发 */
 export async function requestChatCompletion(subApi, messages, opts = {}) {
-  const base = normalizeBaseUrl(subApi?.baseUrl);
-  const apiKey = String(subApi?.apiKey || '').trim();
   const model = String(subApi?.model || '').trim();
+  const base = normalizeBaseUrl(subApi?.baseUrl, model);
+  const apiKey = sanitizeApiKey(subApi?.apiKey);
   if (!base) throw new Error('请先在设置中心填写副 API Base URL');
   if (!model) throw new Error('请先在设置中心填写或选择模型名称');
 
@@ -578,9 +634,9 @@ export async function requestChatCompletion(subApi, messages, opts = {}) {
 
 /** 拉取模型列表（支持自动补 `/v1`、`#` 跳过、酒馆转发兜底） */
 export async function fetchSubApiModelsWithFallback(subApi, { onDegrade } = {}) {
-  const base = normalizeBaseUrl(subApi?.baseUrl);
+  const base = normalizeBaseUrl(subApi?.baseUrl, subApi?.model);
   if (!base) throw new Error('请先填写 Base URL');
-  const apiKey = String(subApi?.apiKey || '').trim();
+  const apiKey = sanitizeApiKey(subApi?.apiKey);
   const preferDirect = subApi?.direct !== false;
   const timeoutMs = Math.max(15, Math.min(60, Math.round(Number(subApi?.timeoutSec) || 30))) * 1000;
 
@@ -670,6 +726,9 @@ export async function requestAndValidateJson({
     signal?.addEventListener('abort', onAb, { once: true });
   });
 
+  let forceStreamFallback = false;
+  let zeroByteStreamTimeouts = 0;
+
   for (let i = 1; i <= maxAttempts; i++) {
     if (signal?.aborted) {
       const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
@@ -677,11 +736,12 @@ export async function requestAndValidateJson({
     const reqMsgs = messages.map((m) => ({ role: m.role, content: m.content }));
     const usePrefill = !!prefill && reqMsgs.length > 0 && reqMsgs[reqMsgs.length - 1].role === 'user';
     if (usePrefill) reqMsgs.push({ role: 'assistant', content: '{\n' });
+    const useStreamThisAttempt = forceStreamFallback ? true : undefined;
 
     let raw = '';
     try {
-      onProgress?.(i === 1 ? '正在请求副 API…' : `正在原样重试（${i}/${maxAttempts}）…`);
-      const res = await requestChatCompletion(subApi, reqMsgs, { maxTokens, temperature, signal, onDegrade });
+      onProgress?.(i === 1 ? '正在请求副 API…' : `正在${forceStreamFallback ? '切换流式' : '原样'}重试（${i}/${maxAttempts}）…`);
+      const res = await requestChatCompletion(subApi, reqMsgs, { maxTokens, temperature, stream: useStreamThisAttempt, signal, onDegrade });
       raw = res.text;
       transport = res.transport;
       if (usePrefill && !String(raw).trim().startsWith('{')) raw = '{\n' + raw;
@@ -691,16 +751,24 @@ export async function requestAndValidateJson({
       const reasoningDump = (err && typeof err.reasoning === 'string' && err.reasoning.length > 0)
         ? `[仅收到思考链 ${err.reasoning.length} 字，无正文 content · finish_reason=${err.finishReason || 'unknown'}]\n${err.reasoning}`
         : null;
-      const isFatal = !!err?.fatal || isFatalClientError(err?.status, lastErr.message);
+      const wasUsingStream = forceStreamFallback || !!subApi?.stream;
+      if (err?.isTimeout && !wasUsingStream) {
+        forceStreamFallback = true;
+        recordConsoleLine('info', '[星辉典籍] 非流式请求响应超时，下一次重试将自动启用 SSE 流式保活以破除网关缓冲超时');
+      } else if (err?.zeroByteTimeout && wasUsingStream) {
+        zeroByteStreamTimeouts += 1;
+      }
+      const isDeadUpstream = zeroByteStreamTimeouts >= 1 && i >= 2;
+      const isFatal = !!err?.fatal || isFatalClientError(err?.status, lastErr.message) || isDeadUpstream;
       attempts.push({
         attempt: i,
         raw: reasoningDump,
-        error: `接口调用失败${isFatal ? '（不可恢复，已跳过重试）' : ''}：${lastErr.message}`,
+        error: `接口调用失败${isFatal ? (isDeadUpstream ? '（上游持续无响应，已停止重复等待）' : '（不可恢复，已跳过重试）') : ''}：${lastErr.message}`,
       });
       onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
-      recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次接口失败${isFatal ? '（确定性错误，停止重试）' : ''}：${lastErr.message}`);
+      recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次接口失败${isFatal ? '（停止重试）' : ''}：${lastErr.message}`);
       if (isFatal) break;
-      if (i < maxAttempts) await sleep(2000 * i);
+      if (i < maxAttempts) await sleep(1500 * i);
       continue;
     }
 
@@ -748,8 +816,8 @@ export async function requestAndValidateJson({
 export async function probeSubApiConnection(subApi, { onDegrade } = {}) {
   const t0 = Date.now();
   const lines = [];
-  const base = normalizeBaseUrl(subApi?.baseUrl);
   const model = String(subApi?.model || '').trim();
+  const base = normalizeBaseUrl(subApi?.baseUrl, model);
   if (!base) return { ok: false, summary: '请先填写 Base URL', durationMs: 0, lines: [] };
   if (!model) return { ok: false, summary: '请先填写或选择模型名称', durationMs: 0, lines: [`规范化地址：${redactUrl(base)}`] };
 
@@ -904,7 +972,7 @@ export function formatErrorReport(log, baseUrl = '') {
     `模型：${log.model || '(未选)'} ｜ 通路：${log.transport || '—'} ｜ 耗时：${((log.durationMs || 0) / 1000).toFixed(1)}s`,
     (() => {
       const rawRed = redactUrl(baseUrl);
-      const normRed = redactUrl(normalizeBaseUrl(baseUrl));
+      const normRed = redactUrl(normalizeBaseUrl(baseUrl, log.model || ''));
       if (!rawRed) return '接口：(未填)';
       return (normRed && normRed !== rawRed.replace(/\/+$/, '')) ? `接口：${rawRed}（实际请求根：${normRed}）` : `接口：${rawRed}`;
     })(),

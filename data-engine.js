@@ -1,4 +1,4 @@
-// data-engine.js — v2.4.1 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.4.4 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -230,7 +230,7 @@ export const KNOWN_MODELS = [
   'deepseek-chat', 'deepseek-reasoner',
   'claude-3-5-sonnet', 'claude-3-7-sonnet', 'claude-sonnet-4',
   'qwen-plus', 'qwen-max', 'glm-4-plus',
-  'doubao-seed-2.0-pro', 'doubao-seed-2.0-lite', 'doubao-seed-2.0-code',
+  'doubao-seed-2.1-pro', 'deepseek-v4.1-flash', 'glm-5.3', 'kimi-k3', 'minimax-m3',
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -269,7 +269,7 @@ export const DEFAULT_SETTINGS = {
     outputMode: 'auto_adapt',  // 'auto_adapt' | 'state_and_rule' | 'state_only' | 'rule_only'
     position: 'tail',          // 'tail'（末尾锚点·Prefill前）| 'top'（顶部系统）| 'depth'（倒数第 N 层）
     depth: 2,
-    cotPrefillAnchor: true,    // 预设末尾含未闭合 <thinking>/<thought>/<cot> 时追加极短校准
+    cotPrefillAnchor: false,   // 默认关闭：不篡改预设末尾 assistant 预填，防止与破限/骰子预设冲突导致正文爆思维链
     outfitToStory: false,      // 省 Token 默认关：开启后将典籍穿戴/卸衣变化同步提示给主 AI 写入正文
     observerCompat: true,      // 观测者 v5.4 防误清洗白名单兼容标记
     hideInChat: true,          // 自动隐藏聊天气泡内的 <grimoire_update> 裸文本
@@ -326,7 +326,7 @@ export const DEFAULT_SETTINGS = {
     mainChannel: 'hook',          // 'hook'（底层 makeLast 双通道）| 'extension_prompt'（独立原生槽）
     mainPosition: 'depth',        // 'depth'（默认 depth:1）| 'tail' | 'top'
     mainDepth: 1,
-    cotPrefillAnchor: true,       // 末尾未闭合 <thinking>/<thought>/<cot>/<liwe> 轻校准
+    cotPrefillAnchor: false,      // 默认关闭：避免修改预设末尾 assistant 预填引发爆思维链
     includeBondState: true,       // 附带极简在场角色好感/恶感/锁位/破冰进度行
     observerCompat: true,         // 观测者 v5.4 防误清洗保护头 + 折叠 \n\n[
     injectSubApi: true,           // 总开关开启时同步注入副 API / 主 API 静默检索
@@ -366,12 +366,12 @@ export const DEFAULT_SETTINGS = {
     apiKey: '',
     model: '',
     direct: true,                      // 默认浏览器直连，CORS/网络不通时自动降级酒馆转发
-    stream: false,                     // SSE 流式输出（长输出更不易被网关掐断）
+    stream: true,                      // 默认开启 SSE 流式保活（防第三方中转站 60s 非流式网关缓冲超时；客户端已兼容普通 JSON 返回）
     prefill: false,                    // JSON 起手预填充 `{`
     retryCount: 2,                     // 接受闸原样重试次数（0~5，默认 2 次 = 最多 3 轮）
     temperature: 0.25,
     maxTokens: 16000,                  // 抬高默认上限，避免思考模型推理链耗尽正文
-    timeoutSec: 120,
+    timeoutSec: 150,
     twoStageDiscover: true,
     deltaSync: true,                   // v2.4.0 智能瘦身与纯增量输出（老角色仅输出变动项，自动折叠已故/归档，提速省 Token）
     creativeModel: '',                 // v2.4.0 选填：文案/日记/私密精修专属模型（留空则共用上方 model）
@@ -3214,6 +3214,7 @@ export function loadSettings() {
   inj.maxCharBudget = Math.max(0, Math.min(8000, Math.round(Number(inj.maxCharBudget) || 0)));
   inj.ruleInterval = Math.max(1, Math.min(5, Math.round(Number(inj.ruleInterval) || 1)));
   inj.outfitToStory = inj.outfitToStory === true;
+  inj.cotPrefillAnchor = inj.cotPrefillAnchor === true;
   inj.fields = { ...DEFAULT_SETTINGS.inject.fields, ...(inj.fields || {}) };
   const wb = (inj.worldbook && typeof inj.worldbook === 'object') ? inj.worldbook : {};
   inj.worldbook = {
@@ -3247,7 +3248,7 @@ export function loadSettings() {
   if (!['hook', 'extension_prompt'].includes(emo.mainChannel)) emo.mainChannel = 'hook';
   if (!['depth', 'tail', 'top'].includes(emo.mainPosition)) emo.mainPosition = 'depth';
   emo.mainDepth = Math.max(0, Math.min(20, Math.round(Number(emo.mainDepth ?? 1))));
-  emo.cotPrefillAnchor = emo.cotPrefillAnchor !== false;
+  emo.cotPrefillAnchor = emo.cotPrefillAnchor === true;
   emo.includeBondState = emo.includeBondState !== false;
   emo.observerCompat = emo.observerCompat !== false;
   emo.injectSubApi = emo.injectSubApi !== false;
@@ -3289,8 +3290,17 @@ export function loadSettings() {
   emo.autoSeedBaselineLocks = emo.autoSeedBaselineLocks !== false;
   emo.strictEarlyIcebreak = emo.strictEarlyIcebreak === true;
   emo.maxHosDropPerTurn = Math.max(0, Math.min(30, Math.round(numOr(emo.maxHosDropPerTurn, 0))));
-  // 若用户仍在使用未自定义的旧版内置模板，平滑升级到 v1.3.2（含防漏记补录 + 名分≠高好感）
-  if (emo.templateId !== 'custom' && EMOTION_RULE_TEMPLATES[emo.templateId] && !emo.ruleText.includes('lateRegistered')) {
+  // 若用户仍在使用未自定义的旧版内置情感模板（含会导致爆思维链的 <cg_emo_think> / [情感校验] / 正文前于思维链简核），自动平滑升级到 v2.4.3 静默心算版
+  if (
+    emo.templateId !== 'custom' &&
+    EMOTION_RULE_TEMPLATES[emo.templateId] &&
+    (
+      !emo.ruleText.includes('lateRegistered') ||
+      emo.ruleText.includes('<cg_emo_think>') ||
+      emo.ruleText.includes('[情感校验] 角色名:') ||
+      emo.ruleText.includes('正文前于思维链简核：')
+    )
+  ) {
     emo.ruleText = EMOTION_RULE_TEMPLATES[emo.templateId].content;
   }
   merged.emotion = emo;
@@ -3326,12 +3336,12 @@ export function loadSettings() {
   // 规范化副 API 参数（兼容旧版已填值，不强改用户已有 maxTokens）
   merged.subApi = { ...DEFAULT_SETTINGS.subApi, ...(merged.subApi || {}) };
   merged.subApi.direct = merged.subApi.direct !== false;
-  merged.subApi.stream = merged.subApi.stream === true;
+  merged.subApi.stream = merged.subApi.stream !== false;
   merged.subApi.prefill = merged.subApi.prefill === true;
   merged.subApi.retryCount = Math.max(0, Math.min(5, Math.round(numOr(merged.subApi.retryCount, 2))));
   merged.subApi.temperature = Math.max(0, Math.min(2, numOr(merged.subApi.temperature, 0.25)));
   merged.subApi.maxTokens = Math.max(256, Math.min(131072, Math.round(numOr(merged.subApi.maxTokens, 16000))));
-  merged.subApi.timeoutSec = Math.max(15, Math.min(420, Math.round(numOr(merged.subApi.timeoutSec, 120))));
+  merged.subApi.timeoutSec = Math.max(15, Math.min(420, Math.round(numOr(merged.subApi.timeoutSec, 150))));
   merged.subApi.autoGenOutfit = merged.subApi.autoGenOutfit !== false;
   merged.subApi.autoGenPrivateNsfw = merged.subApi.autoGenPrivateNsfw !== false;
   merged.subApi.autoOffscreenUpdate = merged.subApi.autoOffscreenUpdate !== false;
@@ -3345,7 +3355,20 @@ export function loadSettings() {
     merged.subApi.customSystemPrompt = DEFAULT_SUB_API_SYSTEM_PROMPT;
   }
 
+  let migratedV243 = false;
+  if (!saved?._v243Migrated) {
+    merged._v243Migrated = true;
+    merged.inject.cotPrefillAnchor = false;
+    merged.emotion.cotPrefillAnchor = false;
+    if (merged.subApi.timeoutSec <= 60) merged.subApi.timeoutSec = 150;
+    merged.subApi.stream = true;
+    if (saved) migratedV243 = true;
+  }
   _settingsBaseline = structuredCloneSafe(merged);
+  if (migratedV243) {
+    _settingsBaseline._v243Migrated = false;
+    try { saveSettings(merged); } catch (_) {}
+  }
   return merged;
 }
 
@@ -4072,6 +4095,7 @@ export function splitMessageBodyAndCoT(msg) {
     /<planning\b[^>]*>([\s\S]*?)<\/planning>/gi,
     /<scratchpad\b[^>]*>([\s\S]*?)<\/scratchpad>/gi,
     /<konatan_planning~?\b[^>]*>([\s\S]*?)<\/konatan_planning~?>/gi,
+    /<cg_emo_think\b[^>]*>([\s\S]*?)<\/cg_emo_think>/gi,
   ];
   for (const re of tagPatterns) {
     body = body.replace(re, (_, inner) => {
@@ -4083,6 +4107,7 @@ export function splitMessageBodyAndCoT(msg) {
   body = body
     .replace(/<grimoire_update\b[^>]*>[\s\S]*?<\/grimoire_update>/gi, '')
     .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+    .replace(/\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:[\s\S]*?"CG_EMOTION_RULE_V1"[\s\S]*?\}\s*\]\s*\}/g, '')
     .replace(/<\/?content\b[^>]*>/gi, '');
 
   if (/<(?:div|style|script|table|section|details|span|button)\b/i.test(body)) {
@@ -5107,26 +5132,29 @@ async function collectWorldInfoRawObjects(ctx, { excludeNames = '', useEjsEval =
   return results;
 }
 
-export async function collectLoreForNames(ctx, names = [], maxChars = 4600, opts = {}) {
+const LORE_MECHANIC_NOISE_RE = /(?:initvar|变量初始化|变量更新|状态栏|面板模板|文风|叙事规范|写作要求|防ooc|骰子|检定规则|指令|系统规则|思维链|cot|prompt|regex|正则)/i;
+
+export async function collectLoreForNames(ctx, names = [], maxChars = 2600, opts = {}) {
   const all = await collectWorldInfoRawObjects(ctx, opts);
   if (!all.length) return { text: '', count: 0 };
   const cleanNames = (names || []).map(x => String(x || '').trim()).filter(Boolean);
+  const filteredAll = all.filter(e => !LORE_MECHANIC_NOISE_RE.test(`${e.title || ''} ${(e.keys || []).join(' ')}`));
   const ranked = cleanNames.length
-    ? all.map(e => {
+    ? filteredAll.map(e => {
         let score = 0;
         for (const nm of cleanNames) {
           if (e.title.includes(nm)) score += 6;
           if (e.keys.some(k => k === nm || k.includes(nm) || (k.length >= 2 && nm.includes(k)))) score += 5;
-          if (e.content.includes(nm)) score += 1;
+          else if (nm.length >= 2 && e.content.includes(nm)) score += 2;
         }
         return { score, e };
-      }).filter(x => x.score > 0).sort((a, b) => b.score - a.score)
-    : all.map(e => ({ score: 1, e }));
+      }).filter(x => x.score >= 2).sort((a, b) => b.score - a.score)
+    : filteredAll.slice(0, 6).map(e => ({ score: 1, e }));
 
   const parts = [];
   let used = 0;
-  for (const { e } of ranked.slice(0, 16)) {
-    const slice = e.content.slice(0, Math.min(1200, maxChars - used));
+  for (const { e } of ranked.slice(0, 10)) {
+    const slice = e.content.slice(0, Math.min(800, maxChars - used));
     if (!slice) break;
     parts.push(`- [${e.title || e.book || '世界书'}] ${slice}`);
     used += slice.length;
@@ -5139,7 +5167,7 @@ export async function collectLoreForNames(ctx, names = [], maxChars = 4600, opts
 // 分源上下文采集
 // =========================================================================
 
-export async function collectStructuredContext(settings, targetNames = []) {
+export async function collectStructuredContext(settings, targetNames = [], { skipLore = false } = {}) {
   const ctx = getSTContext();
   if (!ctx || isPreviewMode()) {
     return {
@@ -5173,17 +5201,17 @@ export async function collectStructuredContext(settings, targetNames = []) {
       stats.charCard++;
       blocks.push([
         `作品/角色卡标题（⚠️不可当成人名）：${c.name}`,
-        c.description ? `设定描述：\n${String(c.description).slice(0, 2400)}` : '',
-        c.personality ? `卡片性格/文风备注（⚠️文风要求不可填入角色性格）：\n${String(c.personality).slice(0, 800)}` : '',
-        c.scenario ? `场景背景：\n${String(c.scenario).slice(0, 900)}` : '',
+        c.description ? `设定描述：\n${String(c.description).slice(0, 1600)}` : '',
+        c.personality ? `卡片性格/文风备注（⚠️文风要求不可填入角色性格）：\n${String(c.personality).slice(0, 500)}` : '',
+        c.scenario ? `场景背景：\n${String(c.scenario).slice(0, 650)}` : '',
       ].filter(Boolean).join('\n'));
     }
-    cardDigest = blocks.join('\n\n---\n\n').slice(0, 4200);
+    cardDigest = blocks.join('\n\n---\n\n').slice(0, 2600);
   }
 
   let loreDigest = '';
-  if (src.worldInfo) {
-    const lore = await collectLoreForNames(ctx, targetNames, 4400, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
+  if (src.worldInfo && !skipLore) {
+    const lore = await collectLoreForNames(ctx, targetNames, 2600, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
     loreDigest = lore.text;
     stats.worldInfo = lore.count;
   }
@@ -5212,19 +5240,19 @@ export async function collectStructuredContext(settings, targetNames = []) {
     const speaker = m.is_user ? `${userName} (USER)` : (m.name && !isCardTitleNotCharacter(m.name) ? m.name : 'AI正文');
     const { body, cot } = splitMessageBodyAndCoT(m);
     const lines = [`[#${floor} ${speaker}]`];
-    if (src.cot && cot) { stats.cotCount++; lines.push(`<思维链>\n${cot.slice(0, 1400)}\n</思维链>`); }
+    if (src.cot && cot) { stats.cotCount++; lines.push(`<思维链>\n${cot.slice(0, 750)}\n</思维链>`); }
     if (src.chatBody && body) {
       stats.messages++;
-      lines.push(body.slice(0, 2200));
-      bodyOnlyBlocks.push(`[#${floor} ${speaker}]\n${body.slice(0, 2000)}`);
+      lines.push(body.slice(0, 1800));
+      bodyOnlyBlocks.push(`[#${floor} ${speaker}]\n${body.slice(0, 1600)}`);
     }
     if (lines.length > 1) fullBlocks.push(lines.join('\n'));
   });
 
   return {
     userName, cardName, personaText, cardDigest, loreDigest, mvuDigest,
-    storyDigest: fullBlocks.join('\n\n').slice(-16000),
-    bodyOnlyDigest: bodyOnlyBlocks.join('\n\n').slice(-11000),
+    storyDigest: fullBlocks.join('\n\n').slice(-10500),
+    bodyOnlyDigest: bodyOnlyBlocks.join('\n\n').slice(-8500),
     stats,
   };
 }
@@ -5716,8 +5744,8 @@ export function buildGrimoireInjectionPayload({
   if (stateBlock || ruleBlock) {
     // 观测者 v5.4 防误清洗保护：利用其内置白名单前缀 [档案阁· 避免预设清洗/SFW 正则破坏 JSON 协议
     const guardHead = inj.observerCompat
-      ? `[档案阁·星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`
-      : `[星辉典籍同步 | ${GRIMOIRE_INJECT_MARKER}]`;
+      ? `[档案阁·星辉典籍同步] <!-- ${GRIMOIRE_INJECT_MARKER} -->`
+      : `[星辉典籍同步] <!-- ${GRIMOIRE_INJECT_MARKER} -->`;
     sections.push(guardHead);
     if (stateBlock) {
       const deadList = (Array.isArray(data?.characters) ? data.characters : []).filter(isCharacterDead);
@@ -6718,8 +6746,8 @@ export function buildEmotionRulePayload({ data, settings, ctx = getSTContext(), 
     : { lines: [], lockedCount: 0, bondCount: 0, pathoCount: 0, activeLockStages: [] };
 
   const headerLine = emo.observerCompat && !forSubApi
-    ? `[档案阁·星辉典籍情感世界书 | ${EMOTION_RULE_MARKER}]`
-    : `[星辉典籍·外挂情感世界书 | ${EMOTION_RULE_MARKER}]`;
+    ? `[档案阁·星辉典籍情感约束] <!-- ${EMOTION_RULE_MARKER} -->`
+    : `[星辉典籍·情感与好恶感约束] <!-- ${EMOTION_RULE_MARKER} -->`;
 
   const sections = [headerLine];
 
@@ -6975,6 +7003,27 @@ export async function overrideHostBondVariables(data, settings, { force = false 
   return { ok: true, count: totalHits };
 }
 
+
+/** 专供副 API JSON 提取使用的极简高密度数值规则摘要（比主 AI 演出协议省 ~5000 字，返回后仍由 applyEmotionMathGuard 100% 硬校验） */
+export function buildSubApiCompactEmotionRule({ data, settings, ctx = getSTContext() } = {}) {
+  const emo = { ...DEFAULT_SETTINGS.emotion, ...(settings?.emotion || {}) };
+  const ratio = Math.max(1, Math.min(6, Math.round(numOr(emo.icebreakRatio, 3))));
+  const threshold = Math.max(0, Math.min(99, Math.round(numOr(emo.hostilityLockThreshold, 20))));
+  const affThreshold = Math.max(20, Math.min(90, Math.round(numOr(emo.affinityLockThreshold, 50))));
+  const bondState = buildEmotionBondStateLines(data, settings, ctx);
+  const lockStages = emo.enableAffinityLocks !== false ? '；50/60/70/80/90/100 设好感锁（未达契机停滞，本轮剧情确已兑现契机时在对应 bond 加 "unlockLocks":[锁值]）' : '';
+  const sameSex = emo.sameSexCapEnabled !== false ? `；同性角色好感上限 ≤${Math.round(numOr(emo.sameSexCapValue, 80))}` : '';
+  const lines = [
+    `1) 陌生初见默认 affinity:0, hostility:0；前楼已出场漏记须回溯累计并标 "lateRegistered":true；既有亲友按真实感情给基线(熟人10~20/朋友25~40/挚友亲人45~75)并标 "isBaseline":true；⚠️夫妻/未婚/恋人等名分≠高好感（联姻/强迫/冷战/利益可为 0~20 好感伴高恶感）。`,
+    `2) 日常单轮好感变动 0~+3（重大生死付出 +4~+6）；恶感 >${threshold} 触发恶锁禁涨好感（须恶感归0解锁）；恶感 >0 期间正向分按 ${ratio}:1 抵消恶感${lockStages}。`,
+    `3) 好感先破 ${affThreshold} 锁则恶感上限 ≤${numOr(emo.hostilityCapAfter50, 50)}，先破 80 锁则恶感上限 ≤${numOr(emo.hostilityCapAfter80, 90)}${emo.enablePathological98 !== false ? '；好>90且恶>90触发双98病态锁' : ''}${sameSex}。`,
+  ];
+  if (bondState.lines.length) {
+    lines.push(`当前已登记羁绊锁态：\n${bondState.lines.join('\n')}`);
+  }
+  return lines.join('\n');
+}
+
 export function exportEmotionRuleAsWorldbook(settings) {
   const emo = { ...DEFAULT_SETTINGS.emotion, ...(settings?.emotion || {}) };
   const rendered = renderEmotionRuleTemplateText(emo.ruleText, emo);
@@ -6996,18 +7045,29 @@ export function createGrimoirePromptInterceptor(getState) {
   const insertAnchorMessage = (chatArr, content, position, depthVal) => {
     const tail = chatArr[chatArr.length - 1];
     const hasTrailingPrefill = !!(tail && tail.role === 'assistant');
+    // 保护预设末尾的「后置 CoT/骰子/格式指令 (system) + 思考预填 (assistant)」三明治不被拆散：
+    // 从末尾跳过所有 trailing assistant 预填以及紧贴预填之前的预设后置 system 指令，停在最后一条真实对话消息之后
+    let safeEndIdx = chatArr.length;
+    if (hasTrailingPrefill) {
+      safeEndIdx = chatArr.length - 1;
+      while (safeEndIdx > 0 && chatArr[safeEndIdx - 1]?.role === 'assistant') {
+        safeEndIdx--;
+      }
+      while (safeEndIdx > 0 && chatArr[safeEndIdx - 1]?.role === 'system' && !isSyntheticAnchorMsg(chatArr[safeEndIdx - 1])) {
+        safeEndIdx--;
+      }
+    }
     const anchor = { role: 'system', content };
     if (position === 'top') {
       chatArr.unshift(anchor);
     } else if (position === 'depth') {
       const d = Math.max(0, Math.round(numOr(depthVal, 1)));
-      const endIdx = hasTrailingPrefill ? chatArr.length - 1 : chatArr.length;
       if (d === 0) {
-        chatArr.splice(endIdx, 0, anchor);
+        chatArr.splice(safeEndIdx, 0, anchor);
       } else {
         let counted = 0;
         let insertAt = 0;
-        for (let i = endIdx - 1; i >= 0; i--) {
+        for (let i = safeEndIdx - 1; i >= 0; i--) {
           if (isSyntheticAnchorMsg(chatArr[i])) continue;
           counted++;
           if (counted === d) { insertAt = i; break; }
@@ -7015,8 +7075,7 @@ export function createGrimoirePromptInterceptor(getState) {
         chatArr.splice(insertAt, 0, anchor);
       }
     } else {
-      if (hasTrailingPrefill) chatArr.splice(chatArr.length - 1, 0, anchor);
-      else chatArr.push(anchor);
+      chatArr.splice(safeEndIdx, 0, anchor);
     }
     return { tail, hasTrailingPrefill };
   };
@@ -7028,7 +7087,6 @@ export function createGrimoirePromptInterceptor(getState) {
       [/<thought\b[^>]*>/gi, /<\/thought>/gi],
       [/<cot\b[^>]*>/gi, /<\/cot>/gi],
       [/<liwe\b[^>]*>/gi, /<\/liwe>/gi],
-      [/<!--/g, /-->/g],
     ];
     for (const [openRe, closeRe] of pairs) {
       let lastOpen = -1;
@@ -7380,7 +7438,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.4.1',
+    version: '2.4.4',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -8077,7 +8135,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   const ignoredMap = working.ignoredNames || {};
   const existingChars = working.characters || [];
   const existingNpcNames = existingChars.filter(c => !c.isUser).map(c => c.name);
-  const baseCtx = await collectStructuredContext(settings, existingNpcNames);
+  const baseCtx = await collectStructuredContext(settings, existingNpcNames, { skipLore: true });
   const userName = baseCtx.userName;
   const cardName = baseCtx.cardName;
 
@@ -8153,7 +8211,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   let loreDigest = baseCtx.loreDigest;
   let wiCount = baseCtx.stats.worldInfo;
   if (settings.sources?.worldInfo && ctx && !isPreviewMode()) {
-    const lore = await collectLoreForNames(ctx, [userName, ...targetNames], 4600, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
+    const lore = await collectLoreForNames(ctx, [userName, ...targetNames], 2600, { excludeNames: settings?.inject?.worldbook?.excludeNames || '', useEjsEval: settings?.inject?.worldbook?.useEjsEval !== false });
     loreDigest = lore.text;
     wiCount = lore.count;
   }
@@ -8242,8 +8300,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   const emo = settings?.emotion;
   let emotionBlock = '';
   if (emo?.enabled && emo.injectSubApi !== false) {
-    const ep = buildEmotionRulePayload({ data: working, settings, ctx, forSubApi: true });
-    emotionBlock = ep.fullBlock || '';
+    emotionBlock = buildSubApiCompactEmotionRule({ data: working, settings, ctx });
     if (emotionBlock) EMOTION_RUNTIME_STATS.subInjectCount += 1;
   }
 
