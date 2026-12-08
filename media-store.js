@@ -1,4 +1,4 @@
-// media-store.js — 星辉典籍 v2.4.4 统一 IndexedDB Blob 媒体库（解决 Base64 膨胀与配额溢出）
+// media-store.js — 星辉典籍 v2.4.6 统一 IndexedDB Blob 媒体库（解决 Base64 膨胀与配额溢出）
 
 import { getHostWin } from './host.js';
 

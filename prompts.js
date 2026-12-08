@@ -1,4 +1,4 @@
-// prompts.js — v2.4.4 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.4.6 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -22,15 +22,28 @@ export function formatWordLimitRules(wordLimits, detailMode = 'detailed') {
   const base = detailMode === 'compact'
     ? { ...WORD_LIMIT_PRESETS.compact, ...(wordLimits || {}) }
     : { ...DEFAULT_WORD_LIMITS, ...(wordLimits || {}) };
-  const fmt = (n) => (Number(n) > 0 ? `约 ${Math.round(Number(n))} 字` : '不限');
+  const fmt = (rawVal, defaultFloor = 120) => {
+    const n = Math.round(Number(rawVal) || 0);
+    if (n <= 0) {
+      return detailMode === 'compact'
+        ? '精炼扼要（约 30~60 字）'
+        : `不设上限·详尽展开（请充分铺陈细节与层次，建议不少于 ${defaultFloor}~${Math.round(defaultFloor * 1.8)} 字，严禁三言两语简略带过）`;
+    }
+    if (n >= 140) {
+      const lo = Math.round(n * 0.72);
+      return `目标约 ${lo}~${n} 字（用户已调高篇幅要求：请务必写得饱满详尽、细节丰富，严禁少于 ${Math.round(n * 0.55)} 字敷衍概括！）`;
+    }
+    const lo = Math.max(15, Math.round(n * 0.68));
+    return `约 ${lo}~${n} 字`;
+  };
   const modeHint = detailMode === 'compact'
-    ? '当前为【精简档案模式】：措辞凝练扼要，突出核心特征，不堆砌修辞。'
-    : '当前为【详细档案模式】：忠于设定与正文，细节完整清晰。';
+    ? '当前为【精简档案模式】：措辞凝练扼要，突出核心特征。'
+    : '当前为【详细档案模式】：严格遵循下方各栏目标篇幅区间，设定未明写处结合人物身份、体态与性格合理推演细化，切勿偷懒简写。';
   return [
-    `【篇幅与字数要求】${modeHint}（无依据时勿编造凑字）`,
-    `- 性格：${fmt(base.personality)} ｜ 心里话：${fmt(base.innerThoughts)} ｜ 心理状态：${fmt(base.mentalState)}`,
-    `- 面容与体格：${fmt(base.appearance)} ｜ 穿着：${fmt(base.outfit)} ｜ 背景：${fmt(base.background)}`,
-    `- 私密档案每栏：${fmt(base.privatePart)} ｜ 羁绊评价：${fmt(base.bondComment)}`,
+    `【篇幅与字数要求（必须严格达标）】${modeHint}`,
+    `- 性格：${fmt(base.personality, 90)} ｜ 心里话：${fmt(base.innerThoughts, 80)} ｜ 心理状态：${fmt(base.mentalState, 75)}`,
+    `- 面容与体格：${fmt(base.appearance, 140)} ｜ 穿着：${fmt(base.outfit, 110)} ｜ 背景：${fmt(base.background, 200)}`,
+    `- 私密档案每栏（特质+各身体部位每项独立计算）：${fmt(base.privatePart, 160)} ｜ 羁绊评价：${fmt(base.bondComment, 65)}`,
   ].join('\n');
 }
 
@@ -43,7 +56,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.4.4]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.4.6]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -183,7 +196,11 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
 3. **人设主角唯一优先（严禁双主角冲突 / 严禁写 "User" 或 "未知"）**：id: "user" 永远以【{{user}} 人设预设】的真实姓名为唯一主角。**严禁把「酒馆人设预设」与「角色卡自带默认主角」当成两个人同时写入，也严禁在 name / bonds[].targetName / fatefulEncounters[].targetName 中写 "User"、"user"、"你" 或 "未知"！** 若角色卡/状态栏自带另一位不同名默认主角，直接舍弃剔除；所有 NPC 对其好感、关系与初遇邂逅统一合并改记为指向【唯一主角】的真实姓名。
 4. **性别严禁瞎猜**：未明确提及性别时必须填 ""，严禁默认填“女”。
 5. **严禁原文堆砌与错位**：禁止把整段含【基础信息】的人设原文塞进 background；禁止把作者文风要求塞进 personality。
-6. **正面档案字段（已剔除正面身体档案）**：
+6. **正面档案全字段必填铁律（严禁出现“身高/种族/性格暂无记录”的半空壳角色！）**：
+   - **基础属性补全**：除完全未知性别时 \`gender\` 填 \`""\` 外，所有角色（**尤其是已被状态栏预建但仅有姓名/年龄/职业的残缺角色**）必须一次性完整填齐 \`title\`、\`age\`、\`height\`、\`race\`、\`personality\`、\`appearance\`、\`background\`、\`relationsSummary\`！
+     * \`race\`（种族）：现代、末日求生、都市、历史武侠等无异族特征的常规人物**一律填 \`"人类"\`**（奇幻异族填具体种族），严禁留空！
+     * \`height\`（身高）与 \`age\`（年龄）：原文有明确数值按原文；未直报精确数字时，结合正文中对其高矮体型、职业辈分与外貌的描写给出合理值（如 \`"约166cm"\`、\`"约178cm"\`），严禁留空！
+     * \`personality\`（性格）、\`appearance\`（面容与穿着体格）、\`background\`（身份经历背景）：结合角色卡设定、世界书与正文言行态度完整提炼撰写，严禁留空！
    - innerThoughts：此刻心里话；mentalState：当前心理状态。
    - powerSystem：有超凡力量填 mode: "supernatural"（含 systemName、currentLevel、summary 及关键突破节点 milestones: [{time, stage, note}]）；无超凡力量世界观填 mode: "wealth"（记录财富概况与资产关键节点）。
    - appearance：整体外形，同时包含五官模样与**穿着状态下的身材体格**。
@@ -364,7 +381,7 @@ export function buildOutfitCommentPrompt({
   return { systemPrompt, userPrompt };
 }
 
-export const GRIMOIRE_INJECT_MARKER = 'GRIMOIRE_INJECT_V1';
+export const GRIMOIRE_INJECT_MARKER = '星辉典籍·实时状态同步';
 
 export const TOKEN_INJECT_PRESETS = {
   ultra: {
@@ -472,9 +489,9 @@ export function buildCompactGrimoireRulePrompt({
 
   return [
     `[星辉典籍·紧凑外挂状态栏协议] 回复正文彻底结束后，在最末尾输出合法 JSON（无注释/无尾逗号）：`,
-    `<grimoire_update>{"characters":[{"name":"真实人名","title":"身份","mentalState":"心理","innerThoughts":"心里话","outfit":"流畅着装段","inventory":{"clothing":[{"name":"","tag":"穿戴中|贴身内衣|贴身内裤|袜类|鞋履","equipped":true,"desc":""}],"equipment":[{"name":"","slot":"weapon_1h|weapon_2h|offhand|armor_body|ammo_hidden","equipped":true,"desc":""}]},"bonds":[{"targetName":"${userName}","relation":"关系","category":"love|friend|neutral|enemy|complex","affinity":0,"hostility":0,"comment":"第一人称评价"}]}]}</grimoire_update>`,
+    `<grimoire_update>{"characters":[{"name":"真实人名","title":"身份","gender":"男|女","age":"年龄","height":"身高","race":"人类","personality":"性格","appearance":"面容体格","background":"背景","relationsSummary":"关系概述","mentalState":"心理","innerThoughts":"心里话","outfit":"流畅着装段","inventory":{"clothing":[{"name":"","tag":"穿戴中|贴身内衣|贴身内裤|袜类|鞋履","equipped":true,"desc":""}],"equipment":[{"name":"","slot":"weapon_1h|weapon_2h|offhand|armor_body|ammo_hidden","equipped":true,"desc":""}]},"bonds":[{"targetName":"${userName}","relation":"关系","category":"love|friend|neutral|enemy|complex","affinity":0,"hostility":0,"comment":"第一人称评价"}]}]}</grimoire_update>`,
     `铁律：`,
-    `1. ${deltaHint}严禁录卡名/版本号/旁白/载具/组织/无名路人；id:"user"固定为「${userName}」，未知性别填""勿猜。`,
+    `1. ${deltaHint}首次建档或正面基础字段仍空缺的角色须一并填齐 age/height(未明写按体态估如"约166cm")/race(常规人类世界填"人类")/personality/appearance/background；严禁录卡名/版本号/旁白/载具/组织/无名路人；id:"user"固定为「${userName}」，未知性别填""勿猜。`,
     `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持；items/props/skills 严禁从正文随口抓取，skills 仅录明确技能/功法/专业技艺/天赋（体能/性格/习惯/弱点分别归入外形、性格、背景或私密弱点）。`,
     `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；首次建档且与主角有交集的角色须补1条 fatefulEncounters:[{targetName:"${userName}",scene:"初遇场景",roast:"第一人称初印象吐槽"}]；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
     includePrivate
@@ -541,7 +558,13 @@ export function buildAutoClothingPrompt({ character, worldHint = '', missingLabe
 // 自动补全背面私密档案 NSFW 提示词（v2.1.0 · 除 partners 外全量补全，绝不留空）
 // =========================================================================
 
-export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missingFields = [], existingPrivate = {} }) {
+export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missingFields = [], existingPrivate = {}, targetWords = 55 }) {
+  const tw = Math.round(Number(targetWords ?? 55));
+  const partLenDesc = tw === 0
+    ? '每项必须写出详尽丰满的长段落（约 160~300 字/项，层层展开形态比例、肤质色泽、细节特征与受刺激时的生理/心理反应，严禁三言两语简短敷衍！）'
+    : (tw >= 140
+        ? `每项必须写足约 ${Math.round(tw * 0.72)}~${tw} 字的丰满细腻长段落（用户已调高私密字数要求，严禁少于 ${Math.round(tw * 0.55)} 字短句敷衍！）`
+        : `每项约 ${Math.max(28, Math.round(tw * 0.72))}~${Math.max(50, tw)} 字，生动贴合人设`);
   const gender = character?.gender || '未知';
   const isMale = gender === '男';
   const isFuta = gender === '扶她';
@@ -566,7 +589,7 @@ export function buildAutoPrivateProfilePrompt({ character, worldHint = '', missi
    - \`preferences\`：隐秘性癖、情欲幻想、偏爱的挑逗/前戏/体位或支配/臣服心理（严禁写“喜欢安静/无菌环境/看书”等日常词）。
    - \`weaknesses\`：高度敏感带、被抚触/亲吻/刺激时的失控生理与心理反应（严禁写“晕血/怕黑/SAN值”等非性向词）。
    - \`scent\`：贴身私密体香、肌肤余温、汗液与情动时散发的荷尔蒙气息（可融合职业气味形成反差）。
-   - \`body\` 各部位：写出具体的形态、大小/比例、色泽、肤质手感、毛发/细节与受刺激时的充血/湿润/收缩等感官反应（每项约 28~65 字，生动贴合人设）。
+   - \`preferences\` / \`weaknesses\` / \`scent\` 以及 \`body\` 各部位：写出具体的形态、大小/比例、色泽、肤质手感、毛发/细节与受刺激时的充血/湿润/收缩等感官反应（篇幅要求：${partLenDesc}）。
 4. **设定优先 + 缺失自补 + 严禁留空**：原档案中已有具体 NSFW 描写的请保留核心并自然扩写润色；原档案为空、过短敷衍（如“发育良好”“身形纤细”）、为占位词（如“未公开”“暂无”“未知”）或为非性向日常词的，**必须直接原创补全/改写为贴合人设的 NSFW 描写**，所有必需栏位**绝不留空**！
 
 输出 JSON 结构：
@@ -655,7 +678,7 @@ export function buildOffscreenActivitiesPrompt({ characters = [], userName = '�
 // 情感规则（外挂世界书模式 · v1.3.4 三档模板 × 双向锁 × 防漏记补录 × 名分≠高好感）
 // =========================================================================
 
-export const EMOTION_RULE_MARKER = 'CG_EMOTION_RULE_V1';
+export const EMOTION_RULE_MARKER = '星辉典籍·情感与好恶感约束';
 
 export const EMOTION_RULE_TIERS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 

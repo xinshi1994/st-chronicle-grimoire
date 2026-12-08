@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.4.4（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.4.6（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -675,7 +675,7 @@ class ChronicleGrimoireApp {
               <button class="cg-btn cg-btn-icon" id="cg-btn-close" title="合上典籍 (ESC)">✕</button>
             </div>
           </header>
-          <main class="cg-content" id="cg-content"></main>
+          <div class="cg-content" id="cg-content"></div>
         </div>
       </div>
     `;
@@ -683,6 +683,9 @@ class ChronicleGrimoireApp {
     this.overlay = ov;
 
     ov.addEventListener('click', (e) => { if (e.target === ov) this.close(); });
+    // 阻断 touchmove / wheel 冒泡至酒馆底层 document，防止宿主移动端的全局防滚脚本锁死设置中心滑动（passive:true 保证原生丝滑滚动）
+    ov.addEventListener('touchmove', (e) => { e.stopPropagation(); }, { passive: true });
+    ov.addEventListener('wheel', (e) => { e.stopPropagation(); }, { passive: true });
     ov.querySelector('#cg-btn-close').addEventListener('click', () => this.close());
     ov.querySelector('#cg-btn-stow').addEventListener('click', () => this.toggleStowFromHeader());
     ov.querySelector('#cg-btn-sync').addEventListener('click', () => {
@@ -720,7 +723,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.4.4</b>
+        <b>星辉典籍 · MVU通用记录册 v2.4.6</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -987,7 +990,14 @@ class ChronicleGrimoireApp {
         mesEl.dataset.cgGuSig = cacheSig;
 
         const existingChip = mesEl.querySelector('.cg-chat-sync-chip');
-        if (!hideEnabled || !msg || msg.is_user || typeof msg.mes !== 'string' || !/<grimoire_update\b/i.test(msg.mes)) {
+        const hasGuTag = !!(msg && !msg.is_user && typeof msg.mes === 'string' && /<grimoire_update\b/i.test(msg.mes));
+        const hasEmoLeak = !!(msg && !msg.is_user && typeof msg.mes === 'string' && (
+          /<cg_emo_think\b/i.test(msg.mes) ||
+          /CG_EMOTION_RULE/i.test(msg.mes) ||
+          (/\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:/.test(msg.mes) && /"affection"\s*:/.test(msg.mes))
+        ));
+
+        if (!hideEnabled || !msg || msg.is_user || typeof msg.mes !== 'string' || (!hasGuTag && !hasEmoLeak)) {
           if (existingChip) existingChip.remove();
           if (!hideEnabled) {
             mesTextEl.querySelectorAll('.cg-raw-gu-hid').forEach(n => { n.style.display = ''; n.classList.remove('cg-raw-gu-hid'); });
@@ -1001,26 +1011,33 @@ class ChronicleGrimoireApp {
           node.classList.add('cg-raw-gu-hid');
         });
 
-        // 2. 隐藏被 DOMPurify 剥离标签后裸露的 JSON 块（仅在消息源码确实含 <grimoire_update> 时触发）
+        // 2. 隐藏被剥离标签后裸露在正文下方的 JSON 块（含 <grimoire_update> 裸块及泄露的 {"version":1,...,"affection":...} 追踪 JSON）
+        const leakedTrackerExactRe = /^\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:[\s\S]*?"affection"\s*:[\s\S]*\}$/;
+        const leakedTrackerStartRe = /\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:\s*"[^"]*"\s*,\s*"characters"\s*:\s*\[/;
         const blocks = mesTextEl.querySelectorAll('p, div, pre, code, blockquote');
         for (const el of blocks) {
           if (el.closest('.cg-chat-sync-chip') || el.querySelector('.cg-chat-sync-chip')) continue;
           if (el.style.display === 'none') continue;
+          if ((el.tagName === 'DIV' || el.tagName === 'BLOCKQUOTE') && el.querySelector('p, div, pre, table, details')) continue;
           const txt = (el.textContent || '').trim();
           if (!txt) continue;
-          const looksLikeTag = /^<\/?grimoire_update\b/i.test(txt);
-          const looksLikeGuJson = /^\{\s*"(?:characters|c)"\s*:\s*\[[\s\S]*\]\s*\}$/.test(txt);
-          if (looksLikeTag || looksLikeGuJson) {
+          const looksLikeTag = hasGuTag && /^<\/?grimoire_update\b/i.test(txt);
+          const looksLikeGuJson = hasGuTag && /^\{\s*"(?:characters|c)"\s*:\s*\[[\s\S]*\]\s*\}$/.test(txt);
+          const looksLikeEmoJson = hasEmoLeak && (leakedTrackerExactRe.test(txt) || (/^\{\s*"version"\s*:/.test(txt) && /CG_EMOTION_RULE/i.test(txt)));
+          if (looksLikeTag || looksLikeGuJson || looksLikeEmoJson) {
             el.style.display = 'none';
             el.classList.add('cg-raw-gu-hid');
             continue;
           }
-          if ((el.tagName === 'P' || el.tagName === 'DIV') && /<grimoire_update\b/i.test(txt)) {
+          const splitRe = (hasGuTag && /<grimoire_update\b/i.test(txt))
+            ? /<grimoire_update\b/i
+            : ((hasEmoLeak && leakedTrackerStartRe.test(txt) && /"affection"\s*:/.test(txt)) ? leakedTrackerStartRe : null);
+          if ((el.tagName === 'P' || el.tagName === 'DIV') && splitRe) {
             const kids = Array.from(el.childNodes);
             let hiding = false;
             for (const kn of kids) {
-              if (!hiding && kn.nodeType === 3 && /<grimoire_update\b/i.test(kn.nodeValue || '')) {
-                const pos = kn.nodeValue.search(/<grimoire_update\b/i);
+              if (!hiding && kn.nodeType === 3 && splitRe.test(kn.nodeValue || '')) {
+                const pos = kn.nodeValue.search(splitRe);
                 const tailStr = kn.nodeValue.slice(pos);
                 kn.nodeValue = kn.nodeValue.slice(0, pos).replace(/\s+$/, '');
                 const sp = doc.createElement('span');
@@ -1041,6 +1058,11 @@ class ChronicleGrimoireApp {
               }
             }
           }
+        }
+
+        if (!hasGuTag) {
+          if (existingChip) existingChip.remove();
+          continue;
         }
 
         if (!chipEnabled) {
@@ -1464,7 +1486,12 @@ class ChronicleGrimoireApp {
       try {
         const chatLen = Array.isArray(startCtx?.chat) ? startCtx.chat.length : 0;
         const { data, stats } = await runMainApiExtraction(this.settings, this.data, {
+          onProgress: (txt) => {
+            this.syncProgressText = txt;
+            this._updateHeaderMeta();
+          },
           onRequestReady: (reqText) => patchDebugLog({ request: reqText }),
+          onAttemptUpdate: (atts) => patchDebugLog({ attempts: atts }),
         });
         const check = verifyOwnershipToken(token, this.data, getSTContext());
         if (!check.ok) {
@@ -1490,8 +1517,17 @@ class ChronicleGrimoireApp {
         this._scheduleChatTagHide(60, true);
         const gNote = stats.guardIntercepts ? ` · 拦截好感 ${stats.guardIntercepts} 次` : '';
         const ovNote = ovRes?.count ? ` · 覆写变量 ${ovRes.count} 项` : '';
+        const contNote = stats.continuationCount ? ' · 分段续补' : (stats.salvagedFromTruncation ? ' · 截断抢救' : '');
+        const mainNotes = [
+          `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`,
+        ];
+        if (stats.continuationCount) {
+          mainNotes.unshift('检测到酒馆主预设单次回复长度触顶，已自动闭合第 1 段并发起第 2 段续补落盘（可在酒馆参数页调大「最大回复长度」实现单次直出）');
+        } else if (stats.salvagedFromTruncation) {
+          mainNotes.unshift('检测到输出在末尾被截断，已通过第 10 级结构闭合抢救落盘（可再点一次同步增量补齐剩余角色，或调大酒馆主预设「最大回复长度」）');
+        }
         patchDebugLog({
-          status: '成功',
+          status: stats.continuationCount ? '成功（分段续补）' : (stats.salvagedFromTruncation ? '成功（截断抢救）' : '成功'),
           error: '',
           added: stats.added,
           updated: stats.updated,
@@ -1499,11 +1535,11 @@ class ChronicleGrimoireApp {
           guardDetails: stats.guardDetails || [],
           response: stats.rawResponse || '',
           attempts: stats.attempts || [],
-          summary: `新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`,
-          notes: [`物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'}`],
+          summary: `新增 ${stats.added} / 更新 ${stats.updated}${contNote}${gNote}${ovNote}`,
+          notes: mainNotes,
         });
         this._refreshAfterSyncIfOpen();
-        showToast(`主 API 手动同步完成：新增 ${stats.added} / 更新 ${stats.updated}${gNote}${ovNote}`);
+        showToast(`主 API 同步完成：新增 ${stats.added} / 更新 ${stats.updated}${contNote}${gNote}${ovNote}`);
       } catch (err) {
         if (err?.isUserCancel) {
           patchDebugLog({ status: '已取消', error: '', notes: ['用户手动中断了本次同步（不是失败）'] });
@@ -1687,7 +1723,8 @@ class ChronicleGrimoireApp {
           `上下文：正文 ${stats.messages} 条 · 思维链 ${stats.cotCount} 条 · 世界书 ${stats.worldInfo} 条`,
           `物品/道具/技能写入：${stats.allowSubInv ? '已开启（经严苛过滤）' : '已关闭（仅服饰与档案）'} ｜ 增量瘦身：${stats.deltaSync ? `已开启${stats.foldedInactiveCount ? `（折叠封存 ${stats.foldedInactiveCount} 人）` : ''}` : '全量'}`,
         ];
-        if (stats.recovered) notes.unshift(`前序尝试未通过校验，原样重试后成功（共 ${stats.attempts?.length || 1} 次，本轮已正常落盘，非失败）`);
+        if (stats.salvagedFromTruncation) notes.unshift('输出在末尾触及接口长度上限，已通过第 10 级结构闭合抢救落盘（可调大副 API Max Tokens 或再点一次同步增量补齐）');
+        else if (stats.recovered) notes.unshift(`前序尝试未通过校验，原样重试后成功（共 ${stats.attempts?.length || 1} 次，本轮已正常落盘，非失败）`);
         if (ovRes?.count) notes.push(`反向覆写宿主变量 ${ovRes.count} 项`);
         if (stats.autoClothChars) notes.push(`自动补全穿戴服饰 ${stats.autoClothChars} 人`);
         // 重试恢复成功清空 error，杜绝假红灯
@@ -1787,6 +1824,11 @@ class ChronicleGrimoireApp {
       this.foldStates[fid] = !!el.open;
       el.addEventListener('toggle', () => {
         this.foldStates[fid] = !!el.open;
+        const sc = this.overlay?.querySelector('.cg-scroll-pane, .cg-card-scroll, .cg-starmap-pane');
+        if (sc) {
+          void sc.offsetHeight;
+          getHostWin().requestAnimationFrame?.(() => { if (sc.isConnected) void sc.scrollHeight; });
+        }
       });
     });
   }
@@ -6287,7 +6329,7 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
                     <div class="cg-legacy-prompt-tip">
-                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「新角色初遇必录 / 纯增量极速同步 / NPC↔NPC首轮羁绊 / 未具名丈夫占位替换」铁律）。</span>
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「正面身高种族性格防空壳必补 / 新角色初遇必录 / 纯增量极速同步 / NPC↔NPC首轮羁绊」铁律）。</span>
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
@@ -6401,7 +6443,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.4.4</span>
+                <span class="cg-fold-summary">v2.4.6</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -7157,13 +7199,22 @@ class ChronicleGrimoireApp {
       const preset = name ? this.settings.apiPresets?.[name] : null;
       if (!preset) { showToast('请先选择要加载的预设', true); return; }
       const keepPrompt = this.settings.subApi.customSystemPrompt;
-      this.settings.subApi = { ...DEFAULT_SETTINGS.subApi, ...structuredCloneSafe(preset), customSystemPrompt: keepPrompt };
+      const loaded = { ...DEFAULT_SETTINGS.subApi, ...structuredCloneSafe(preset), customSystemPrompt: keepPrompt };
+      let upgradedNote = '';
+      if ((Number(loaded.maxTokens) || 0) < 8192) {
+        loaded.maxTokens = 16000;
+        upgradedNote = '（已自动将旧预设过小的 Max Tokens 提升至 16000）';
+      }
+      if ((Number(loaded.timeoutSec) || 0) <= 60) {
+        loaded.timeoutSec = 150;
+      }
+      this.settings.subApi = loaded;
       this.selectedApiPreset = name;
       resetDirectDegraded();
       this.subProbeResult = null;
       persist();
       this.render({ preserveScroll: true });
-      showToast(`已加载接口预设「${name}」`);
+      showToast(`已加载接口预设「${name}」${upgradedNote}`);
     });
     bind('#sub-preset-del', 'click', () => {
       const name = String(container.querySelector('#sub-preset-select')?.value || this.selectedApiPreset || '').trim();

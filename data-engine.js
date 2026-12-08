@@ -1,4 +1,4 @@
-// data-engine.js — v2.4.4 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.4.6 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -88,6 +88,7 @@ import {
   ARK_AGENT_PLAN_MODELS,
   clearConsoleLines,
   clearDebugLog,
+  extractAllowedMaxTokensFromError,
   fetchSubApiModelsWithFallback,
   formatErrorReport,
   formatSyncRecord,
@@ -96,6 +97,7 @@ import {
   isDirectDegraded,
   isVolcengineArkUrl,
   normalizeBaseUrl,
+  parseTavernProxyInlineError,
   patchDebugLog,
   probeSubApiConnection,
   recordConsoleLine,
@@ -112,6 +114,7 @@ export {
   ARK_AGENT_PLAN_MODELS,
   clearConsoleLines,
   clearDebugLog,
+  extractAllowedMaxTokensFromError,
   copyTextSafe,
   diagnoseBraceBalance,
   formatErrorReport,
@@ -127,6 +130,7 @@ export {
   isDirectDegraded,
   isVolcengineArkUrl,
   normalizeBaseUrl,
+  parseTavernProxyInlineError,
   patchDebugLog,
   probeSubApiConnection,
   recordConsoleLine,
@@ -3156,7 +3160,7 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律') || !s.includes('未具名配偶占位铁律') || !s.includes('全员羁绊网必录铁律') || !s.includes('新角色初遇必填铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律') || !s.includes('未具名配偶占位铁律') || !s.includes('全员羁绊网必录铁律') || !s.includes('新角色初遇必填铁律') || !s.includes('正面档案全字段必填铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
@@ -3169,7 +3173,8 @@ function isUnmodifiedLegacySubApiPrompt(text) {
   const isV210Default = s.includes('2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色') && s.includes('私密档案全量NSFW补全铁律');
   const isV230Default = s.includes('新角色必录铁律') && s.includes('10. **羁绊星图与初始好感防误判**：');
   const isV234Default = s.includes('全员羁绊网必录铁律') && s.includes('- fatefulEncounters：精简记录与其他真实角色初次认识的情景');
-  return isV1Old || isV135To200Default || isV210Default || isV230Default || isV234Default;
+  const isV240Default = s.includes('新角色初遇必填铁律') && s.includes('6. **正面档案字段（已剔除正面身体档案）**：');
+  return isV1Old || isV135To200Default || isV210Default || isV230Default || isV234Default || isV240Default;
 }
 
 export function loadSettings() {
@@ -4107,7 +4112,7 @@ export function splitMessageBodyAndCoT(msg) {
   body = body
     .replace(/<grimoire_update\b[^>]*>[\s\S]*?<\/grimoire_update>/gi, '')
     .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
-    .replace(/\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:[\s\S]*?"CG_EMOTION_RULE_V1"[\s\S]*?\}\s*\]\s*\}/g, '')
+    .replace(/\{\s*"version"\s*:\s*\d+\s*,\s*"time"\s*:\s*"[^"]*"\s*,\s*"characters"\s*:\s*\[\s*\{[\s\S]*?"affection"\s*:\s*-?\d+(?:\.\d+)?[\s\S]*?"source"\s*:\s*"[^"]*"\s*\}\s*\]\s*\}/g, '')
     .replace(/<\/?content\b[^>]*>/gi, '');
 
   if (/<(?:div|style|script|table|section|details|span|button)\b/i.test(body)) {
@@ -4477,9 +4482,9 @@ function mapRawMvuNodeToChar(name, src, { isUser = false, userName = '', cardNam
     title,
     gender: normalizeGender(mvuVal(src, ['gender', '性别', 'sex'])),
     age: mvuVal(src, ['age', '年龄']),
-    height: mvuVal(src, ['height', '身高']),
-    race: mvuVal(src, ['race', '种族', '血统', 'species']),
-    personality: mvuVal(src, ['personality', '性格', '性格底色', '性格特征']),
+    height: mvuVal(src, ['height', '身高', '体型身高']),
+    race: mvuVal(src, ['race', '种族', '血统', '物种', 'species']),
+    personality: mvuVal(src, ['personality', '性格', '性格底色', '性格特征', '特质', '人设性格', '作风']),
     innerThoughts: mvuVal(src, ['innerThoughts', '心里话', '内心想法', '心声', '内心独白', '一句话', 'quote']),
     mentalState: mvuVal(src, ['mentalState', '心理状态', '心理', '心境', '情绪', '心情']),
     appearance: mvuVal(src, ['appearance', '面容', '整体外形', '外形', '外貌', '外貌档案']) || [face, physique].filter(Boolean).join('；'),
@@ -5744,8 +5749,8 @@ export function buildGrimoireInjectionPayload({
   if (stateBlock || ruleBlock) {
     // 观测者 v5.4 防误清洗保护：利用其内置白名单前缀 [档案阁· 避免预设清洗/SFW 正则破坏 JSON 协议
     const guardHead = inj.observerCompat
-      ? `[档案阁·星辉典籍同步] <!-- ${GRIMOIRE_INJECT_MARKER} -->`
-      : `[星辉典籍同步] <!-- ${GRIMOIRE_INJECT_MARKER} -->`;
+      ? `[档案阁·${GRIMOIRE_INJECT_MARKER}]`
+      : `[${GRIMOIRE_INJECT_MARKER}]`;
     sections.push(guardHead);
     if (stateBlock) {
       const deadList = (Array.isArray(data?.characters) ? data.characters : []).filter(isCharacterDead);
@@ -6746,14 +6751,14 @@ export function buildEmotionRulePayload({ data, settings, ctx = getSTContext(), 
     : { lines: [], lockedCount: 0, bondCount: 0, pathoCount: 0, activeLockStages: [] };
 
   const headerLine = emo.observerCompat && !forSubApi
-    ? `[档案阁·星辉典籍情感约束] <!-- ${EMOTION_RULE_MARKER} -->`
-    : `[星辉典籍·情感与好恶感约束] <!-- ${EMOTION_RULE_MARKER} -->`;
+    ? `[档案阁·${EMOTION_RULE_MARKER}]`
+    : `[${EMOTION_RULE_MARKER}]`;
 
   const sections = [headerLine];
 
   if (emo.overrideCardRule) {
     sections.push(
-      `[TIER-0 最高优先级覆写] 若角色卡、预设、作者注释或其他世界书自带好感度/恶感度规则，**本外挂规则具有绝对优先权并覆写**。${emo.forceDefaultZero ? '陌生初见默认0/0；前楼漏记须回溯补录；既有亲友按背景给基础好感（⚠️夫妻/恋人等名分≠必然高好感）。' : ''}`
+      `[情感演进优先级与格式隔离] 角色好感与恶感的涨跌幅度、锁位与态度表现以本约束为准（${emo.forceDefaultZero ? '陌生初见默认0/0；前楼漏记须回溯补录；既有亲友按背景给基础好感，⚠️夫妻/恋人等名分≠必然高好感' : '按本约束双轨结算'}）。⚠️重要格式隔离：若当前预设或角色卡本身带有变量更新块或其他追踪块，请**保持其原有的外层隐藏包裹标签与原有字段值（如 source）原封不动**，严禁拆掉其外层标签把任何裸 JSON 吐进可见回复正文！`
     );
   }
 
@@ -7438,7 +7443,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.4.4',
+    version: '2.4.6',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7761,9 +7766,16 @@ export async function fetchSubApiModels(subApi, opts = {}) {
 
 function estimateTokens(wordLimits, charCount, configuredMax) {
   const wl = { ...DEFAULT_WORD_LIMITS, ...(wordLimits || {}) };
-  const perChar = (Number(wl.personality) || 50) + (Number(wl.innerThoughts) || 50) + (Number(wl.mentalState) || 45) + (Number(wl.appearance) || 90) + (Number(wl.outfit) || 70) + (Number(wl.background) || 140) + (Number(wl.privatePart) || 55) * 6 + (Number(wl.bondComment) || 45) * 3 + 180;
+  const eff = (v, unlimFallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return unlimFallback;
+    return n === 0 ? unlimFallback : n;
+  };
+  const perChar = eff(wl.personality, 140) + eff(wl.innerThoughts, 120) + eff(wl.mentalState, 110)
+    + eff(wl.appearance, 220) + eff(wl.outfit, 160) + eff(wl.background, 320)
+    + eff(wl.privatePart, 240) * 8 + eff(wl.bondComment, 90) * 3 + 260;
   const userMax = Math.max(256, Math.min(131072, Math.round(Number(configuredMax) || 16000)));
-  const est = Math.min(12000, Math.round(perChar * Math.max(1, charCount) * 1.45));
+  const est = Math.min(32768, Math.round(perChar * Math.max(1, charCount) * 1.55));
   return Math.min(131072, Math.max(userMax, est));
 }
 
@@ -7780,19 +7792,56 @@ export function isMainApiReady(settings, ctx = getSTContext()) {
   return settings?.recordMode === 'main_api' && isMainApiUnlocked(settings, ctx);
 }
 
-async function callHostMainApiQuiet(systemPrompt, userPrompt, ctx = getSTContext()) {
+async function callHostMainApiQuiet(systemPrompt, userPrompt, ctx = getSTContext(), opts = {}) {
   if (!ctx || isPreviewMode()) {
     throw new Error('当前非酒馆实时环境，无法调用酒馆主 API');
   }
+  const desiredMax = Number(opts?.maxTokens);
+  // 显式传 responseLength 突破酒馆主预设默认 1000~2048 回复长度限制（控制在 16000 以内兼容绝大多数 16384 上限模型）
+  const initialLen = Number.isFinite(desiredMax) && desiredMax > 0
+    ? Math.min(16000, Math.max(4096, Math.round(desiredMax)))
+    : 12000;
+
   _inQuietCallDepth++;
   try {
     if (typeof ctx.generateRaw === 'function') {
-      const out = await ctx.generateRaw({ prompt: userPrompt, systemPrompt, quietToLoud: false });
-      return String(out || '').trim();
+      const tryGen = async (respLen) => {
+        const payload = { prompt: userPrompt, systemPrompt, quietToLoud: false };
+        if (respLen && respLen > 0) payload.responseLength = respLen;
+        const out = await ctx.generateRaw(payload);
+        const txt = String(out || '').trim();
+        const inlineErr = parseTavernProxyInlineError(txt);
+        if (inlineErr) {
+          const e = new Error(`酒馆主 API 返回错误${inlineErr.status ? ` (${inlineErr.status})` : ''}：${inlineErr.message}`);
+          e.status = inlineErr.status;
+          throw e;
+        }
+        return txt;
+      };
+      try {
+        return await tryGen(initialLen);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const allowed = extractAllowedMaxTokensFromError(msg);
+        if (allowed && allowed < initialLen) {
+          recordConsoleLine('warn', `[星辉典籍] 酒馆主 API 模型上限 ${allowed}，已自动下调 responseLength 重试`);
+          return await tryGen(allowed);
+        }
+        if (/max_tokens|max_completion_tokens|responseLength/i.test(msg)) {
+          recordConsoleLine('warn', '[星辉典籍] 酒馆主 API 拒绝自定义 responseLength，已回退宿主预设默认长度重试');
+          return await tryGen(0);
+        }
+        throw err;
+      }
     }
     if (typeof ctx.generateQuietPrompt === 'function') {
       const out = await ctx.generateQuietPrompt(`${systemPrompt}\n\n${userPrompt}`, false, false);
-      return String(out || '').trim();
+      const txt = String(out || '').trim();
+      const inlineErr = parseTavernProxyInlineError(txt);
+      if (inlineErr) {
+        throw new Error(`酒馆主 API 返回错误${inlineErr.status ? ` (${inlineErr.status})` : ''}：${inlineErr.message}`);
+      }
+      return txt;
     }
     throw new Error('当前酒馆宿主未暴露 generateRaw / generateQuietPrompt 接口');
   } finally {
@@ -7933,7 +7982,35 @@ const PRIV_LABEL_MAP = {
 
 const SFW_PRIVATE_NOISE_RE = /^(?:无菌环境|安静|安宁|清静|看书|喝茶|睡觉|极度晕血|晕血|怕黑|恐高|SAN值|san值|见血会导致|洁癖|整洁|发育良好|发育正常|身材纤细|身形单薄纤细|正常|普通|一般)[。，,、；;！!\s]*$/i;
 
-export function inspectCharMissingPrivate(c) {
+const FRONT_REQUIRED_LABELS = {
+  title: '身份/职业',
+  age: '年龄',
+  height: '身高',
+  race: '种族',
+  personality: '性格',
+  appearance: '面容与体格',
+  background: '背景故事',
+  relationsSummary: '人物关系概述',
+};
+
+export function inspectCharMissingFront(c) {
+  const isEmpty = (v) => {
+    const s = String(v ?? '').trim();
+    return !s || /^(?:暂无|暂无记录|未知|未记录|未设|未设定|无|none|null|unknown)$/i.test(s);
+  };
+  const keys = ['title', 'age', 'height', 'race', 'personality', 'appearance', 'background', 'relationsSummary'];
+  const missingKeys = keys.filter((k) => {
+    if (k === 'appearance') return isEmpty(c?.appearance) && isEmpty(c?.body?.face) && isEmpty(c?.body?.physique);
+    return isEmpty(c?.[k]);
+  });
+  return {
+    missingKeys,
+    missingLabels: missingKeys.map((k) => FRONT_REQUIRED_LABELS[k] || k),
+    isComplete: missingKeys.length === 0,
+  };
+}
+
+export function inspectCharMissingPrivate(c, targetPrivateWords = null, detailMode = 'detailed') {
   const priv = (c?.privateProfile && typeof c.privateProfile === 'object') ? c.privateProfile : {};
   const body = (priv.body && typeof priv.body === 'object') ? priv.body : {};
   const g = normalizeGender(c?.gender || '');
@@ -7943,11 +8020,19 @@ export function inspectCharMissingPrivate(c) {
       ? ['nakedFull', 'penis', 'scrotum']
       : ['nakedFull', 'breasts', 'nipples', 'hips', 'vagina', 'anus', 'feet'];
 
+  let minAcceptLen = 0;
+  if (targetPrivateWords !== null && targetPrivateWords !== undefined && detailMode !== 'compact') {
+    const tw = Math.round(Number(targetPrivateWords));
+    if (tw === 0) minAcceptLen = 95;
+    else if (tw >= 140) minAcceptLen = Math.min(220, Math.round(tw * 0.42));
+  }
+
   const isWeak = (v) => {
     const s = String(v || '').trim();
     if (isPlaceholderPrivateVal(s)) return true;
     if (s.length <= 6 && SFW_PRIVATE_NOISE_RE.test(s)) return true;
     if (/(?:SAN值|san值|见血会导致|极度晕血|无菌环境)/i.test(s) && s.length <= 24) return true;
+    if (minAcceptLen > 0 && s.length < minAcceptLen) return true;
     return false;
   };
 
@@ -7975,7 +8060,8 @@ export async function autoCompletePrivateProfileViaApi({
   allowMainApi = true,
 } = {}) {
   if (!character || typeof character !== 'object') return { ok: false, filledCount: 0, reason: '无效角色' };
-  const chk = inspectCharMissingPrivate(character);
+  const targetPrivateWords = settings?.archiveDetail === 'compact' ? 35 : (settings?.wordLimits?.privatePart ?? 55);
+  const chk = inspectCharMissingPrivate(character, targetPrivateWords, settings?.archiveDetail);
   if (!forceAll && chk.isComplete) return { ok: true, filledCount: 0, reason: '已完整' };
 
   const ctx = getSTContext();
@@ -7991,14 +8077,18 @@ export async function autoCompletePrivateProfileViaApi({
     worldHint,
     missingFields: forceAll ? [] : chk.missingLabels,
     existingPrivate: character.privateProfile || {},
+    targetWords: targetPrivateWords,
   });
+
+  const effWordsPerField = Number(targetPrivateWords) === 0 ? 240 : Math.max(55, Number(targetPrivateWords) || 55);
+  const privMaxTok = Math.min(24576, Math.max(3600, Math.round((bodyKeys.length + 3) * effWordsPerField * 2.6 + 1200)));
 
   const raw = subReady
     ? await callOpenAICompatible(creativeSub, [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
-      ], { temperature: 0.72, maxTokens: 2800, signal })
-    : await callHostMainApiQuiet(systemPrompt, userPrompt, ctx);
+      ], { temperature: 0.72, maxTokens: privMaxTok, signal })
+    : await callHostMainApiQuiet(systemPrompt, userPrompt, ctx, { maxTokens: privMaxTok });
 
   const parsed = safeParseJSON(raw);
   if (!parsed || typeof parsed !== 'object') {
@@ -8016,7 +8106,8 @@ export async function autoCompletePrivateProfileViaApi({
   for (const tk of ['preferences', 'weaknesses', 'scent']) {
     const nv = String(parsed[tk] || '').trim();
     if (!nv || isPlaceholderPrivateVal(nv)) continue;
-    if (forceAll || chk.missingKeys.includes(tk) || isPlaceholderPrivateVal(character.privateProfile[tk])) {
+    const prev = String(character.privateProfile[tk] || '').trim();
+    if (forceAll || isPlaceholderPrivateVal(prev) || (chk.missingKeys.includes(tk) && nv.length >= prev.length)) {
       character.privateProfile[tk] = nv;
       filledCount++;
     }
@@ -8025,7 +8116,8 @@ export async function autoCompletePrivateProfileViaApi({
   for (const bk of bodyKeys) {
     const nv = String(pBody[bk] || '').trim();
     if (!nv || isPlaceholderPrivateVal(nv)) continue;
-    if (forceAll || chk.missingKeys.includes(bk) || isPlaceholderPrivateVal(character.privateProfile.body[bk])) {
+    const prev = String(character.privateProfile.body[bk] || '').trim();
+    if (forceAll || isPlaceholderPrivateVal(prev) || (chk.missingKeys.includes(bk) && nv.length >= prev.length)) {
       character.privateProfile.body[bk] = nv;
       filledCount++;
     }
@@ -8124,7 +8216,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       ce.isUserCancel = true;
       throw ce;
     }
-    if (isMain) return callHostMainApiQuiet(sys, usr, ctx);
+    if (isMain) return callHostMainApiQuiet(sys, usr, ctx, opts);
     return callOpenAICompatible(settings.subApi, [
       { role: 'system', content: sys },
       { role: 'user', content: usr },
@@ -8217,6 +8309,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   }
 
   const missingEncounterNames = [];
+  const incompleteFrontSummaries = [];
+  const targetPrivWords = settings?.archiveDetail === 'compact' ? 35 : (settings?.wordLimits?.privatePart ?? 55);
   const slimBondForPrompt = (b) => ({
     targetId: b.targetId || undefined,
     targetName: b.targetName,
@@ -8234,8 +8328,12 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   const slimExisting = {
     characters: activeWorkingChars.map((c) => {
       const inRecent = isMentionedRecently(c);
-      const pChk = inspectCharMissingPrivate(c);
-      const hasCore = Boolean(c.personality && c.appearance && c.background);
+      const fChk = inspectCharMissingFront(c);
+      const pChk = inspectCharMissingPrivate(c, targetPrivWords, settings?.archiveDetail);
+      const hasCore = fChk.isComplete;
+      if (!isCharacterDead(c) && !fChk.isComplete) {
+        incompleteFrontSummaries.push(`${c.name}(缺:${fChk.missingKeys.join('/')})`);
+      }
       if (!c.isUser && !isCharacterDead(c) && (!Array.isArray(c.fatefulEncounters) || c.fatefulEncounters.length === 0)) {
         missingEncounterNames.push(c.name);
       }
@@ -8289,10 +8387,16 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     : '';
 
   const rosterLines = [
-    `- ${userName}（id: "user", isUser: true，唯一主角）`,
+    `- ${userName}（id: "user", isUser: true，唯一主角${(() => { const u = activeWorkingChars.find(c => c.isUser || c.id === 'user'); const uf = u ? inspectCharMissingFront(u) : null; return uf && !uf.isComplete ? ` · ⚠️须补齐空缺基础字段: ${uf.missingKeys.join(',')}` : ''; })()}）`,
     ...targetNames.map(nm => {
       const ex = activeWorkingChars.find(c => c.name === nm);
-      return `- ${nm}（${ex ? `id: "${ex.id}" · 已建档` : '🆕本轮新登场 · 须输出全量完整字段'}）`;
+      if (!ex) return `- ${nm}（🆕本轮新登场 · 须输出全量完整字段）`;
+      const fChk = inspectCharMissingFront(ex);
+      const pChk = inspectCharMissingPrivate(ex, targetPrivWords, settings?.archiveDetail);
+      const notes = [];
+      if (!fChk.isComplete) notes.push(`⚠️正面残缺必补:${fChk.missingKeys.join(',')}`);
+      if (settings.subApi?.autoGenPrivateNsfw !== false && !pChk.isComplete) notes.push('⚠️私密未齐或篇幅未达标须扩写');
+      return `- ${nm}（id: "${ex.id}" · ${notes.length ? notes.join('；') : '已建档'}）`;
     }),
   ].join('\n');
 
@@ -8322,8 +8426,11 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     `【📌初始好感防漏记与名分原则】：(1) 若某角色在上一楼/更早楼层已出场但之前漏记、本楼首次建档，禁机械归0，须回溯前文互动累计推算并标 "lateRegistered":true；(2) 若本就是亲人/朋友/挚友等既有关系，按真实感情深浅给基础好感并标 "isBaseline":true；(3) ⚠️夫妻/未婚/恋人等名分绝不等于必然高好感，联姻/契约/强迫/冷战/破裂/利用可为0~20好感甚至伴随高恶感，须严格结合背景判定。`,
     emotionBlock ? `【⚠️强制情感与好恶感结算规则（结算 bonds[].affinity 与 bonds[].hostility 时必须严格遵守并覆写旧规则）】：\n${emotionBlock}` : '',
     `【🆕新角色必录 & 初遇必填 & 死亡判定（最高优先级）】：请仔细核对下方【最近聊天正文】与【实时状态栏变量】，**只要有与主角/队伍产生实质交集（对话/同行/交易/战斗/救助/冲突/互动提及）的具名新人物尚未在已登记名单中，必须一并新建档输出进 characters 数组，绝不可遗漏！** 且凡新登场与「${userName}」有交集的角色${missingEncounterNames.length ? `（以及尚未补填初遇的已登记角色：${missingEncounterNames.slice(0, 8).join('、')}）` : ''}，**必须在 fatefulEncounters 填写 1 条与「${userName}」的初遇情景（scene）和第一人称心声吐槽（roast）**！未登记且当场死亡的一次性龙套无需录入；已登记角色若在正文明确死亡，保留档案并加 "isDead":true,"deathCause":"死因","deathTime":"时间/场景"。`,
+    incompleteFrontSummaries.length
+      ? `【📋残缺档案强制补全提醒（最高注意！）】：以下已登记角色目前是由状态栏预建的“半空壳档案”：${incompleteFrontSummaries.join('、')}。**本轮严禁跳过这些空缺字段！** 必须结合正文、状态栏与世界观一次性补齐其空缺的 height（未直报数字按高矮体态估填如"约166cm"）、race（常规人类世界一律填"人类"）、age、personality、appearance、background 与 relationsSummary！`
+      : '',
     useDeltaSync
-      ? `【⚡纯增量输出模式（大幅提速防截断）】：(1) 对【当前已有档案 JSON】中**已建档的老角色**：仅需输出 id、name 及**本轮实际发生变动或仍为空缺的字段**（如更新后的 innerThoughts / mentalState、换装后的 outfit 与变动衣物、新增或数值/评价变化的 bonds、新增或次数变化的 privateProfile.partners、暂离角色的 offscreen、死亡 isDead 等）；**未发生变化的 personality / background / appearance / 标有 "_complete":true 的 privateProfile.body / 未变动旧衣物请直接省略不输出，系统会自动 100% 无损保留！** 若某暂离老角色本轮毫无变化，可直接省略该角色。(2) 对**本轮新登场建档的角色**：必须输出**全量完整字段**（基础资料、fatefulEncounters 初遇记录、全套逐件穿戴服饰、完整 NSFW privateProfile 及全员 bonds）。`
+      ? `【⚡纯增量输出模式（大幅提速防截断）】：(1) 对【当前已有档案 JSON】中**正面基础资料已齐全的老角色**：仅需输出 id、name 及**本轮实际发生变动、仍为空缺或私密篇幅未达上方字数要求的字段**；**已填好且未变化的 personality / background / appearance / 标有 "_complete":true 的 privateProfile.body / 未变动旧衣物请直接省略不输出，系统会自动 100% 无损保留！** (2) 对**本轮新登场角色以及上方标有「⚠️正面残缺必补」的半空壳角色**：必须完整输出所有缺失的正面基础字段、fatefulEncounters 初遇记录、全套逐件穿戴服饰、达标篇幅的 NSFW privateProfile 及全员 bonds！`
       : '',
     foldedInactiveLine,
     settings.subApi?.autoOffscreenUpdate !== false
@@ -8352,6 +8459,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
   let transport = isMain ? '酒馆主API' : '';
   let durationMs = 0;
   let recovered = false;
+  let salvagedFromTruncation = false;
+  let continuationCount = 0;
 
   if (isMain) {
     const t0 = Date.now();
@@ -8359,7 +8468,9 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     durationMs = Date.now() - t0;
     const pr = rescueParseJsonDetailed(rawOut, { preferGrimoire: true, allowArray: false });
     if (!pr.ok || !Array.isArray(pr.data?.characters)) {
-      const msg = pr.ok ? '酒馆主 API 返回的 JSON 缺少 characters 数组' : `酒馆主 API ${pr.error}`;
+      const msg = pr.ok
+        ? `酒馆主 API 返回的 JSON 缺少顶层 characters 数组（可能因输出过长被主预设「最大回复长度」截断；建议在酒馆参数页将最大回复 Tokens 调至 8192 以上）`
+        : `酒馆主 API ${pr.error}`;
       const e = new Error(msg);
       e.attempts = [{ attempt: 1, raw: rawOut, error: msg }];
       e.transport = transport;
@@ -8367,7 +8478,55 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       throw e;
     }
     parsed = pr.data;
-    attempts = [{ attempt: 1, raw: rawOut, error: null }];
+    salvagedFromTruncation = !!pr.salvagedFromTruncation;
+    attempts = [{
+      attempt: 1,
+      raw: rawOut,
+      error: salvagedFromTruncation ? `第 1 段触及回复长度上限被截断，已结构闭合抢救 ${parsed.characters.length} 位角色` : null,
+    }];
+    onAttemptUpdate?.(attempts.map(a => ({ ...a })));
+
+    // 若宿主酒馆预设锁死了较小的回复上限导致第 1 段被截断，自动发起 1 次精简分段续补，把其余未输出完的同场角色一并补齐！
+    if (salvagedFromTruncation && !extractCtrl.signal.aborted) {
+      const gotNames = parsed.characters
+        .map(c => (c?.isUser || c?.id === 'user') ? userName : String(c?.name || '').trim())
+        .filter(Boolean);
+      const lastCutChar = parsed.characters[parsed.characters.length - 1];
+      const lastCutName = (lastCutChar?.isUser || lastCutChar?.id === 'user') ? userName : String(lastCutChar?.name || '').trim();
+      const lastMissingClothOrBonds = lastCutChar && (!Array.isArray(lastCutChar.inventory?.clothing) || !Array.isArray(lastCutChar.bonds));
+      onProgress?.('主API单次长度触顶，正在自动续补剩余角色…');
+      const contMsg = [
+        `【⚡分段续补指令（极其重要 · 严禁超长）】：上一轮输出因单次 Token 上限在角色「${lastCutName || '前序角色'}」处被截断。`,
+        `1. **优先补齐本轮正文中已登场、有交集但尚未在 [${gotNames.join('、')}] 中输出的全部其余具名角色**（每项文本严格控制在 35~55 字以内，精炼扼要，确保一次全部吐完！）。`,
+        lastMissingClothOrBonds
+          ? `2. 同时为刚被截断的「${lastCutName}」仅补齐上一轮未输出完的 \`inventory.clothing\` 与 \`bonds\`（无需重复其已输出的性格/背景/私密身体）。`
+          : `2. 已完整输出过的角色无需重复输出。`,
+        `---`,
+        extractUserMsg,
+      ].join('\n');
+      try {
+        const t1 = Date.now();
+        const rawCont = await invokeModel(sysPrompt, contMsg, { maxTokens: maxTok });
+        durationMs += (Date.now() - t1);
+        const pr2 = rescueParseJsonDetailed(rawCont, { preferGrimoire: true, allowArray: false });
+        if (pr2.ok && Array.isArray(pr2.data?.characters) && pr2.data.characters.length > 0) {
+          continuationCount = 1;
+          recovered = true;
+          parsed = { characters: [...parsed.characters, ...pr2.data.characters] };
+          rawOut = `${rawOut}\n\n/* === 自动分段续补 (第2段) === */\n${rawCont}`;
+          attempts.push({
+            attempt: 2,
+            raw: rawCont,
+            error: pr2.salvagedFromTruncation ? `续补段同样触顶并完成闭合抢救（+${pr2.data.characters.length} 条）` : null,
+          });
+          onAttemptUpdate?.(attempts.map(a => ({ ...a })));
+          if (!pr2.salvagedFromTruncation) salvagedFromTruncation = false;
+        }
+      } catch (contErr) {
+        if (contErr?.isUserCancel) throw contErr;
+        console.warn('[ChronicleGrimoire] 主 API 分段续补跳过，保留第 1 段抢救结果:', contErr);
+      }
+    }
   } else {
     const res = await requestAndValidateJson({
       subApi: settings.subApi,
@@ -8396,6 +8555,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     transport = res.transport;
     durationMs = res.durationMs;
     recovered = res.recovered;
+    salvagedFromTruncation = !!res.salvagedFromTruncation;
   }
 
   const evidenceCorpus = `${baseCtx.bodyOnlyDigest || ''}\n${baseCtx.mvuDigest || ''}`;
@@ -8469,7 +8629,7 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     const worldHintPriv = [cardName, baseCtx.cardDigest?.slice(0, 220)].filter(Boolean).join('｜');
     for (const ch of nextData.characters) {
       if (autoPrivChars >= 4 || extractCtrl.signal.aborted) break;
-      const pChk = inspectCharMissingPrivate(ch);
+      const pChk = inspectCharMissingPrivate(ch, targetPrivWords, settings?.archiveDetail);
       if (pChk.isComplete) continue;
       try {
         const prRes = await autoCompletePrivateProfileViaApi({
@@ -8512,6 +8672,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
       transport,
       durationMs,
       recovered,
+      salvagedFromTruncation,
+      continuationCount,
       allowSubInv,
     },
   };
@@ -8738,6 +8900,7 @@ export function mergePatchIntoData(
   let added = 0;
   let updated = 0;
   const pendingBonds = []; // Pass 2: 待所有新角色与性别都落库后再统一结算羁绊
+  const countedUpdatedIds = new Set();
 
   const isValidVal = (v) => {
     if (v === undefined || v === null) return false;
@@ -9047,13 +9210,16 @@ export function mergePatchIntoData(
       }
     }
 
-    if (Array.isArray(inc.bonds) && inc.bonds.length) {
-      pendingBonds.push({ target, isNew, alreadyCountedUpdate: !isNew && changed, rawBonds: inc.bonds });
-    }
-
     if (changed) {
       target.updatedAt = Date.now();
-      if (!isNew) updated++;
+      if (!isNew && !countedUpdatedIds.has(target.id)) {
+        updated++;
+        countedUpdatedIds.add(target.id);
+      }
+    }
+
+    if (Array.isArray(inc.bonds) && inc.bonds.length) {
+      pendingBonds.push({ target, isNew, rawBonds: inc.bonds });
     }
   }
 
@@ -9158,9 +9324,9 @@ export function mergePatchIntoData(
     }
     if (bondChanged) {
       target.updatedAt = Date.now();
-      if (!isNew && !job.alreadyCountedUpdate) {
+      if (!isNew && !countedUpdatedIds.has(target.id)) {
         updated++;
-        job.alreadyCountedUpdate = true;
+        countedUpdatedIds.add(target.id);
       }
     }
   }

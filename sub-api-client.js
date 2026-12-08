@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.4.4 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.4.6 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -123,7 +123,7 @@ function detectArk404Hint(base, model, status, errMsg = '') {
 }
 
 /** 识别 TauriTavern / 酒馆助手 generateRaw 在后端请求失败时不 reject、而是直接返回 `[API 错误] ...` 文本的情况 */
-function parseTavernProxyInlineError(text) {
+export function parseTavernProxyInlineError(text) {
   const s = String(text ?? '').trim();
   if (!s) return null;
   const isErrBanner = /^\[(?:API\s*错误|API\s*Error|Error|错误)\]/i.test(s)
@@ -155,7 +155,7 @@ function isDualMaxTokensConflictError(msg = '') {
   return /max_tokens\s+and\s+max_completion_tokens\s+cannot\s+be\s+set\s+at\s+the\s+same\s+time|cannot\s+set\s+both\s+max_tokens\s+and\s+max_completion_tokens/i.test(String(msg || ''));
 }
 
-function extractAllowedMaxTokensFromError(msg = '') {
+export function extractAllowedMaxTokensFromError(msg = '') {
   const s = String(msg || '');
   if (!/max_tokens|max_completion_tokens/i.test(s)) return null;
   if (isDualMaxTokensConflictError(s)) return null;
@@ -728,6 +728,8 @@ export async function requestAndValidateJson({
 
   let forceStreamFallback = false;
   let zeroByteStreamTimeouts = 0;
+  let curMaxTokens = maxTokens;
+  let bestSalvaged = null;
 
   for (let i = 1; i <= maxAttempts; i++) {
     if (signal?.aborted) {
@@ -741,7 +743,7 @@ export async function requestAndValidateJson({
     let raw = '';
     try {
       onProgress?.(i === 1 ? '正在请求副 API…' : `正在${forceStreamFallback ? '切换流式' : '原样'}重试（${i}/${maxAttempts}）…`);
-      const res = await requestChatCompletion(subApi, reqMsgs, { maxTokens, temperature, stream: useStreamThisAttempt, signal, onDegrade });
+      const res = await requestChatCompletion(subApi, reqMsgs, { maxTokens: curMaxTokens, temperature, stream: useStreamThisAttempt, signal, onDegrade });
       raw = res.text;
       transport = res.transport;
       if (usePrefill && !String(raw).trim().startsWith('{')) raw = '{\n' + raw;
@@ -778,14 +780,42 @@ export async function requestAndValidateJson({
       attempts.push({ attempt: i, raw, error: parsed.error });
       onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
       recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次 JSON 解析未过：${parsed.error}`);
-      // 仅在接口截断时重试；纯散文非 JSON 直接判致命，避免白烧额度
       if (!parsed.truncated) break;
-      if (i < maxAttempts) await sleep(600);
+      if (i < maxAttempts) {
+        curMaxTokens = Math.min(65536, Math.max(Number(curMaxTokens) || 16000, 24576));
+        await sleep(600);
+      }
       continue;
     }
 
     try {
       const value = validate ? validate(parsed.data) : parsed.data;
+      if (parsed.salvagedFromTruncation) {
+        const prevCount = Array.isArray(bestSalvaged?.data?.characters) ? bestSalvaged.data.characters.length : 0;
+        const nextCount = Array.isArray(value?.characters) ? value.characters.length : 0;
+        if (!bestSalvaged || nextCount > prevCount || (nextCount === prevCount && raw.length > bestSalvaged.raw.length)) {
+          bestSalvaged = { data: value, raw, attempt: i };
+        }
+        if (i < maxAttempts) {
+          attempts.push({ attempt: i, raw, error: `输出半途截断（已抢救暂存 ${nextCount} 位角色），正在调大额度重试完整输出` });
+          onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
+          recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次输出被截断（已暂存抢救 ${nextCount} 人），正在调大 Max Tokens 重试…`);
+          curMaxTokens = Math.min(65536, Math.max((Number(curMaxTokens) || 16000) * 2, 24576));
+          await sleep(600);
+          continue;
+        }
+        attempts.push({ attempt: i, raw, error: null });
+        onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
+        return {
+          data: bestSalvaged.data,
+          raw: bestSalvaged.raw,
+          attempts,
+          transport,
+          durationMs: Date.now() - startedAt,
+          recovered: i > 1,
+          salvagedFromTruncation: true,
+        };
+      }
       attempts.push({ attempt: i, raw, error: null });
       onAttemptUpdate?.(attempts.map((a) => ({ ...a })));
       return {
@@ -795,6 +825,7 @@ export async function requestAndValidateJson({
         transport,
         durationMs: Date.now() - startedAt,
         recovered: i > 1,
+        salvagedFromTruncation: false,
       };
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
@@ -803,6 +834,19 @@ export async function requestAndValidateJson({
       recordConsoleLine('warn', `[星辉典籍] 第 ${i}/${maxAttempts} 次校验未过：${lastErr.message}`);
       if (i < maxAttempts) await sleep(600);
     }
+  }
+
+  if (bestSalvaged) {
+    recordConsoleLine('info', `[星辉典籍] 重试仍未获完整包，已采用截断抢救结果落盘`);
+    return {
+      data: bestSalvaged.data,
+      raw: bestSalvaged.raw,
+      attempts,
+      transport,
+      durationMs: Date.now() - startedAt,
+      recovered: true,
+      salvagedFromTruncation: true,
+    };
   }
 
   const finalErr = lastErr || new Error('副 API 解析校验失败');
@@ -971,6 +1015,14 @@ export function formatErrorReport(log, baseUrl = '') {
     `模式：${log.mode || '—'} ｜ 状态：${log.status || '—'} ｜ 锚点楼层：#${log.floor ?? -1}`,
     `模型：${log.model || '(未选)'} ｜ 通路：${log.transport || '—'} ｜ 耗时：${((log.durationMs || 0) / 1000).toFixed(1)}s`,
     (() => {
+      const modeStr = String(log.mode || '');
+      const tpStr = String(log.transport || '');
+      if (tpStr === '酒馆主API' || modeStr.includes('主API')) {
+        return '接口：酒馆当前主 API 连接（非副 API · 回复上限受酒馆主预设「最大回复长度」影响）';
+      }
+      if (modeStr.startsWith('MVU') || tpStr.includes('宿主变量')) {
+        return '接口：本地宿主变量 / 协议块解析（无外部 API 请求）';
+      }
       const rawRed = redactUrl(baseUrl);
       const normRed = redactUrl(normalizeBaseUrl(baseUrl, log.model || ''));
       if (!rawRed) return '接口：(未填)';

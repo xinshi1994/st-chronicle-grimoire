@@ -1,4 +1,4 @@
-// worldbook-bridge.js — 星辉典籍 v2.4.4 标准世界书双灯投影 & 防自反馈读取引擎
+// worldbook-bridge.js — 星辉典籍 v2.4.6 标准世界书双灯投影 & 防自反馈读取引擎
 
 import { getRequestHeadersSafe, getSTContext, getTavernHelper, withWorldbookLock } from './host.js';
 

@@ -1,4 +1,4 @@
-// archive-pool.js — 星辉典籍 v2.4.4 聊天级内容指纹归档池（快照日记去重，消除 9 倍存档膨胀）
+// archive-pool.js — 星辉典籍 v2.4.6 聊天级内容指纹归档池（快照日记去重，消除 9 倍存档膨胀）
 
 function cloneSafe(v) {
   try { return structuredClone(v); } catch (_) {}

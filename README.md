@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v2.4.4
+# 星辉典籍 · MVU 通用记录册 v2.4.6
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，**100% 兼容旧版存档**。本版新增 **通用 MVU 字段投影引擎（典籍 → 原卡）**、彻底修复 **正文新角色漏登记**，并上线 **☰ 角色名册（未登场后台行动 + 死亡置灰）**。
 
@@ -6,6 +6,19 @@
 
 1. 解压压缩包，将 `st-chronicle-grimoire/` **里面的 16 个文件**（新增 `mvu-projector.js`，勿多套一层文件夹）覆盖上传至仓库根目录（或本地扩展目录 `public/scripts/extensions/third-party/st-chronicle-grimoire`）。
 2. 在 SillyTavern / TauriTavern 中更新扩展并 **重启或强刷页面（`Ctrl+F5`）**。
+
+## v2.4.6 四大实测体验根治更新
+
+- **修复正面档案「身高 / 种族 / 性格」半空壳漏填**：新增 `inspectCharMissingFront` 残缺检测与「正面全字段必填铁律」——已被角色卡原生 `stat_data` 预建但仅含姓名/年龄/职业的角色不再被 `deltaSync` 当作完备老角色跳过，强制补齐 `height`（按体态推断）、`race`（常规人类世界填 `"人类"`）、`personality`、`appearance`、`background`；同时加载旧版接口预设时自动将过小的 `Max Tokens (<8192)` 抬升至 `16000`。
+- **双层消灭正文下方裸露 `{"version":1,...,"affection":...}` 追踪 JSON**：彻底移除注入头中的英文机器码 `CG_EMOTION_RULE_V1` 并增加预设格式隔离指令（严禁主 AI 拆掉其他预设原有的外层隐藏包裹标签）；同时升级聊天 DOM 隐藏器，对不含 `<grimoire_update>` 的消息也能精准识别并隐藏泄露的 `{"version":1,...,"affection":...}` 裸 JSON 块（刷新后既有历史楼层同步恢复干净）。
+- **打通「500 字 / 不限」长篇私密档案与自动扩写**：移除单角色私密补全提示词中写死的 `28~65 字` 与 `2800 tokens` 上限，全面接入设置中心字数滑块（设为 `500` 时下达 `360~500 字` 详写区间，设为 `0 不限` 时下达 `160~300+ 字` 丰满展开要求，动态 Token 预算提升至 `32768`）；当用户调高字数后，原先仅有 30~45 字的简短私密条目会自动被判定为“未达标”并在同步时扩写升级。
+- **彻底根治手机端设置中心打开条目后卡住滑不动**：`<main>` 容器改为纯 `<div>` 防宿主全局样式干扰、`.cg-settings-grid` 与 `.cg-fold` 改为 `display: block; height: auto; overflow: visible` 原生块级流、为滚动容器与全屏 `.cg-range` 滑块补齐 `touch-action: pan-y; -webkit-overflow-scrolling: touch`，并在折叠切换时强制刷新滚动高度且隔绝酒馆底层 `touchmove` 拦截。
+
+## v2.4.5 截断自愈与酒馆主 API 深度修复
+
+- **修复 `json-rescue.js` 外层截断时误把内层 `milestones` 子对象当顶层返回（导致误报「缺少 characters 数组」）**：当含 `"characters": [` 的输出在半途被截断时，严禁跳入内部切出 `{time, stage, note}` 等残片子对象；新增 **第 10 级「截断 JSON 结构自动闭合与 18 检查点回退抢救器」（`repairTruncatedJsonCandidates`）**，即使模型在字符串半句话（如 `"penis": "平日…龟`）、属性名、冒号或数组半途戛然而止，也能精准闭合引号与多层括号无损抢救已生成角色。
+- **修复「酒馆主 API」未传 `responseLength` 被聊天预设 1000~2048 回复上限腰斩 + 自动分段续补**：`callHostMainApiQuiet` 现显式传入 `responseLength`（支持 `400 max_tokens` 自动降级回退与 `[API 错误]` 内联识别）；若宿主后端仍锁死较小回复上限导致第 1 段截断，自动保留第 1 段抢救结果并发起 **第 2 段精简续补**，把同场其余未输出完的角色一并补齐。
+- **修复脱敏诊断报告在「酒馆主 API / MVU」模式下误展示副 API 地址**：`接口：` 栏现按实际执行通路准确区分「酒馆当前主 API 连接」与「副 API 地址」。
 
 ## v2.4.4 热修与接口兼容更新
 
