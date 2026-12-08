@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.4.0 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.4.1 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -58,9 +58,14 @@ export function normalizeBaseUrl(raw) {
     .replace(/\/(?:chat\/completions|models|responses)\/?$/i, '')
     .replace(/\/+$/, '');
   if (!trimmed) return '';
-  // 火山方舟 Agent Plan / Coding Plan 若漏写 /v3（误填成 Anthropic 兼容根 /api/plan），自动补 /v3 而非 /v1
-  if (isVolcengineArkUrl(trimmed) && /\/api\/(?:plan|coding)$/i.test(trimmed)) {
-    return `${trimmed}/v3`;
+  // 火山方舟（volces.com）绝不使用 /v1：
+  // - 误填成 /api/plan 或 /api/coding → 自动补 /v3
+  // - 仅填裸域名 https://ark.cn-beijing.volces.com 或 .../api → 自动补 /api/v3（防止误拼成必 404 的 /v1）
+  if (isVolcengineArkUrl(trimmed)) {
+    if (/\/api\/(?:plan|coding)$/i.test(trimmed)) return `${trimmed}/v3`;
+    if (/^https?:\/\/[^/]+$/i.test(trimmed)) return `${trimmed}/api/v3`;
+    if (/\/api$/i.test(trimmed)) return `${trimmed}/v3`;
+    return /\/v\d+(?:[a-z]+\d*)?(?:\/|$)/i.test(trimmed) ? trimmed : `${trimmed}/v3`;
   }
   return /\/v\d+(?:[a-z]+\d*)?(?:\/|$)/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
 }
@@ -72,6 +77,30 @@ export function redactUrl(url) {
 function isNetworkOrCorsError(err) {
   const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
   return /Failed to fetch|NetworkError|Load failed|CORS|跨域|ERR_NETWORK|无法连接/i.test(text);
+}
+
+function detectArk404Hint(base, model, status) {
+  if (status !== 404 || !isVolcengineArkUrl(base)) return '';
+  if (/\/api\/v3$/i.test(base) && !/^ep-/i.test(String(model || '').trim())) {
+    return '\n（💡火山方舟 404 提示：若您使用的是「方舟 Agent Plan 套餐」，请将 Base URL 填为 https://ark.cn-beijing.volces.com/api/plan/v3 ；若为普通按量 API，模型栏通常需填推理接入点 ep-xxxx 或已在控制台开通的精确模型 ID）';
+  }
+  if (/\/api\/plan\/v3$/i.test(base)) {
+    return '\n（💡火山方舟 404 提示：请确认该 API Key 已开通 Agent Plan 套餐且模型名在套餐支持列表内；若为旧版 Coding Plan 套餐请试 /api/coding/v3 ，普通按量 Key 请改用 /api/v3 ）';
+  }
+  return '\n（💡火山方舟 404 提示：套餐地址为 https://ark.cn-beijing.volces.com/api/plan/v3 ，普通按量地址为 https://ark.cn-beijing.volces.com/api/v3 ）';
+}
+
+/** 识别 TauriTavern / 酒馆助手 generateRaw 在后端请求失败时不 reject、而是直接返回 `[API 错误] ...` 文本的情况 */
+function parseTavernProxyInlineError(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return null;
+  const isErrBanner = /^\[(?:API\s*错误|API\s*Error|Error|错误)\]/i.test(s)
+    || /^(?:OpenAI|Custom|Claude|Google|MakerSuite)\s+endpoint\s+failed\s+with\s+status\s+\d{3}/i.test(s);
+  if (!isErrBanner) return null;
+  const clean = s.replace(/^\[(?:API\s*错误|API\s*Error|Error|错误)\]\s*/i, '').trim();
+  const mStatus = clean.match(/\bstatus\s+(\d{3})\b/i) || clean.match(/\bHTTP\s+(\d{3})\b/i) || clean.match(/^(\d{3})\s*[:：]/);
+  const status = mStatus ? Number(mStatus[1]) : undefined;
+  return { status, message: clean.slice(0, 360) };
 }
 
 function detectPolicyHint(msg) {
@@ -284,7 +313,7 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
           maxTokens: allowedMax, stream, timeoutMs, signal, _maxTokAdjusted: true,
         });
       }
-      const e = new Error(`接口返回错误 (${parsedMsg})`);
+      const e = new Error(`接口返回错误 (${parsedMsg})${detectArk404Hint(base, model, resp.status)}`);
       e.status = resp.status;
       if (isFatalClientError(resp.status, parsedMsg)) e.fatal = true;
       throw e;
@@ -470,6 +499,13 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
     if (!text) {
       throw new Error(`酒馆转发返回正文为空（模型=${model}），思考模型可能耗尽了 Max Tokens，请调大后重试`);
     }
+    const inlineErr = parseTavernProxyInlineError(text);
+    if (inlineErr) {
+      const pe = new Error(`酒馆转发接口返回错误${inlineErr.status ? ` (${inlineErr.status})` : ''}：${inlineErr.message}${detectPolicyHint(inlineErr.message)}${detectArk404Hint(base, model, inlineErr.status)}`);
+      if (inlineErr.status) pe.status = inlineErr.status;
+      if (isFatalClientError(inlineErr.status, inlineErr.message)) pe.fatal = true;
+      throw pe;
+    }
     return text;
   } catch (err) {
     if (err?.isUserCancel || signal?.aborted) {
@@ -485,7 +521,10 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
       });
     }
     if (/酒馆转发|超时|正文为空/.test(msg)) throw err;
-    throw new Error(`通过酒馆转发请求失败：${msg}${detectPolicyHint(msg)}`);
+    const wrapped = new Error(`通过酒馆转发请求失败：${msg}${detectPolicyHint(msg)}${detectArk404Hint(base, model, err?.status)}`);
+    if (err?.status) wrapped.status = err.status;
+    if (err?.fatal || isFatalClientError(err?.status, msg)) wrapped.fatal = true;
+    throw wrapped;
   } finally {
     if (timer) clearTimeout(timer);
     if (signal && onAbortReject) signal.removeEventListener('abort', onAbortReject);
@@ -863,7 +902,12 @@ export function formatErrorReport(log, baseUrl = '') {
     `时间：${ts}`,
     `模式：${log.mode || '—'} ｜ 状态：${log.status || '—'} ｜ 锚点楼层：#${log.floor ?? -1}`,
     `模型：${log.model || '(未选)'} ｜ 通路：${log.transport || '—'} ｜ 耗时：${((log.durationMs || 0) / 1000).toFixed(1)}s`,
-    `接口：${redactUrl(baseUrl) || '(未填)'}`,
+    (() => {
+      const rawRed = redactUrl(baseUrl);
+      const normRed = redactUrl(normalizeBaseUrl(baseUrl));
+      if (!rawRed) return '接口：(未填)';
+      return (normRed && normRed !== rawRed.replace(/\/+$/, '')) ? `接口：${rawRed}（实际请求根：${normRed}）` : `接口：${rawRed}`;
+    })(),
     `变动：新增 ${log.added || 0} / 更新 ${log.updated || 0}`,
     log.notes?.length ? `备注：\n${log.notes.map((n) => `- ${n}`).join('\n')}` : '',
     log.guardDetails?.length ? `情感硬校验明细：\n${log.guardDetails.map((g) => `- ${g}`).join('\n')}` : '',

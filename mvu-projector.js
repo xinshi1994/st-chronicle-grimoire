@@ -1,4 +1,4 @@
-// mvu-projector.js — 星辉典籍 v2.4.0 通用 MVU 字段投影引擎（典籍 → 原卡 stat_data）
+// mvu-projector.js — 星辉典籍 v2.4.1 通用 MVU 字段投影引擎（典籍 → 原卡 stat_data）
 // 铁律：只覆写原卡 stat_data 中「已经存在且数据类型一致」的键，绝不凭空新增陌生键，绝不触碰原卡独有机制数值（HP/SAN/六维/经验/载具等）。
 
 import { getHostWin, getHostWindows, getMvuApi, getSTContext, getTavernHelper } from './host.js';

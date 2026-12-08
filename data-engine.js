@@ -1,4 +1,4 @@
-// data-engine.js — v2.4.0 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.4.1 引擎（智能瘦身纯增量同步 + 快慢双模型分工 + 初遇必录 + 严格配偶防误判 + 全链路稳固补丁）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -7380,7 +7380,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.4.0',
+    version: '2.4.1',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,

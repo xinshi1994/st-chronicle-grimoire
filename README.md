@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v2.4.0
+# 星辉典籍 · MVU 通用记录册 v2.4.1
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，**100% 兼容旧版存档**。本版新增 **通用 MVU 字段投影引擎（典籍 → 原卡）**、彻底修复 **正文新角色漏登记**，并上线 **☰ 角色名册（未登场后台行动 + 死亡置灰）**。
 
@@ -6,6 +6,11 @@
 
 1. 解压压缩包，将 `st-chronicle-grimoire/` **里面的 16 个文件**（新增 `mvu-projector.js`，勿多套一层文件夹）覆盖上传至仓库根目录（或本地扩展目录 `public/scripts/extensions/third-party/st-chronicle-grimoire`）。
 2. 在 SillyTavern / TauriTavern 中更新扩展并 **重启或强刷页面（`Ctrl+F5`）**。
+
+## v2.4.1 热修更新
+
+- **修复 TauriTavern 酒馆转发 `[API 错误]` 被误判为非 JSON 输出**：识别 `TavernHelper.generateRaw` 在后端请求失败（如 401/404/400）时不抛异常、直接返回 `[API 错误] OpenAI endpoint failed with status ...` 文本的行为，还原真实 HTTP 状态码与原因，遇 404/401 立即停止无效重试，遇 400 `max_tokens` 超限同样触发自动降配重试。
+- **火山方舟裸域名防误拼 `/v1` & 404 智能指引**：`volces.com` 域名绝不再拼接必定 404 的 `/v1`（裸域名自动补 `/api/v3`），并在 404 报错与脱敏诊断报告中直接显示实际请求根路径及套餐 `/api/plan/v3` 与按量 `/api/v3` 的区分提示。
 
 ## v2.4.0 更新日志（7 项精准修补 + 5 项核心体验升级）
 
