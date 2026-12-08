@@ -1,4 +1,4 @@
-// data-engine.js — v2.3.3 引擎（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
+// data-engine.js — v2.3.4 引擎（火山方舟适配 + NPC↔NPC首轮羁绊网 + 未出场丈夫占位自动替换）（MVU通用字段投影 + 新角色必录修复 + 角色名册/后台行动/死亡置灰）（实名主角防冲突 + 典籍好感权威校正 + 过膝长裙部位修复 + 着装同步正文 + 私密NSFW全量补全 + 待机守卫 + 套装/Diff/归档/时间线/绿灯回忆）
 
 import {
   CG_VERSION,
@@ -85,6 +85,7 @@ import {
   undoLastMvuProjection,
 } from './mvu-projector.js';
 import {
+  ARK_AGENT_PLAN_MODELS,
   clearConsoleLines,
   clearDebugLog,
   fetchSubApiModelsWithFallback,
@@ -93,6 +94,7 @@ import {
   getConsoleLines,
   getLatestDebugLog,
   isDirectDegraded,
+  isVolcengineArkUrl,
   normalizeBaseUrl,
   patchDebugLog,
   probeSubApiConnection,
@@ -107,6 +109,7 @@ import {
 export {
   CG_VERSION,
   captureOwnershipToken,
+  ARK_AGENT_PLAN_MODELS,
   clearConsoleLines,
   clearDebugLog,
   copyTextSafe,
@@ -122,6 +125,7 @@ export {
   getLatestDebugLog,
   getSTContext,
   isDirectDegraded,
+  isVolcengineArkUrl,
   normalizeBaseUrl,
   patchDebugLog,
   probeSubApiConnection,
@@ -226,6 +230,7 @@ export const KNOWN_MODELS = [
   'deepseek-chat', 'deepseek-reasoner',
   'claude-3-5-sonnet', 'claude-3-7-sonnet', 'claude-sonnet-4',
   'qwen-plus', 'qwen-max', 'glm-4-plus',
+  'doubao-seed-2.0-pro', 'doubao-seed-2.0-lite', 'doubao-seed-2.0-code',
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -889,11 +894,164 @@ export function normalizeExactCount(raw) {
   return s;
 }
 
+
+const HUSBAND_PLACEHOLDER_RE = /^(?:丈夫|老公|夫君|未具名丈夫|原配丈夫|现任丈夫|其丈夫|她的丈夫|她丈夫|神秘丈夫|未知丈夫)$/i;
+const WIFE_PLACEHOLDER_RE = /^(?:妻子|老婆|夫人|未具名妻子|原配妻子|现任妻子|其妻子|他的妻子|他妻子|神秘妻子|未知妻子)$/i;
+const GENERIC_SPOUSE_PLACEHOLDER_RE = /^(?:配偶|伴侣|爱人|未具名配偶)$/i;
+
+export function getSpousePlaceholderKind(rawName) {
+  const s = String(rawName ?? '').trim();
+  if (!s) return '';
+  if (HUSBAND_PLACEHOLDER_RE.test(s)) return 'husband';
+  if (WIFE_PLACEHOLDER_RE.test(s)) return 'wife';
+  if (GENERIC_SPOUSE_PLACEHOLDER_RE.test(s)) return 'spouse';
+  return '';
+}
+
+export function isSpousePlaceholderName(rawName) {
+  return !!getSpousePlaceholderKind(rawName);
+}
+
+export function normalizeSpousePlaceholderName(rawName) {
+  const kind = getSpousePlaceholderKind(rawName);
+  if (kind === 'husband') return '丈夫';
+  if (kind === 'wife') return '妻子';
+  if (kind === 'spouse') return '配偶';
+  return String(rawName ?? '').trim();
+}
+
+function isCurrentSpouseRelationText(rel) {
+  const s = String(rel ?? '').trim();
+  if (!s) return false;
+  if (/(?:前夫|前妻|前任|离异|离婚|未婚|假夫妻|名义|非夫妻|并非夫妻|小叔|大伯|姐夫|妹夫|岳父|公公|婆婆|母亲|父亲)/.test(s)) return false;
+  return /(?:丈夫|老公|夫君|妻子|老婆|夫人|结发|正妻|原配|配偶|夫妻)/.test(s);
+}
+
+/** 合并两条私密对象记录（将占位「丈夫」无损升级为真实姓名，或合并同一对象的新增信息） */
+function mergePartnerRecordInto(exist, incoming, newCanonicalName = '') {
+  let changed = false;
+  const targetName = String(newCanonicalName || '').trim();
+  if (targetName && exist.name !== targetName) {
+    exist.name = targetName;
+    changed = true;
+  }
+  const nextIsPh = isSpousePlaceholderName(exist.name);
+  if (!!exist.isPlaceholder !== nextIsPh) {
+    exist.isPlaceholder = nextIsPh;
+    changed = true;
+  }
+  if (incoming && typeof incoming === 'object') {
+    const rawRel = String(incoming.relationType || incoming.relation || '').trim();
+    if (rawRel && !/^(暂无|未知|无|none|null)$/i.test(rawRel)) {
+      const nr = normalizeRelationType(rawRel);
+      if (exist.relationType !== nr) { exist.relationType = nr; changed = true; }
+    }
+    for (const fk of ['physiology', 'psychology', 'count', 'firstTime', 'firstDesc', 'lastTime', 'lastDesc', 'abilityRoast']) {
+      const rawV = String(incoming[fk] ?? '').trim();
+      if (!rawV || /^(暂无|暂无记录|未知|未记录|未设|未设定|无变化|无|none|null|unknown)$/i.test(rawV)) continue;
+      let nextVal = rawV;
+      if (fk === 'count') {
+        nextVal = normalizeExactCount(nextVal);
+        if (isExactCountStr(exist.count) && !isExactCountStr(nextVal)) continue;
+        if (isExactCountStr(exist.count) && isExactCountStr(nextVal)) {
+          const oldN = parseExactCountNumber(exist.count);
+          const newN = parseExactCountNumber(nextVal);
+          if (oldN > 0 && newN > 0 && newN < oldN) continue;
+        }
+      }
+      if (nextVal && exist[fk] !== nextVal) {
+        exist[fk] = nextVal;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
+ * 扫描全员羁绊：若某角色私密档案里存在「丈夫 / 妻子 / 配偶」占位条目，
+ * 且该角色（或另一位已出场具名角色）的 bonds 中已明确标出其真实姓名配偶，
+ * 自动将占位条目替换为真实姓名（已存在同名则合并去重）！
+ */
+export function reconcileSpousePartnerPlaceholders(data) {
+  const chars = Array.isArray(data?.characters) ? data.characters : [];
+  if (!chars.length) return false;
+  let anyChanged = false;
+
+  const findRealSpouseNameFor = (ch) => {
+    for (const b of (ch.bonds || [])) {
+      if (!b || !b.targetName) continue;
+      const tn = String(b.targetName).trim();
+      if (!tn || tn === ch.name || isSpousePlaceholderName(tn) || isGenericUserPlaceholder(tn)) continue;
+      if (isCurrentSpouseRelationText(b.relation)) return tn;
+    }
+    for (const other of chars) {
+      if (!other || other === ch || !other.name || isSpousePlaceholderName(other.name) || isGenericUserPlaceholder(other.name)) continue;
+      for (const b of (other.bonds || [])) {
+        if (!b) continue;
+        const hitsCh = (b.targetId && b.targetId === ch.id) || (b.targetName && b.targetName === ch.name);
+        if (hitsCh && isCurrentSpouseRelationText(b.relation)) return other.name;
+      }
+    }
+    return '';
+  };
+
+  for (const ch of chars) {
+    if (!ch?.privateProfile || !Array.isArray(ch.privateProfile.partners) || !ch.privateProfile.partners.length) continue;
+    const partners = ch.privateProfile.partners;
+
+    for (const p of partners) {
+      if (!p || !p.name) continue;
+      const norm = normalizeSpousePlaceholderName(p.name);
+      if (norm !== p.name) { p.name = norm; anyChanged = true; }
+      const isPh = isSpousePlaceholderName(p.name);
+      if (!!p.isPlaceholder !== isPh) { p.isPlaceholder = isPh; anyChanged = true; }
+    }
+
+    const realSpousePartner = partners.find(p => p && p.name && !isSpousePlaceholderName(p.name) && normalizeRelationType(p.relationType) === '夫妻');
+    const phIndices = [];
+    partners.forEach((p, idx) => {
+      if (p && isSpousePlaceholderName(p.name)) phIndices.push(idx);
+    });
+    if (!phIndices.length) continue;
+
+    const resolvedName = realSpousePartner?.name || findRealSpouseNameFor(ch);
+    if (!resolvedName) continue;
+
+    if (realSpousePartner) {
+      for (let k = phIndices.length - 1; k >= 0; k--) {
+        const ph = partners[phIndices[k]];
+        for (const fk of ['physiology', 'psychology', 'firstTime', 'firstDesc', 'lastTime', 'lastDesc', 'abilityRoast']) {
+          if (!realSpousePartner[fk] && ph[fk]) realSpousePartner[fk] = ph[fk];
+        }
+        if (!isExactCountStr(realSpousePartner.count) && isExactCountStr(ph.count)) {
+          realSpousePartner.count = ph.count;
+        }
+        partners.splice(phIndices[k], 1);
+        anyChanged = true;
+      }
+    } else {
+      const primaryPh = partners[phIndices[0]];
+      primaryPh.name = resolvedName;
+      primaryPh.isPlaceholder = false;
+      if (!primaryPh.relationType || primaryPh.relationType === '其他') primaryPh.relationType = '夫妻';
+      for (let k = phIndices.length - 1; k >= 1; k--) {
+        partners.splice(phIndices[k], 1);
+      }
+      anyChanged = true;
+    }
+  }
+  return anyChanged;
+}
+
 export function createEmptyPrivatePartner(ov = {}) {
+  const cleanName = normalizeSpousePlaceholderName(ov.name || '');
+  const isPh = isSpousePlaceholderName(cleanName);
   return {
     id: ov.id || `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    name: String(ov.name || '').trim(),
-    relationType: normalizeRelationType(ov.relationType || ov.relation || ''),
+    name: cleanName,
+    isPlaceholder: isPh,
+    relationType: normalizeRelationType(ov.relationType || ov.relation || (isPh ? '夫妻' : '')),
     physiology: String(ov.physiology || '').trim(),
     psychology: String(ov.psychology || '').trim(),
     count: normalizeExactCount(ov.count),
@@ -2967,7 +3125,7 @@ export function saveModelList(list) {
 export function isLegacySubApiPrompt(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律'));
+  return s.startsWith('你是「星辉典籍」') && (!s.includes('lateRegistered') || !s.includes('自动生成穿戴服饰铁律') || !s.includes('严苛准入铁律') || !s.includes('私密档案全量NSFW补全铁律') || !s.includes('新角色必录铁律') || !s.includes('未具名配偶占位铁律') || !s.includes('全员羁绊网必录铁律'));
 }
 
 function isUnmodifiedLegacySubApiPrompt(text) {
@@ -2978,7 +3136,8 @@ function isUnmodifiedLegacySubApiPrompt(text) {
     && s.includes('通用项：preferences（隐秘偏好）, weaknesses（私密弱点）, scent（私密体香）。')
     && s.includes('输出顶层结构：{"characters":[...]}（字段规范同 MVU 增量块）。');
   const isV210Default = s.includes('2. **严格遵守目标名单**：只输出【本次目标角色名单】中的角色') && s.includes('私密档案全量NSFW补全铁律');
-  return isV1Old || isV135To200Default || isV210Default;
+  const isV230Default = s.includes('新角色必录铁律') && s.includes('10. **羁绊星图与初始好感防误判**：');
+  return isV1Old || isV135To200Default || isV210Default || isV230Default;
 }
 
 export function loadSettings() {
@@ -3824,6 +3983,7 @@ export function ensureUserFirstAndNormalized(data, ctx = getSTContext()) {
       const av = getUserAvatarFromST(ctx);
       if (av) u.avatar = av;
     }
+    reconcileSpousePartnerPlaceholders(data);
     const activeChar = ctx.characters?.[ctx.characterId];
     if (activeChar && !isCardTitleNotCharacter(activeChar.name, activeChar)) {
       const found = data.characters.find(c => !c.isUser && c.name === activeChar.name);
@@ -4177,10 +4337,25 @@ function mapRawMvuNodeToChar(name, src, { isUser = false, userName = '', cardNam
   }
 
   const bonds = [];
-  const rawRels = src.bonds || src.关系网 || src.人际关系 || src.羁绊 || src.relations;
+  const rawRels = src.bonds || src.关系网 || src.人际关系 || src.羁绊 || src.relations || src.relationships || src.他人关系;
+  const relEntries = [];
   if (Array.isArray(rawRels)) {
-    for (const r of rawRels) {
-      if (!r || typeof r !== 'object') continue;
+    for (const r of rawRels) { if (r && typeof r === 'object') relEntries.push(r); }
+  } else if (rawRels && typeof rawRels === 'object') {
+    for (const [rk, rv] of Object.entries(rawRels)) {
+      const keyName = String(rk || '').trim();
+      if (!keyName || keyName.startsWith('$') || keyName.startsWith('_')) continue;
+      if (rv && typeof rv === 'object' && !Array.isArray(rv)) {
+        relEntries.push({ targetName: keyName, ...rv });
+      } else if (typeof rv === 'string' && rv.trim()) {
+        relEntries.push({ targetName: keyName, relation: rv.trim() });
+      } else if (typeof rv === 'number' && Number.isFinite(rv)) {
+        relEntries.push({ targetName: keyName, affinity: rv });
+      }
+    }
+  }
+  if (relEntries.length) {
+    for (const r of relEntries) {
       let tName = String(r.targetName || r.对象 || r.目标 || r.姓名 || r.target || '').trim();
       // 若关系指向被舍弃的角色卡主角，自动重定向到人设主角 {{user}}
       if (discardedHeroName && tName === discardedHeroName) tName = userName;
@@ -7169,7 +7344,7 @@ export async function syncGrimoireToHostVars(data, settings, { force = false } =
 
   const mirror = {
     _cgMirror: true,
-    version: '2.3.3',
+    version: '2.3.4',
     updatedAt: Date.now(),
     characters: (data?.characters || []).map(c => ({
       id: c.id,
@@ -7947,6 +8122,8 @@ async function runLlmExtractionInternal(settings, currentData, { provider = 'sub
     settings.subApi?.autoGenOutfit !== false
       ? `【👗自动生成穿戴服饰指令】：对本次名单中任意角色，若正文与角色卡未特别标注穿着（且未明写全裸/未着寸缕/刚脱光），**必须自动生成一整套合理穿戴服饰（equipped: true）**，逐件拆入 inventory.clothing（含外装、女性内衣、男女内裤、袜类、鞋履），并同步写流畅 outfit 段落与角色口癖 outfitComment！`
       : '',
+    `【🕸️全员羁绊网必录（{{char}} ↔ {{char}} 绝不遗漏！）】：**严禁只记录角色对「${userName}」的关系！** 凡同队同伴、亲友、夫妻、上下级、主仆、对手或正文发生互动的非主角角色彼此之间，**必须在首次建档时第一时间互写彼此的 bonds[]**（写明 targetName、relation、category、affinity、hostility、isBaseline:true 与第一人称 comment）。`,
+    `【💍已婚未具名配偶占位规则】：凡明确写明已婚/有丈夫（且非无性婚姻），即使丈夫尚未出场或未透露真名，也必须直接以 {"name":"丈夫","relationType":"夫妻","count":"明确正整数次",...} 记入该角色的 privateProfile.partners；待丈夫后续出场具名后直接改写其真实姓名即可自动无损替换。`,
     `【📌初始好感防漏记与名分原则】：(1) 若某角色在上一楼/更早楼层已出场但之前漏记、本楼首次建档，禁机械归0，须回溯前文互动累计推算并标 "lateRegistered":true；(2) 若本就是亲人/朋友/挚友等既有关系，按真实感情深浅给基础好感并标 "isBaseline":true；(3) ⚠️夫妻/未婚/恋人等名分绝不等于必然高好感，联姻/契约/强迫/冷战/破裂/利用可为0~20好感甚至伴随高恶感，须严格结合背景判定。`,
     emotionBlock ? `【⚠️强制情感与好恶感结算规则（结算 bonds[].affinity 与 bonds[].hostility 时必须严格遵守并覆写旧规则）】：\n${emotionBlock}` : '',
     `【🆕新角色必录 & 死亡判定（最高优先级，覆盖一切旧名单限制）】：请仔细核对下方【最近聊天正文】与【实时状态栏变量】，**只要有与主角/队伍产生实质交集（对话/同行/交易/战斗/救助/冲突/互动提及）的具名新人物尚未在下方名单中，必须一并新建档输出进 characters 数组，绝不可遗漏！** 未登记且当场死亡的一次性龙套无需录入；已登记角色若在正文明确死亡，保留档案并加 "isDead":true,"deathCause":"死因","deathTime":"时间/场景"。`,
@@ -8552,28 +8729,36 @@ export function mergePatchIntoData(
       if (Array.isArray(pp.partners)) {
         const curP = target.privateProfile.partners || [];
         for (const rp of pp.partners) {
-          let pName = String(rp?.name || '').trim();
+          let pName = normalizeSpousePlaceholderName(rp?.name || '');
           if (next.ignoredNames[pName] === 'card_hero') pName = userName;
+          if (!target.isUser && /^(?:user|you|\{\{user\}\}|<user>|你)$/i.test(pName) && !isGenericUserPlaceholder(userName)) {
+            pName = userName;
+          }
           if (!pName || /^(无|无对象|暂无|none|null)$/i.test(pName)) continue;
-          const exist = curP.find(x => x.name === pName);
+
+          const incomingIsPh = isSpousePlaceholderName(pName);
+          const incomingRelType = normalizeRelationType(rp?.relationType || rp?.relation || (incomingIsPh ? '夫妻' : ''));
+          const exist = curP.find(x => x && x.name === pName);
+
+          if (!exist && !incomingIsPh) {
+            const wantsReplacePh = isSpousePlaceholderName(rp?.replacesPlaceholder || '') || incomingRelType === '夫妻';
+            if (wantsReplacePh) {
+              const phObj = curP.find(x => x && isSpousePlaceholderName(x.name));
+              if (phObj) {
+                if (mergePartnerRecordInto(phObj, rp, pName)) changed = true;
+                continue;
+              }
+            }
+          } else if (!exist && incomingIsPh) {
+            const realSpouse = curP.find(x => x && !isSpousePlaceholderName(x.name) && normalizeRelationType(x.relationType) === '夫妻');
+            if (realSpouse) {
+              if (mergePartnerRecordInto(realSpouse, rp)) changed = true;
+              continue;
+            }
+          }
+
           if (exist) {
-            if (isValidVal(rp.relationType)) {
-              const nr = normalizeRelationType(rp.relationType);
-              if (exist.relationType !== nr) { exist.relationType = nr; changed = true; }
-            }
-            for (const fk of ['physiology', 'psychology', 'count', 'firstTime', 'firstDesc', 'lastTime', 'lastDesc', 'abilityRoast']) {
-              if (!isValidVal(rp[fk])) continue;
-              let nextVal = String(rp[fk]).trim();
-              if (fk === 'count') {
-                nextVal = normalizeExactCount(nextVal);
-                // 已有明确数字次数时，绝不允许被模糊文本覆写
-                if (isExactCountStr(exist.count) && !isExactCountStr(nextVal)) continue;
-              }
-              if (nextVal && exist[fk] !== nextVal) {
-                exist[fk] = nextVal;
-                changed = true;
-              }
-            }
+            if (mergePartnerRecordInto(exist, rp)) changed = true;
           } else {
             curP.push(createEmptyPrivatePartner({ ...rp, name: pName }));
             changed = true;
@@ -8687,6 +8872,16 @@ export function mergePatchIntoData(
     JSON.stringify(normalizeBrokenLocks(a.brokenAffinityLocks)) === JSON.stringify(normalizeBrokenLocks(b.brokenAffinityLocks))
   );
 
+  // 建立别名 → 正式角色映射表，避免 NPC↔NPC 羁绊写别名（如“鹿姐”“小满”）时漏连或重复建边
+  const aliasToChar = new Map();
+  for (const ch of next.characters) {
+    if (!ch?.name) continue;
+    aliasToChar.set(ch.name, ch);
+    for (const al of splitAliases(ch.aliases || '')) {
+      if (al && !aliasToChar.has(al)) aliasToChar.set(al, ch);
+    }
+  }
+
   for (const job of pendingBonds) {
     const { target, isNew, rawBonds } = job;
     let bondChanged = false;
@@ -8698,15 +8893,23 @@ export function mergePatchIntoData(
         tName = userName;
       }
       if (target.isUser && (b.targetId === 'user' || isGenericUserPlaceholder(tName))) continue;
+      const aliasHit = tName ? aliasToChar.get(tName) : null;
+      if (aliasHit && aliasHit !== target) {
+        tName = aliasHit.name;
+      }
       if (tName === target.name) continue;
-      if (tName && tName !== userName && isInvalidCharName(tName, cardName)) continue;
+      if (tName && tName !== userName && !aliasHit && isInvalidCharName(tName, cardName)) continue;
 
-      const exist = target.bonds.find(x => (b.targetId && x.targetId === b.targetId) || (tName && x.targetName === tName));
+      const targetObj = aliasHit || next.characters.find(x => (b.targetId && x.id === b.targetId) || (tName && x.name === tName)) || null;
+      const exist = target.bonds.find(x =>
+        (targetObj && x.targetId && x.targetId === targetObj.id) ||
+        (b.targetId && x.targetId === b.targetId) ||
+        (tName && x.targetName === tName)
+      );
       const rel = isValidVal(b.relation) ? String(b.relation).trim() : (exist?.relation || '相识');
       const defaultAff = (emotionSettings?.enabled && emotionSettings?.forceDefaultZero !== false) ? 0 : 50;
       const rawAff = clamp0100(b.affinity !== undefined && b.affinity !== null ? b.affinity : (exist?.affinity ?? defaultAff));
       const rawHos = clamp0100(b.hostility !== undefined && b.hostility !== null ? b.hostility : (exist?.hostility ?? 0));
-      const targetObj = next.characters.find(x => (b.targetId && x.id === b.targetId) || (tName && x.name === tName)) || null;
       const checked = applyEmotionMathGuard(exist, rawAff, rawHos, emotionSettings, {
         sourceChar: target,
         targetChar: targetObj,
@@ -8756,11 +8959,72 @@ export function mergePatchIntoData(
   }
 
   const nameToId = new Map(next.characters.map(c => [c.name, c.id]));
+  const charById = new Map(next.characters.map(c => [c.id, c]));
   for (const c of next.characters) {
     for (const b of c.bonds) {
       if (b.targetName && nameToId.has(b.targetName)) b.targetId = nameToId.get(b.targetName);
     }
   }
+
+  // Pass 2.5：NPC ↔ NPC 首轮单向羁绊自动补齐对称反向连接（确保双方星图与档案第一时间可见；后续 AI 产出真实评价自动覆盖）
+  const inferMirrorRelation = (rel) => {
+    const s = String(rel || '').trim();
+    if (!s) return '同行/相识';
+    if (/丈夫|老公|夫君/.test(s) && !/前夫/.test(s)) return '妻子';
+    if (/妻子|老婆|夫人/.test(s) && !/前妻/.test(s)) return '丈夫';
+    if (/师父|师傅|导师|老师/.test(s)) return '弟子/学生';
+    if (/徒弟|弟子|学生/.test(s)) return '师父/老师';
+    if (/队长|领袖|首领|上级|上司|主人|雇主/.test(s)) return '队员/下属';
+    if (/队员|下属|部下|随从|手下|仆人/.test(s)) return '队长/上级';
+    if (/姐姐|师姐/.test(s)) return '妹妹/弟弟';
+    if (/哥哥|师兄/.test(s)) return '弟弟/妹妹';
+    if (/父亲|母亲|父母/.test(s)) return '子女';
+    return s;
+  };
+  for (const srcChar of next.characters) {
+    if (!srcChar || srcChar.isUser || srcChar.id === 'user') continue;
+    for (const b of (srcChar.bonds || [])) {
+      if (!b || !b.targetName || b.targetId === 'user' || b.targetName === userName) continue;
+      const dstChar = (b.targetId && charById.get(b.targetId)) || next.characters.find(x => x && !x.isUser && x.name === b.targetName);
+      if (!dstChar || dstChar === srcChar) continue;
+      const hasReverse = (dstChar.bonds || []).some(rb => rb && ((rb.targetId && rb.targetId === srcChar.id) || rb.targetName === srcChar.name));
+      if (hasReverse) continue;
+      const mirrorAff = Math.min(80, clamp0100(Math.round((Number(b.affinity) || 0) * 0.85)));
+      const mirrorHos = clamp0100(Math.round((Number(b.hostility) || 0) * 0.85));
+      const mirrorRel = inferMirrorRelation(b.relation);
+      const mirrorCat = inferBondCategory(mirrorRel, mirrorAff, mirrorHos, b.category);
+      const checkedM = applyEmotionMathGuard(null, mirrorAff, mirrorHos, emotionSettings, {
+        sourceChar: dstChar,
+        targetChar: srcChar,
+        rawBond: { isBaseline: true },
+      });
+      const mBond = {
+        targetId: srcChar.id,
+        targetName: srcChar.name,
+        relation: mirrorRel,
+        category: mirrorCat,
+        affinity: checkedM.affinity,
+        hostility: checkedM.hostility,
+        hostilityLocked: checkedM.hostilityLocked,
+        icebreakProgress: checkedM.icebreakProgress,
+        brokenAffinityLocks: checkedM.brokenAffinityLocks,
+        affinityShieldTier: checkedM.affinityShieldTier,
+        hostilityCappedByAffinity: checkedM.hostilityCappedByAffinity,
+        collapsing: checkedM.collapsing,
+        pathologicalLock: checkedM.pathologicalLock,
+        pathologicalBroken: checkedM.pathologicalBroken,
+        pathologicalBreakerName: checkedM.pathologicalBreakerName,
+        comment: '',
+        isAutoMirror: true,
+      };
+      mBond.milestones = evolveBondMilestones(null, mBond, { worldTime });
+      dstChar.bonds.push(mBond);
+      dstChar.updatedAt = Date.now();
+    }
+  }
+
+  // Pass 2.6：若丈夫/配偶现已出场并具名，自动将「丈夫/妻子/配偶」占位私密对象无损替换为真名！
+  reconcileSpousePartnerPlaceholders(next);
 
   for (const nc of next.characters) {
     linkIntimateMilestones(prevCharById.get(nc.id) || null, nc, { worldTime });

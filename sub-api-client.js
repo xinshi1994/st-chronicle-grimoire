@@ -1,4 +1,4 @@
-// sub-api-client.js — 星辉典籍 v2.3.3 副 API 双通路客户端、接受闸重试与完整取证日志
+// sub-api-client.js — 星辉典籍 v2.3.4 副 API 双通路客户端、接受闸重试与完整取证日志
 
 import { CG_VERSION, getHostStorage, getTavernHelper } from './host.js';
 import { rescueParseJsonDetailed } from './json-rescue.js';
@@ -34,13 +34,34 @@ export function clearConsoleLines() {
   _consoleLines.length = 0;
 }
 
-/** 规范化 Base URL：自动补 `/v1`，末尾带 `#` 时跳过补全 */
+export const ARK_AGENT_PLAN_MODELS = [
+  'doubao-seed-2.0-pro',
+  'doubao-seed-2.0-lite',
+  'doubao-seed-2.0-code',
+  'doubao-seed-2.1-turbo',
+  'doubao-seed-evolving',
+  'kimi-k3',
+  'deepseek-v3',
+];
+
+export function isVolcengineArkUrl(rawUrl) {
+  const s = String(rawUrl || '').trim().toLowerCase();
+  return /volces\.com|volcengine\.com/.test(s);
+}
+
+/** 规范化 Base URL：自动补 `/v1`；兼容火山方舟 `/api/plan/v3`、`/api/v3`；末尾带 `#` 时跳过补全 */
 export function normalizeBaseUrl(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
   if (s.endsWith('#')) return s.slice(0, -1).trim().replace(/\/+$/, '');
-  const trimmed = s.replace(/\/chat\/completions\/?$/i, '').replace(/\/+$/, '');
+  const trimmed = s
+    .replace(/\/(?:chat\/completions|models|responses)\/?$/i, '')
+    .replace(/\/+$/, '');
   if (!trimmed) return '';
+  // 火山方舟 Agent Plan / Coding Plan 若漏写 /v3（误填成 Anthropic 兼容根 /api/plan），自动补 /v3 而非 /v1
+  if (isVolcengineArkUrl(trimmed) && /\/api\/(?:plan|coding)$/i.test(trimmed)) {
+    return `${trimmed}/v3`;
+  }
   return /\/v\d+(?:[a-z]+\d*)?(?:\/|$)/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
 }
 
@@ -69,7 +90,26 @@ function parseHttpErrorBody(status, bodyText) {
   return `${status}: ${detail || '未知错误'}${detectPolicyHint(detail)}`;
 }
 
+function extractAllowedMaxTokensFromError(msg = '') {
+  const s = String(msg || '');
+  if (!/max_tokens|max_completion_tokens/i.test(s)) return null;
+  const patterns = [
+    /(?:<=|less than or equal to|at most|maximum(?: allowed)?(?: is| of)?|must not exceed|exceeds(?: the)? limit(?: of)?|should be no greater than|不能超过|不超过|最大为?)\s*[:：]?\s*(\d{3,6})/i,
+    /\[\s*1\s*,\s*(\d{3,6})\s*\]/,
+    /between\s+1\s+and\s+(\d{3,6})/i,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 256 && n <= 131072) return n;
+    }
+  }
+  return /range|exceed|limit|too large|invalid|greater|最大|超限/i.test(s) ? 16384 : null;
+}
+
 function isFatalClientError(status, msg = '') {
+  if (extractAllowedMaxTokensFromError(msg) !== null) return false;
   if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
     return true;
   }
@@ -175,7 +215,8 @@ function parseNonStreamJsonPayload(json, model) {
   });
 }
 
-async function callDirectFetch({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal }) {
+async function callDirectFetch({ base, apiKey, model, messages, temperature, maxTokens, stream, timeoutMs, signal, _maxTokAdjusted = false }) {
+  const effectiveMaxTokens = (!_maxTokAdjusted && isVolcengineArkUrl(base) && maxTokens > 32768) ? 32768 : maxTokens;
   if (signal?.aborted) {
     const e = new Error('用户已中断本次同步'); e.isUserCancel = true; throw e;
   }
@@ -216,7 +257,7 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
           model,
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
           temperature,
-          max_tokens: maxTokens,
+          max_tokens: effectiveMaxTokens,
           stream: !!stream,
         }),
         signal: ctrl.signal,
@@ -234,6 +275,15 @@ async function callDirectFetch({ base, apiKey, model, messages, temperature, max
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       const parsedMsg = parseHttpErrorBody(resp.status, txt);
+      // 自动适配 max_tokens 上限（如火山方舟豆包部分模型上限 16384 / 32768）
+      const allowedMax = (!_maxTokAdjusted && resp.status === 400) ? extractAllowedMaxTokensFromError(parsedMsg) : null;
+      if (allowedMax && allowedMax < effectiveMaxTokens) {
+        recordConsoleLine('warn', `[星辉典籍] 接口限制 max_tokens <= ${allowedMax}（当前 ${effectiveMaxTokens}），已自动降配并重试`);
+        return callDirectFetch({
+          base, apiKey, model, messages, temperature,
+          maxTokens: allowedMax, stream, timeoutMs, signal, _maxTokAdjusted: true,
+        });
+      }
       const e = new Error(`接口返回错误 (${parsedMsg})`);
       e.status = resp.status;
       if (isFatalClientError(resp.status, parsedMsg)) e.fatal = true;
@@ -409,7 +459,7 @@ async function callViaTavernProxy({ base, apiKey, model, messages, temperature, 
         should_silence: true,
         should_stream: !!stream,
         max_chat_history: 0,
-        custom_api: { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: maxTokens },
+        custom_api: { apiurl: base, key: apiKey, model, source: 'openai', temperature, max_tokens: (isVolcengineArkUrl(base) && maxTokens > 32768) ? 32768 : maxTokens },
         ordered_prompts: ordered,
       }),
       abortPromise,
@@ -493,7 +543,13 @@ export async function fetchSubApiModelsWithFallback(subApi, { onDegrade } = {}) 
       const headers = {};
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       const resp = await fetch(`${base}/models`, { headers, signal: ctrl.signal });
-      if (!resp.ok) throw new Error(`拉取模型失败 (${resp.status})`);
+      if (!resp.ok) {
+        if (isVolcengineArkUrl(base) && (resp.status === 404 || resp.status === 405)) {
+          recordConsoleLine('info', '[星辉典籍] 火山方舟 Agent Plan 不支持 /models 接口，已回填内置常用模型列表（可手填任意 Model ID）');
+          return [...ARK_AGENT_PLAN_MODELS];
+        }
+        throw new Error(`拉取模型失败 (${resp.status})`);
+      }
       const json = await resp.json();
       const rawList = Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []);
       return rawList.map((x) => (typeof x === 'string' ? x : x?.id)).filter(Boolean).sort();
@@ -512,8 +568,21 @@ export async function fetchSubApiModelsWithFallback(subApi, { onDegrade } = {}) 
 
   const th = getTavernHelper();
   if (th && typeof th.getModelList === 'function') {
-    const list = await th.getModelList({ apiurl: base, key: apiKey, source: 'openai' });
-    return (Array.isArray(list) ? list : []).map((x) => (typeof x === 'string' ? x : (x?.id || x?.name))).filter(Boolean).sort();
+    try {
+      const list = await th.getModelList({ apiurl: base, key: apiKey, source: 'openai' });
+      const cleaned = (Array.isArray(list) ? list : []).map((x) => (typeof x === 'string' ? x : (x?.id || x?.name))).filter(Boolean).sort();
+      if (cleaned.length) return cleaned;
+    } catch (err) {
+      if (!isVolcengineArkUrl(base)) throw err;
+    }
+    if (isVolcengineArkUrl(base)) {
+      recordConsoleLine('info', '[星辉典籍] 火山方舟端点不支持拉取模型列表，已回填常用 Model ID（可手填控制台模型名或 ep- 接入点）');
+      return [...ARK_AGENT_PLAN_MODELS];
+    }
+    return [];
+  }
+  if (isVolcengineArkUrl(base)) {
+    return [...ARK_AGENT_PLAN_MODELS];
   }
   throw new Error('当前环境无法通过酒馆转发拉取模型，请开启「直连接口」或手动输入模型名');
 }

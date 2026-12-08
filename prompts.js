@@ -1,4 +1,4 @@
-// prompts.js — v2.3.3 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
+// prompts.js — v2.3.4 提示词模板（严格物品/技能准入 + 独立数据源开关 + 世界书双灯投影）
 
 export const DEFAULT_WORD_LIMITS = {
   personality: 50,
@@ -43,7 +43,7 @@ export function applyWordLimitsToMvuPrompt(rulePrompt, wordLimits, detailMode = 
   return `${base}\n\n${block}`;
 }
 
-export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.3]
+export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规范 v2.3.4]
 每次回复正文结束后，请在末尾输出 <grimoire_update> JSON 增量块（兼容 <UpdateVariable>），仅记录本轮新增或变化的真实登场人物档案、物品技能、羁绊与私密档案。
 
 规则：
@@ -57,7 +57,7 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
    - fatefulEncounters：精简记录角色彼此初次认识的情景（scene），并附上第一人称对当时的吐槽（roast）。
 5. 背面私密档案（privateProfile）：
    - partners **仅记录必须实际发生过性关系的对象**；无则留空数组 []。
-   - 若角色已婚/为夫妻且设定未明确不行房事，必须登记配偶/老公姓名；婚前曾交往并发生过关系的对象也一并登记。
+   - **已婚/未具名丈夫（配偶）占位登记**：若角色明确已婚或有丈夫/老公（且未明确说明无性婚姻/从未同房），**即使丈夫尚未在正文出场、未透露姓名，也必须直接以 \`"name": "丈夫"\`（男角色的未具名妻子填 \`"妻子"\`）登记为私密对象**（\`relationType: "夫妻"\`，给出明确正整数 \`count\`）；待丈夫在正文出场揭晓真名后，直接输出其真实姓名，系统会自动替换原 \`"丈夫"\` 占位记录。婚前曾发生关系的前任亦一并登记。
    - relationType 用简短身份标注：夫妻 | 情侣 | 炮友 | 强迫（被强迫发生关系的必须标注“强迫”）。
    - 每个对象记录：name, relationType, physiology(生理状态), psychology(心理状态), count(明确行房次数), firstTime(首次时间), firstDesc(首次过程), lastTime(最近时间), lastDesc(最近过程), abilityRoast(对该对象房事能力的吐槽)。
    - **行房次数必须明确（严禁大约次数）**：count 必须写成明确的阿拉伯数字正整数（如 "1次"、"6次"、"14次"），**严禁出现「约/大约/大概/左右/十余次/数次/多次/几次/若干次/好几次」等模糊表述**；若设定未写明具体次数但已发生过关系，须结合剧情与相处时长定死一个确定的具体整数，此后每发生一次严格 +1 累加。
@@ -145,7 +145,10 @@ export const DEFAULT_MVU_RULE_PROMPT = `[星辉典籍 · MVU 状态栏记录规�
         "props": [{"name": "", "qty": 1, "tag": "道具", "desc": ""}],
         "skills": [{"name": "", "qty": 1, "tag": "主动技能|被动技能|功法法术|专业技艺|天赋", "desc": "仅填明确技能/功法/专业技艺，禁填性格、体能、习惯与弱点"}]
       },
-      "bonds": [{ "targetName": "{{user}}", "relation": "关系", "category": "neutral", "affinity": 0, "hostility": 0, "isBaseline": false, "unlockLocks": [], "comment": "第一人称评价" }]
+      "bonds": [
+        { "targetName": "{{user}}", "relation": "与主角关系", "category": "neutral", "affinity": 0, "hostility": 0, "isBaseline": false, "unlockLocks": [], "comment": "对主角的第一人称评价" },
+        { "targetName": "另一位已登场角色名", "relation": "彼此关系（如队友/闺蜜/上下级/夫妻/宿敌）", "category": "friend", "affinity": 35, "hostility": 0, "isBaseline": true, "comment": "对该角色的第一人称评价（⚠️非主角角色彼此间有交集须第一时间同步记录！）" }
+      ]
     }
   ]
 }
@@ -187,7 +190,7 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
    - **死亡与幕后动态字段**：若角色死亡填 \`"isDead": true, "deathCause": "死因", "deathTime": "时间/场景"\`（存活勿设 true）；若存活角色**本轮未在场/暂离**，请顺带填写 \`"offscreen": { "location": "当前所在", "activity": "后台正在进行的合理行动(15~45字)", "goal": "近期打算/去向" }\`。
    - fatefulEncounters：精简记录与其他真实角色初次认识的情景（scene）及第一人称吐槽（roast）。**同一对象（尤其主角）严格只保留 1 条初遇记录，targetName 必须为真实姓名，严禁输出 targetName 为「未知 / User」或同一场初遇重复写两条！**
 7. **背面私密档案（privateProfile · 私密档案全量NSFW补全铁律）**：
-   - **唯一例外 \`partners\`（私密对象与行房记录）**：**必须实际发生过性关系才收录**；若无则填 \`[]\`，严禁编造虚假性经历。若角色为已婚/夫妻且未明确不行房事，须登记配偶姓名；婚前发生过关系的前任一并登记。relationType 仅限 \`夫妻 | 情侣 | 炮友 | 强迫\`。每条含：name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast。**行房次数 \`count\` 必须为明确阿拉伯数字正整数（如 \`"1次"\`、\`"6次"\`、\`"14次"\`），严禁模糊词**。
+   - **唯一例外 \`partners\`（私密对象与行房记录）**：**必须实际发生过性关系才收录**；若无则填 \`[]\`，严禁编造虚假性经历。**未具名配偶占位铁律**：若设定/背景/正文明确写明角色已婚或有丈夫/老公（或妻子/配偶），且未明确说明“无性婚姻/从未同房/守身如玉”，**即使该丈夫尚未在正文登场、未给出姓名，也必须直接以 \`"name": "丈夫"\`（男角色未具名妻子填 \`"妻子"\`）登记在 partners 中**（relationType 填 \`"夫妻"\`，按婚龄定死明确正整数 count）；待该丈夫后续在正文出场并透露真名后，直接输出其真实姓名（relationType 仍为 \`"夫妻"\`），系统将自动把原 \`"丈夫"\` 占位条目无损替换为真名，绝不重复登记！婚前发生过关系的前任一并登记。relationType 仅限 \`夫妻 | 情侣 | 炮友 | 强迫\`。每条含：name, relationType, physiology, psychology, count, firstTime, firstDesc, lastTime, lastDesc, abilityRoast。**行房次数 \`count\` 必须为明确阿拉伯数字正整数（如 \`"1次"\`、\`"6次"\`、\`"14次"\`），严禁模糊词**。
    - **⚠️ 其余全部栏位强制自动补全且必须为 NSFW 成人向描写（绝不留空！）**：除 \`partners\` 外，\`preferences\`、\`weaknesses\`、\`scent\` 以及对应性别的全部 \`body\` 部位**必须全部输出在 \`privateProfile\` 对象内（勿塞进顶层旧 \`body\`）**。设定/正文已有描述的**照设定扩展细化**；设定未提及的**必须由 AI 结合角色身份、年龄、体型、性格与职业自主合理原创补全**！**严禁留空，严禁填「未公开 / 保密 / 暂无 / 未知 / 略 / 发育良好 / 正常」等敷衍占位词，严禁拿“喜欢安静 / 无菌环境 / 晕血 / SAN值暴跌”等非性向 SFW 日常设定凑数！**
    - **隐秘特质（全部 NSFW 成人向）**：
      * \`preferences\`：性癖、情欲幻想、偏爱的亲密体位/前戏/挑逗方式或支配/臣服倾向。
@@ -202,7 +205,8 @@ export const DEFAULT_SUB_API_SYSTEM_PROMPT = `你是「星辉典籍」高精度�
    - **物品 / 道具 / 技能严苛准入铁律（严禁从正文或人设纯文本抓取入库）**：\`items\` / \`props\` / \`skills\` 仅以【实时状态栏变量】为准（本引擎已自动拦截正文侧写入 \`items\`/\`props\`/\`skills\`），**绝不可**把正文顺口提及的物件、场景摆设塞进物品栏，也**绝不可**把体质体能、性格特点（如“口风严密”）、生活小动作/普通运动（如“长跑”“单手剥鸡蛋极快”）或弱点痛点（如“弱点：身高是绝对痛点”）当成技能写入 \`skills\`！这些描述请正确归入 \`appearance\`、\`personality\`、\`background\` 或 \`privateProfile.weaknesses\`。
    - **自动生成穿戴服饰铁律（未特别标注时必须自动补全）**：只要正文/角色卡**没有明确写明**角色处于全裸/赤裸/未着寸缕/刚脱光状态，且未特别标注穿着细节，**必须自动为该角色生成一整套符合世界观、时代、性别、年龄、身份与性格的合理穿戴服饰（全部 \`equipped: true\`）**，严禁把 \`inventory.clothing\` 留空！
    - **逐件拆分（强制包含贴身内衣/内裤、鞋与袜）**：外套/上衣/下装（或连身裙/袍）逐件拆分；女性必填文胸/上身内衣（tag 填 "贴身内衣"）+ 内裤（tag 填 "贴身内裤"）；男性必填内裤（tag 填 "贴身内裤"）；**内搭打底衫/白背心/速干背心/打底衬衫穿在里面时请保持 equipped: true（可填 slot: "base_top"），勿误标为 false**；**鞋（tag 填 "鞋履"）与袜（tag 填 "袜类"）必须分成两条独立记录**。若正文明确未穿才写「真空/未穿」「赤脚（未穿鞋）」「未穿袜（裸足）」。clothing/equipment 条目支持 equipped（true 穿戴中 / false 已卸下）与可选 slot；同类型/冲突部位严禁同时 equipped: true（如两件外套、连衣裙与上下装；武器按 2 只手计算：单手武器 weapon_1h 允许双持最多 2 把或配 1 副手，双手武器及成对双持武器 weapon_2h 占满双手不可再双持）。outfit 须写成一段自然流畅的段落描写（融合材质层次与鞋袜贴身衣物，勿仅罗列名称）；outfitComment 须鲜明体现各角色独特性格与口癖，绝不千篇一律。
-10. **羁绊星图与初始好感防误判**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
+10. **全员羁绊网必录铁律（主角 + {{char}} ↔ {{char}} 同步第一时间建档！）**：category 仅限 love|friend|neutral|enemy|complex；affinity 与 hostility 为 0-100 独立数值；comment 用第一人称口吻。
+    - **⚠️ 严禁只写指向主角的羁绊！** 凡在正文、背景或状态栏中**同属一队/有对话/合作/救助/冲突/亲属/夫妻/挚友/上下级/主仆等交集的非主角角色之间（NPC ↔ NPC）**，必须在首次建档时**第一时间**互写彼此的 bonds 条目（如队友之间、师徒之间、夫妻之间、对手之间，既有关系标 \`"isBaseline": true\` 并依背景给合理初始好恶感与第一人称评价）。
     - **防漏记补录**：若角色在上一楼或更早楼层已出场但尚未建档，**禁止机械归 0**，须回溯前文互动与历史状态栏累计推算当前应有好恶感，并在该条 bond 中标记 \`"lateRegistered": true\`。
     - **既有亲友基础好感（⚠️名分 ≠ 高好感）**：无交集的陌生初见角色初始 \`affinity: 0, hostility: 0\`；若背景设定本身是**亲人、朋友、青梅竹马、同门、挚友**等既有关系，按真实感情深浅赋予基础好感并标记 \`"isBaseline": true\`。**切记：夫妻、未婚夫妻、恋人、情侣、道侣等名分绝不等于必然高好感！** 若背景为联姻、契约婚姻、父母之命、强迫婚配、感情冷淡/破裂、分居冷战或利益利用，初始好感完全可以是 \`0~20\` 甚至伴随 \`20~80\` 恶感，必须严格结合角色背景判定。
     - 若开启情感规则且本轮剧情兑现契机突破了好感锁（50/60/70/80/90/100），在对应 bond 中写入 \`"unlockLocks": [锁值]\`。
@@ -474,8 +478,9 @@ export function buildCompactGrimoireRulePrompt({
     `2. ${invHint}；服饰变动时逐件拆分并含贴身内衣/内裤、袜与鞋（未穿标真空/裸足/赤脚）；同部位勿重复 equipped:true；武器按2只手：单手 weapon_1h 允许双持最多2把（或配1副手 offhand），双手及成对双持武器 weapon_2h 占满双手不可再双持；items/props/skills 严禁从正文随口抓取，skills 仅录明确技能/功法/专业技艺/天赋（体能/性格/习惯/弱点分别归入外形、性格、背景或私密弱点）。`,
     `3. 力量/财富用 powerSystem{mode:"supernatural|wealth",systemName,currentLevel,summary,milestones:[{time,stage,note}]}；outfit 写自然段落，勿顿号堆砌；outfitComment 贴合角色口癖。`,
     includePrivate
-      ? `4. privateProfile.partners 仅录实际发生过性关系者（count 须精确正整数如"6次"）；其余 preferences/weaknesses/scent 及按性别对应的 body 全部位须为 NSFW 成人向描写，设定有则扩展、无则补全，严禁留空或写"未公开/暂无"及日常 SFW 词。`
-      : `4. 若剧情发生实质亲密关系，补写 privateProfile.partners（count 须精确正整数如"1次"）；新建档角色请同时按 NSFW 补全 privateProfile 的隐秘特质与身体部位（勿留空/未公开）。`,
+      ? `4. privateProfile.partners 仅录实际发生过性关系者（count 须精确正整数如"6次"；明确已婚有丈夫但未出场/未具名者，先以 name:"丈夫",relationType:"夫妻" 占位登记，待出场揭晓真名后再用真名替换）；其余 preferences/weaknesses/scent 及对应性别 body 全部位须为 NSFW 成人向描写，严禁留空/未公开。`
+      : `4. 若发生实质亲密关系或角色已婚（未出场丈夫先用 name:"丈夫",relationType:"夫妻" 占位），补写 privateProfile.partners（count 须精确正整数）；新建档请同时补全 NSFW 私密特质与身体部位。`,
+    `4.5 羁绊网必须同时记录非主角角色彼此间（NPC↔NPC）的关系与第一人称评价，严禁只写指向主角。`,
     emotionEnabled ? `5. 情感规则已启用：破好感锁时在对应 bonds[] 加 "unlockLocks":[锁值]；既有亲友/补录首记加 "isBaseline":true 或 "lateRegistered":true（⚠️夫妻/恋人等名分≠必然高好感，须结合背景）。` : '',
     extra ? `${emotionEnabled ? 6 : 5}. 补充要求：${extra}` : '',
   ].filter(Boolean).join('\n');

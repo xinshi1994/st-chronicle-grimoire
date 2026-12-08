@@ -1,4 +1,4 @@
-# 星辉典籍 · MVU 通用记录册 v2.3.3
+# 星辉典籍 · MVU 通用记录册 v2.3.4
 
 通用 SillyTavern / TauriTavern 外挂状态栏与人物档案记录册扩展，**100% 兼容旧版存档**。本版新增 **通用 MVU 字段投影引擎（典籍 → 原卡）**、彻底修复 **正文新角色漏登记**，并上线 **☰ 角色名册（未登场后台行动 + 死亡置灰）**。
 
@@ -6,6 +6,23 @@
 
 1. 解压压缩包，将 `st-chronicle-grimoire/` **里面的 16 个文件**（新增 `mvu-projector.js`，勿多套一层文件夹）覆盖上传至仓库根目录（或本地扩展目录 `public/scripts/extensions/third-party/st-chronicle-grimoire`）。
 2. 在 SillyTavern / TauriTavern 中更新扩展并 **重启或强刷页面（`Ctrl+F5`）**。
+
+## v2.3.4 更新日志
+
+### 1. 火山方舟 Agent Plan（`https://ark.cn-beijing.volces.com/api/plan/v3`）专项适配
+- **URL 规范化**：原生识别 `/v3` 不误补 `/v1`；若误填成 `/api/plan` 或 `/api/coding`（漏写 `/v3`），自动修正为 `/v3`；若误粘完整 `/chat/completions` 路径自动剥离。
+- **`/models` 404 优雅回落**：火山方舟 Agent Plan 不开放 `/models` 接口，点击「拉取」或打开模型下拉时自动置顶填入常用 Model ID（`doubao-seed-2.0-pro`、`doubao-seed-2.0-lite`、`doubao-seed-2.0-code`、`doubao-seed-2.1-turbo`、`doubao-seed-evolving`、`kimi-k3`、`deepseek-v3`），同时支持直接手填控制台里的任意 Model ID 或 `ep-...` 接入点。
+- **`max_tokens` 超限自愈**：对火山方舟端点初次默认保守夹紧至 `≤ 32768`；若遇到模型 `400` 报错提示 `max_tokens` 超出上限（如 `16384`），自动解析允许上限并立即降配重试，不再判致命失败。
+- **CORS 兼容**：浏览器直连若遇跨域拦截，自动降级走酒馆转发（`TavernHelper.generateRaw`）。
+
+### 2. 修复不能第一时间记录 `{{char}}` ↔ `{{char}}` 人物羁绊
+- **解除提示词偏心**：重写 `DEFAULT_SUB_API_SYSTEM_PROMPT` 规则 10、`DEFAULT_MVU_RULE_PROMPT`、`buildCompactGrimoireRulePrompt` 与 `runLlmExtractionInternal` 指令，双示例明确示范「主角 + 非主角彼此」双向羁绊，严禁只写指向主角一条；未魔改旧提示词加载时自动平滑升级。
+- **对象映射表 MVU 兼容**：`extractMvuDataDeep` 现同时支持数组与对象键值对形式的 NPC 关系网（如 `关系网: { "鹿野": { "好感": 65, "关系": "队友" } }`）。
+- **别名归一 + 首轮对称补全（Pass 2.5）**：`mergePatchIntoData` 自动把关系目标里的别名（如“鹿姐”“小满”）归一到正式角色 ID；若第一轮模型只写了单向 `A → B` 而忘了给 B 写反向，自动为 B 补建对称初始反向羁绊（后续 AI 产出 B 的真实评价自动无损覆盖），保证星图与双方档案第一时间可见。
+
+### 3. 已婚未出场「丈夫」占位登记 & 出场自动替换真名
+- **占位铁律**：凡明确写明已婚或有丈夫/老公（且非无性婚姻），即使丈夫尚未在正文出场、未透露姓名，也直接以 `"name": "丈夫"`（男角色未具名妻子填 `"妻子"`）、`relationType: "夫妻"` 登记为私密对象，背面私密档案卡片附带 `待具名 · 出场自动替换` 徽标。
+- **无损自动替换真名**：一旦丈夫在后续正文出场并揭晓真实姓名（无论是 AI 输出新真名 `夫妻` 对象，还是双方建立含 `丈夫 / 老公 / 夫妻 / 配偶` 的具名羁绊），系统自动把原 `"丈夫"` 占位条目原地升级替换为真名（完整保留行房次数与初夜/末次记录，绝不产生两条重复配偶，且不会再被旧占位倒退覆写）。
 
 ## v2.3.3 更新日志
 

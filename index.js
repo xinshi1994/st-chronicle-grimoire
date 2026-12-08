@@ -1,4 +1,4 @@
-// index.js — 星辉典籍 · MVU 通用记录册 v2.3.3（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
+// index.js — 星辉典籍 · MVU 通用记录册 v2.3.4（A+B+C：套装预设 + 新/变Diff徽标 + 在场/归档分组与别名 + 羁绊时间线 + 日记绿灯回忆/MD导出）
 
 import {
   AFFINITY_LOCK_STAGES,
@@ -17,7 +17,10 @@ import { BondStarMap } from './star-map.js';
 import {
   DEFAULT_SETTINGS,
   EXT_KEY,
+  ARK_AGENT_PLAN_MODELS,
   KNOWN_MODELS,
+  isSpousePlaceholderName,
+  isVolcengineArkUrl,
   createEmptyCharacter,
   CLOTHING_SLOT_OPTIONS,
   EQUIPMENT_SLOT_OPTIONS,
@@ -707,7 +710,7 @@ class ChronicleGrimoireApp {
     wrap.className = 'inline-drawer';
     wrap.innerHTML = `
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>星辉典籍 · MVU通用记录册 v2.3.3</b>
+        <b>星辉典籍 · MVU通用记录册 v2.3.4</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content" style="padding:8px 4px;display:flex;flex-wrap:wrap;gap:8px;">
@@ -2099,6 +2102,7 @@ class ChronicleGrimoireApp {
             </select>
           ` : `<strong style="font-size:1.02em;color:var(--cg-priv-title);">${esc(curPartner.name)}</strong>`}
           <span class="cg-priv-rel-badge ${relBadgeCls(curPartner.relationType)}">${esc(curPartner.relationType || '其他')}</span>
+          ${isSpousePlaceholderName(curPartner.name) ? '<span class="cg-badge" style="color:var(--cg-priv-muted);border-color:var(--cg-priv-border-strong);background:var(--cg-priv-sub);font-size:0.7em;" title="角色已婚但丈夫/配偶尚未在正文登场具名；出场后将自动替换为真实姓名">待具名 · 出场自动替换</span>' : ''}
           ${partners.length > 1 ? `<span style="font-size:0.72em;color:var(--cg-priv-muted);">共 ${partners.length} 位对象</span>` : ''}
         </div>
         <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
@@ -5487,7 +5491,8 @@ class ChronicleGrimoireApp {
       { id: 'crimson',   name: '绯夜秘录', dot: 'linear-gradient(135deg,#2c0c17 50%,#fcf6f7 50%)' },
       { id: 'moonlight', name: '月影琉璃', dot: 'linear-gradient(135deg,#1d193a 50%,#f7f7fc 50%)' },
     ];
-    const allModels = Array.from(new Set([...(this.savedModels || []), ...KNOWN_MODELS])).filter(Boolean);
+    const arkTop = isVolcengineArkUrl(s.subApi?.baseUrl) ? ARK_AGENT_PLAN_MODELS : [];
+    const allModels = Array.from(new Set([...arkTop, ...(this.savedModels || []), ...KNOWN_MODELS])).filter(Boolean);
     const subSummary = isSubApiReady(s) ? s.subApi.model : '未配置';
     const fwLabel = FONT_WEIGHT_OPTIONS.find(x => x.id === String(s.fontWeight || 'default'))?.label || '默认';
     const lookSummary = `${THEME_NAMES[s.theme] || '星辉典籍'} · ${FONT_NAMES[s.fontFamily] || '默认'} · ${s.fontSize}px · ${fwLabel}`;
@@ -6001,8 +6006,8 @@ class ChronicleGrimoireApp {
                   </div>
                 </div>
                 <div class="cg-field is-full">
-                  <label>Base URL（OpenAI 兼容，末尾自动补 <code>/v1</code>；加 <code>#</code> 结尾可跳过补全）</label>
-                  <input class="cg-input" id="sub-baseUrl" value="${esc(s.subApi.baseUrl)}" placeholder="例如：https://api.deepseek.com 或 https://example.com/custom#"/>
+                  <label>Base URL（OpenAI 兼容，兼容 <code>/v3</code> 如火山方舟 <code>/api/plan/v3</code>；加 <code>#</code> 可跳过补全）</label>
+                  <input class="cg-input" id="sub-baseUrl" value="${esc(s.subApi.baseUrl)}" placeholder="例如：https://ark.cn-beijing.volces.com/api/plan/v3 或 https://api.deepseek.com"/>
                 </div>
                 <div class="cg-field">
                   <label>API Key（仅存本机）</label>
@@ -6086,7 +6091,7 @@ class ChronicleGrimoireApp {
                 <div class="cg-field is-full">
                   ${isLegacySubApiPrompt(s.subApi.customSystemPrompt) ? `
                     <div class="cg-legacy-prompt-tip">
-                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「私密档案全量NSFW补全 / 物品技能严苛准入 / 自动生成服饰 / 实名防冲突」铁律）。</span>
+                      <span>⚠ 检测到当前副 API 提取提示词为旧版本（缺少「NPC↔NPC首轮羁绊必录 / 未具名丈夫占位替换 / 新角色必录 / 私密NSFW全量补全」铁律）。</span>
                       <button class="cg-btn cg-btn-primary cg-btn-sm" id="sub-upgrade-prompt" type="button">✨ 一键升级新版提示词</button>
                     </div>
                   ` : ''}
@@ -6200,7 +6205,7 @@ class ChronicleGrimoireApp {
             <summary>
               <span class="cg-fold-left"><span class="cg-fold-title">📦 数据导入与导出</span></span>
               <span class="cg-fold-right">
-                <span class="cg-fold-summary">v2.3.3</span>
+                <span class="cg-fold-summary">v2.3.4</span>
                 <span class="cg-fold-arrow">▸</span>
               </span>
             </summary>
@@ -7124,7 +7129,11 @@ class ChronicleGrimoireApp {
         this.savedModels = list;
         renderModelMenu(Array.from(new Set([...list, ...KNOWN_MODELS])));
         modelMenu?.classList.add('is-open');
-        showToast(`拉取成功（${list.length} 个）`);
+        if (isVolcengineArkUrl(this.settings.subApi?.baseUrl)) {
+          showToast(`已填入火山方舟常用模型（${list.length} 个），也可直接手填 Model ID`, false, 3200);
+        } else {
+          showToast(`拉取成功（${list.length} 个）`);
+        }
       } catch (err) { showToast(err.message || '拉取失败', true, 3400); }
     });
     bind('#sub-test-conn', 'click', async (e) => {
